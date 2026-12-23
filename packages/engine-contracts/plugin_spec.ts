@@ -63,10 +63,8 @@ export function pluginSpecsOf(declarations: readonly PluginDeclaration[]): Recor
  * the static catalog, the live one and the editor snapshot cannot disagree
  * about what a plugin accepts or what it does.
  *
- * `auto` params are what a `through [ … ]` stage is FED — the engine fills them
- * from the extract source — so they stay out of `args` and `requiredArgs`,
- * which are what a STAGE may write. They ride `fedArgs` instead, because a
- * plain call has no stage behind it and writes them itself.
+ * `auto` params stay out of `args` and `requiredArgs` and ride `fedArgs`
+ * instead: a plain call writes them itself, by position, ahead of the others.
  *
  * The effect row rides through verbatim, and so does the declared output —
  * absent stays absent either way, which is what keeps a plugin nobody has
@@ -80,10 +78,8 @@ export function pluginSpecOf(declaration: PluginDeclaration): PluginSpec {
   const requiredArgs = authorParams.filter((p) => p.required === true).map((p) => p.name);
   // Two different facts, kept apart because they have different answers.
   //
-  // An `auto` param is one parameter with two ways of being filled: inside a
-  // stage the engine feeds it from the `from [ … ]` source, and a plain call
-  // writes it itself. So it stays out of `args` (a stage may not write it) and
-  // rides `fedArgs` (a plain call must).
+  // An `auto` param is written by a plain call itself, so it stays out of
+  // `args` and rides `fedArgs`.
   const fedArgs = signature.params
     .filter((p) => p.auto === true)
     .map((p) => ({ name: p.name, ...(p.required === true ? { required: true as const } : {}) }));

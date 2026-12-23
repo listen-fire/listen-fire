@@ -255,7 +255,7 @@ fn config_of(spec: &PluginSpec, args: &[Json]) -> Result<serde_json::Map<String,
         let counts = if misfit.required == misfit.total { misfit.total.to_string() } else { format!("{} to {}", misfit.required, misfit.total) };
         format!("a question of it carries {} argument(s), and it takes {counts}", misfit.got)
     })?;
-    Ok(inputs.extracted_record.into_iter().map(|record| (movement_parser::catalog::plugin_args::EXTRACTED_RECORD_PARAM.to_string(), record)).chain(inputs.named).collect())
+    Ok(inputs.extracted_record.into_iter().map(|record| (movement_parser::catalog::plugin_signature::EXTRACTED_RECORD_PARAM.to_string(), record)).chain(inputs.named).collect())
 }
 
 /// The spec `running` declares its plugin `declared` with, as the catalog reads it.

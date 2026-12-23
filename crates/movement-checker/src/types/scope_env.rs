@@ -128,7 +128,7 @@ impl TypeEnv for ScopeEnv<'_> {
         if symbol.kind != crate::scope::SymbolKind::Plugin {
             return None;
         }
-        self.catalog?.plugin(symbol.imported_name.as_deref().unwrap_or(name)).map(|spec| spec.as_called())
+        self.catalog?.plugin(symbol.imported_name.as_deref().unwrap_or(name)).cloned()
     }
 
     fn undescribed_event(&self, name: &str) -> Option<crate::families::walks::UndescribedEvent> {

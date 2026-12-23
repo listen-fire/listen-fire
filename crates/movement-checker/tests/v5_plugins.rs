@@ -130,42 +130,6 @@ fn the_rewrite_applied_checks_clean() {
     assert_eq!(check(&fixed), Vec::<Diagnostic>::new());
 }
 
-fn stage(through: &str) -> String {
-    format!(
-        "import {{ research, linkedinEnrichment }} from plugins\n\nfunction go(u: <text>, n: <text>, s: <text>) {{\n  found = extract from [u] {{\n    name: \"the name\"\n  }} through [{through}] {{\n    detail: \"more\"\n  }}\n}}\n"
-    )
-}
-
-/// A `through` stage's own checks, beside the keyword's retirement under 5
-/// (MOV_EXTRACT_KEYWORD_RETIRED, which has no rewrite for a stage).
-fn stage_diagnostics(found: Vec<Diagnostic>) -> Vec<Diagnostic> {
-    found.into_iter().filter(|d| d.code != "MOV_EXTRACT_KEYWORD_RETIRED").collect()
-}
-
-fn stage_codes(source: &str) -> Vec<String> {
-    stage_diagnostics(check(source)).into_iter().map(|d| d.code).collect()
-}
-
-#[test]
-fn a_through_stage_takes_its_arguments_by_position_too() {
-    assert_eq!(stage_diagnostics(check(&stage("linkedinEnrichment(2)"))), Vec::<Diagnostic>::new());
-    assert_eq!(stage_diagnostics(check(&stage("research(n, { context: s })"))), Vec::<Diagnostic>::new());
-    assert_eq!(stage_diagnostics(check(&stage("linkedinEnrichment"))).iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec!["MOV_CALL_ARITY", "MOV_CALL_ARG_MISSING"]);
-    // A stage is never fed by its author: the fed input is no positional
-    // parameter (the text then binds the number 'depth', which is refused).
-    assert_eq!(stage_codes(&stage("linkedinEnrichment(u, 2)")), vec!["MOV_CALL_ARITY".to_string(), "MOV_CALL_ARG_TYPE".to_string()]);
-    assert_eq!(stage_codes(&stage("research(n, { name: s })")), vec!["MOV_CALL_ARG_TYPE".to_string()]);
-}
-
-#[test]
-fn a_through_stage_s_named_arguments_under_5_are_rewritten_by_position() {
-    let program = stage("research(name: n, context: s)");
-    let found = stage_diagnostics(check(&program));
-    let fixes: Vec<_> = found.iter().filter(|d| d.code == "MOV_V5_SPELLING").map(|d| d.fix.as_ref().map(|f| f["edits"][0]["text"].clone())).collect();
-    assert_eq!(fixes, vec![Some(serde_json::json!("n, { context: s }"))]);
-    assert_eq!(stage_diagnostics(check(&apply_fixes(&program, &found))), Vec::<Diagnostic>::new());
-}
-
 fn all(source: &str) -> Vec<(String, bool, String)> {
     let catalog = CatalogSnapshot::load(CATALOG).unwrap();
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };

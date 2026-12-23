@@ -2056,7 +2056,7 @@ impl crate::checker::Checker<'_> {
             let mut typing = Typing::new(&env, head.span);
             typing.observed = self.observing();
             typing.unfetched_hops = unfetched;
-            typing.lone_records = movement_parser::catalog::plugin_args::lone_record_arguments(&Self::head_text(head));
+            typing.lone_records = movement_parser::catalog::plugin_signature::lone_record_arguments(&Self::head_text(head));
             typing.step_root = match &head.root {
                 Some(PathRoot::Name { name }) => Some(crate::families::names::spell_name(name)),
                 _ => None,

@@ -1194,9 +1194,7 @@ pub enum ExtractCallShape {
 pub struct PluginCall {
     pub plugin: String,
     pub args: Vec<NamedArg>,
-    /// The arguments written by position, the settings
-    /// record among them, bound to the plugin's parameters where its spec is
-    /// known (`PluginSpec::bind_stage_args`).
+    /// The arguments written by position, the options record among them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub positional: Vec<ExprSlot>,
     pub span: Span,

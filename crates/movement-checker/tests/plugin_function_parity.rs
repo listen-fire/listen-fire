@@ -33,7 +33,9 @@ const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
     "requiredArgs":["text"],"effects":{},"output":{"kind":"value","type":"file"},"package":"@lf/pdf","name":"render"},
   "research":{"args":["name","context","questions"],"priced":false,"requiredArgs":["name"],"argTypes":{"name":"text","context":"text","questions":"text"},"effects":{},"output":{"kind":"record","fields":{"summary":"text"}}},
   "luminance/post":{"args":["q","data"],"priced":false,"effects":{},"requiredArgs":["q"],"argTypes":{"q":"text","data":"json"},"output":{"kind":"value","type":"text"}},
-  "luminance/postd":{"args":["data"],"priced":false,"effects":{},"requiredArgs":["data"],"argTypes":{"data":"json"},"output":{"kind":"value","type":"number"}}
+  "luminance/postd":{"args":["data"],"priced":false,"effects":{},"requiredArgs":["data"],"argTypes":{"data":"json"},"output":{"kind":"value","type":"number"}},
+  "luminance/tagp":{"args":["tags"],"priced":false,"effects":{},"requiredArgs":["tags"],"argTypes":{"tags":{"kind":"list","of":"text"}},"output":{"kind":"value","type":"number"}},
+  "luminance/tago":{"args":["tags"],"priced":false,"effects":{},"requiredArgs":[],"argTypes":{"tags":{"kind":"list","of":"text"}},"output":{"kind":"value","type":"number"}}
 }}"#;
 
 /// The plugin, and its twin: each on one line, so every place below it is
@@ -72,7 +74,7 @@ fn places(setup: &str, call: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Each case, written once: what is set up before it, and the call.
-const CASES: [(&str, &str, &str); 22] = [
+const CASES: [(&str, &str, &str); 21] = [
     ("options left out", "", "twin(n, t)"),
     ("options as a literal", "", "twin(n, t, { note: t, round: 2 })"),
     ("options held in a name", "", "twin(n, t, o)"),
@@ -93,7 +95,6 @@ const CASES: [(&str, &str, &str); 22] = [
     ("an options key naming a parameter by position", "", "twin(n, t, { amount: n })"),
     ("a record value for text, by position", "", "twin(n, { a: 1 })"),
     ("a record value for an options key that takes text", "", "twin(n, t, { note: { a: 1 } })"),
-    ("one options key refused for its value, another unknown", "", "twin(n, t, { note: { a: 1 }, nte: t })"),
     ("a call that hands back nothing", "  none = (k: <number>) => {\n    y = k\n  }\n", "twin(none(1), t)"),
 ];
 
@@ -306,4 +307,35 @@ fn structured_data_by_position_takes_absence_as_a_functions_json_takes_it() {
         assert_eq!(codes(&function).len(), usize::from(refused), "{call}: {function:?}");
         assert_eq!(plugin, function, "{call}");
     }
+}
+
+/// A plugin taking a list of text by position, and one taking it as a key of
+/// its options record; and their twin functions, a line each.
+const TAGS: (&str, &str) = (
+    "import { `luminance/tagp` as tagp } from plugins\nimport { `luminance/tago` as tago } from plugins",
+    "function tagp(tags: <text[]>): <number> { return 1 }\nfunction tago(options?: <{ tags?: text[] }>): <number> { return 1 }",
+);
+
+/// A list handed for a list of text is told what its twin function's call
+/// is told, by position and as a key of the options record alike: crossing
+/// to a module adds nothing to what the function's fit refused, in either form.
+#[test]
+fn a_list_for_text_is_told_alike_by_position_and_as_an_options_key() {
+    let head = "node Person {\n  phone: <text | null>\n  mobile: <text | null>\n}\nfunction go(r: <Person>, f: <file>, t: <text>): <number> {\n";
+    for list in ["[r.phone, r.mobile]", "[r, t]", "[t, f]", "[t, t]"] {
+        for call in [format!("tagp({list})"), format!("tago({{ tags: {list} }})")] {
+            let (plugin, function) = both_of(TAGS, &format!("{head}  x = {call}\n  return 1\n}}\n"));
+            assert_eq!(plugin, function, "{call}");
+        }
+    }
+}
+
+/// A record that may be absent, handed to structured data by position, is
+/// refused as any value that may be absent is: what is sent is its fields,
+/// structured data, which may then be absent.
+#[test]
+fn a_record_that_may_be_absent_is_refused_by_structured_data() {
+    let found = said("import { `luminance/postd` as postd } from plugins\nnode Entry {\n  name: <text>\n}\nfunction go(r: <Entry | null>): <number> {\n  a = postd(r)\n  return a\n}\n");
+    assert_eq!(codes(&found), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(found[0].2, "'postd' expects json for 'data' (argument 1), but this argument may be absent — fill it first ('x ?? …')");
 }

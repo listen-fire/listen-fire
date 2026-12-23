@@ -5,7 +5,6 @@
 //! lf-platform's packages/legacy-lang/checker/__test__/v5_fed_by_extraction.unit.test.ts.
 
 use movement_checker::{CheckOptions, Diagnostic, check_source};
-use movement_parser::catalog::plugin_args::PluginCallSite;
 use movement_parser::catalog::types::CatalogSnapshot;
 
 const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
@@ -39,7 +38,9 @@ fn current_form(body: &str) -> String {
 fn the_record_a_stage_fed_is_the_one_positional_parameter_from_5() {
     let catalog = catalog();
     let spec = catalog.plugin("linkedin_enrichment").unwrap();
-    assert_eq!(spec.as_called().positional_params(PluginCallSite::Plain), vec!["record"]);
+    let signature = spec.signature();
+    let params: Vec<&str> = signature.params.iter().map(|param| param.name.as_str()).collect();
+    assert_eq!(params, ["record"]);
 }
 
 #[test]

@@ -217,15 +217,23 @@ fn a_union_of_records_held_in_a_list_is_judged_member_by_member() {
     one(declared_call(declared, "  xs = [{ a: 1 }, { b: 2 }]\n  return k(xs)"), "MOV_CALL_ARG_TYPE");
 }
 
+/// A union is declared of records only, so of declared nodes, not of record
+/// values (`<{ a: number } | { b: text }>` is refused where it is written).
+/// A record that fits one member fits the union, as TypeScript takes it.
 #[test]
-fn a_record_or_a_union_of_records_against_a_declared_union_of_records_is_judged_as_before() {
-    let declared = "{ a: number } | { b: text }";
-    for line in ["  x = { a: 1 }\n  return k(x)", "  x = { b: \"t\" }\n  return k(x)", "  x = n > 1 ? { a: 1 } : { b: \"t\" }\n  return k(x)"] {
-        assert_eq!(declared_call(declared, line), Vec::<String>::new(), "{line}");
+fn a_record_or_a_union_of_records_against_a_declared_union_of_nodes_fits_where_each_fits_a_member() {
+    let nodes = "node A {\n  a: <number>\n}\nnode B {\n  b: <text>\n}\ntype AB = <A | B>\nfunction k(v: <AB>): <number> {\n  return 1\n}\n";
+    let call = |line: &str| errors(&format!("{PRELUDE}{nodes}function g(n: <number>): <number> {{\n{line}\n}}\n"));
+    for line in [
+        "  x = node { a: 1 }\n  return k(x)",
+        "  x = node { b: \"t\" }\n  return k(x)",
+        "  x1 = node { a: 1 }\n  x2 = node { b: \"t\" }\n  x = n > 1 ? x1 : x2\n  return k(x)",
+    ] {
+        assert_eq!(call(line), Vec::<String>::new(), "{line}");
     }
-    for line in ["  x = { c: 1 }\n  return k(x)", "  x = n > 1 ? { a: 1 } : { c: 1 }\n  return k(x)"] {
-        one(declared_call(declared, line), "MOV_CALL_ARG_TYPE");
-    }
+    // A record value is no record of a node, for the union as for one node.
+    let told = one(call("  x = { a: 1 }\n  return k(x)"), "MOV_CALL_ARG_TYPE");
+    assert!(told.contains("a record type takes a record"), "{told}");
 }
 
 #[test]

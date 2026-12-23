@@ -112,17 +112,3 @@ fn a_settings_member_of_the_wrong_type_is_an_error() {
     );
     assert_eq!(all(V5, &research("  r = research(n, { context: null })")), Said::new());
 }
-
-#[test]
-fn a_through_stage_reads_the_same() {
-    let program = "import { research, linkedinEnrichment } from plugins\n\nfunction go(u: <text>, n: <text>, s: <text>) {\n  found = extract from [u] {\n    name: \"the name\"\n  } through [research(n, { context: 5 })] {\n    detail: \"more\"\n  }\n}\n";
-    let found: Said = all(V5, program).into_iter().filter(|(code, _, _)| code != "MOV_EXTRACT_KEYWORD_RETIRED").collect();
-    assert_eq!(
-        found,
-        vec![(
-            "MOV_CALL_ARG_TYPE".to_string(),
-            true,
-            "'research' expects { context?: text, questions?: text } | null for 'options' (argument 2), and its key 'context' takes text, but the value given for it is number".to_string()
-        )]
-    );
-}

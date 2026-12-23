@@ -313,7 +313,7 @@ pub struct Typing<'a> {
     /// Each record literal the text typed hands a call as its only argument,
     /// its members as written (`lone_record_arguments`): what a message
     /// about a plugin's call shows of it. Empty where the text is not known.
-    pub(crate) lone_records: Vec<movement_parser::catalog::plugin_args::MemberTexts>,
+    pub(crate) lone_records: Vec<movement_parser::catalog::plugin_signature::MemberTexts>,
     /// The record a seeded typing reads bare fields off (`TypingSeed`).
     seeded_position: Option<Position>,
 }
@@ -421,7 +421,7 @@ impl<'a> Typing<'a> {
     /// The members as written of the record literal `written`, where the text
     /// typed holds one record with its keys in that order, or several that
     /// read the same.
-    pub(crate) fn lone_record_written(&self, written: &Expression) -> Option<movement_parser::catalog::plugin_args::MemberTexts> {
+    pub(crate) fn lone_record_written(&self, written: &Expression) -> Option<movement_parser::catalog::plugin_signature::MemberTexts> {
         let Expression::Object { entries } = written else { return None };
         let keys: Vec<&str> = entries.iter().map(|entry| match entry {
             movement_parser::lowering::expression::ObjectMember::Entry { key, .. } => Some(key.as_str()),

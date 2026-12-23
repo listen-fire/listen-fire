@@ -866,7 +866,9 @@ impl Checker<'_> {
             Some(crate::types::position::Position::Closure(closure)) => closure.params.clone(),
             _ if symbol.kind == SymbolKind::Movement => self.movement_declared_params(id).unwrap_or_default(),
             _ if symbol.kind == SymbolKind::Plugin => self.function_as_value(id).map(|plugin| plugin.params).unwrap_or_default(),
-            _ => Vec::new(),
+            // A value typed as a function (a parameter, a call's answer) is
+            // called by the op as a direct call of it is: by its declared types.
+            _ => self.called_closure(id).map(|closure| closure.params).unwrap_or_default(),
         }
     }
 
@@ -933,7 +935,6 @@ impl Checker<'_> {
                 index,
                 positional: true,
                 wire: false,
-                fields: None,
                 caller: Some(crate::families::arg_fit::ArgCaller { callee: callee.to_string(), argument: format!("{argument} '{spelling}' hands it") }),
             };
             let record = crate::types::field::record_in(ty).flatten();
@@ -941,7 +942,7 @@ impl Checker<'_> {
             if wire && !param.optional {
                 let declared = param.plane.field.as_ref();
                 let held = crate::types::field::handle_within(ty, &crate::families::plugin_calls::held_takes(declared).walk());
-                let input = crate::families::plugin_calls::WireInput { callee, name: &param.name, declared, record: record.as_ref(), value: ty, held, may_hold, span };
+                let input = crate::families::plugin_calls::WireInput { callee, name: &param.name, declared, record: record.as_ref(), value: ty, held, span };
                 self.hold_at_the_wire(input, &mut |checker, sent| match &sent {
                     Some(sent) => checker.fit_member_to_param(&fit, (param, *written), (Some(sent), None, None), span),
                     None => checker.fit_member_to_param(&fit, (param, *written), (ty, may_hold, record.as_ref()), span),

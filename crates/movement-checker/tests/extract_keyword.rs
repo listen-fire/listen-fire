@@ -43,6 +43,22 @@ fn a_through_stage_has_no_rewrite() {
     assert!(found[0].message.contains("No rewrite keeps a 'through […]' stage's meaning"));
 }
 
+/// The stage's plugin is named in the refusal's hand-rewrite sentence and is
+/// not called: a call written wrongly there adds nothing to the one refusal.
+#[test]
+fn a_through_stage_is_refused_once_whether_its_plugin_is_called_rightly_or_not() {
+    let mut snapshot: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
+    snapshot["plugins"] = serde_json::json!({ "luminance/fetch": { "args": ["url"], "priced": false, "effects": {}, "requiredArgs": ["url"], "argTypes": { "url": "text" }, "output": { "kind": "value", "type": "text" } } });
+    let catalog = CatalogSnapshot::load(&snapshot.to_string()).unwrap();
+    let program = |call: &str| format!("import {{ `luminance/fetch` as fetchUrl }} from plugins\n{PRELUDE}function go(m: <chat-[:message]->>) {{\n  found = extract from [m.Text] through [{call}] {{ summary: \"s\" }}\n}}\n");
+    let options = || CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    for call in ["fetchUrl(m.Text)", "fetchUrl(m.Text, 1, 2)", "fetchUrl()"] {
+        let said = check_source(&program(call), &catalog, options()).unwrap();
+        let said: Vec<(&str, bool)> = said.iter().filter(|d| d.is_error()).map(|d| (d.code.as_str(), d.message.contains("calling each plugin ('fetchUrl(url)')"))).collect();
+        assert_eq!(said, [("MOV_EXTRACT_KEYWORD_RETIRED", true)], "{call}");
+    }
+}
+
 fn check_all(source: &str, files: serde_json::Value) -> Vec<Diagnostic> {
     let mut snapshot: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
     snapshot["files"] = files;

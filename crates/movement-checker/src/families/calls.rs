@@ -2249,7 +2249,7 @@ impl Checker<'_> {
         let judged_by_old = matches!(reach, Reach::Fired) && self.resume.is_some();
         let params = if judged_by_old || takes.by_position { None } else { takes.params };
         self.check_argument_bindings(&call.callee, &call.args, params.as_deref(), call.span, false);
-        let to = crate::families::arg_fit::ArgsTo { callee: &call.callee, params: params.as_deref(), wire: takes.wire, fields: None };
+        let to = crate::families::arg_fit::ArgsTo { callee: &call.callee, params: params.as_deref(), wire: takes.wire };
         let handed = self.check_call_args(&to, &call.args, scope);
         (value, handed)
     }
@@ -2274,7 +2274,7 @@ impl Checker<'_> {
             _ => None,
         };
         self.check_argument_bindings(movement, args, params.as_deref(), span, true);
-        let to = crate::families::arg_fit::ArgsTo { callee: movement, params: params.as_deref(), wire: false, fields: None };
+        let to = crate::families::arg_fit::ArgsTo { callee: movement, params: params.as_deref(), wire: false };
         self.check_call_args(&to, args, scope);
     }
 
@@ -2321,6 +2321,19 @@ impl Checker<'_> {
             self.function_values.insert(id, closure.clone());
         }
         Some(closure)
+    }
+
+    /// The function declared with a name whose value is written at `at`;
+    /// `None` for a closure written in place.
+    fn function_declared_at(&self, at: &crate::types::position::WrittenAt) -> Option<SymbolId> {
+        self.inference.declarations.keys().copied().find(|id| self.function_written_at(*id).as_ref() == Some(at))
+    }
+
+    /// What a closure written in place at `at` does, as the name it was first
+    /// bound to holds it; nothing where none holds it.
+    fn closure_row_written_at(&self, at: &crate::types::position::WrittenAt) -> crate::families::flow::EffectRow {
+        let written_there = |id: &SymbolId| matches!(&self.scopes.symbol(*id).types.pos, Some(Position::Closure(closure)) if closure.origin.written_at() == Some(at));
+        self.effects.closures.iter().find(|(id, _)| written_there(id)).map(|(_, row)| *row).unwrap_or_default()
     }
 
     /// Where function `id` is written: at its declaration, in the file that
@@ -2407,10 +2420,24 @@ impl Checker<'_> {
             let row = self.closure_row(id);
             self.absorb(row);
             let Some(closure) = self.called_closure(id) else { return (Takes::default(), ReturnShape::default()) };
-            // A plugin held in a name waits as its call does.
-            self.absorb_suspend(closure.candidates().iter().any(|candidate| {
-                matches!(&candidate.origin, crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } if effects.suspend == Some(true))
-            }));
+            // A function held in a name does what its own call does: a plugin
+            // what it declares, a function declared with a name what its body does.
+            for candidate in closure.candidates() {
+                match &candidate.origin {
+                    crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } => self.absorb_suspend(effects.suspend == Some(true)),
+                    crate::types::position::ClosureOrigin::Written(at) => match self.function_declared_at(at) {
+                        Some(function) => {
+                            let row = self.movement_row(function);
+                            self.absorb(row);
+                        }
+                        None => {
+                            let row = self.closure_row_written_at(at);
+                            self.absorb(row);
+                        }
+                    },
+                    crate::types::position::ClosureOrigin::Plugin { effects: None, .. } | crate::types::position::ClosureOrigin::Typed => {}
+                }
+            }
             let wire = closure.candidates().iter().any(|candidate| candidate.origin.crosses_to_a_module());
             let (params, by_position) = self.closure_call_params(call, &closure, scope);
             return (Takes { params: Some(params), wire, by_position }, closure.returns);
@@ -2443,7 +2470,7 @@ impl Checker<'_> {
 
     /// The one argument written in `slot`, read and typed where it is written,
     /// with each member's text as written where it is a record literal.
-    fn lone_arg_of(&self, slot: &movement_parser::ast::ExprSlot, scope: ScopeId) -> Option<(movement_parser::lowering::expression::Expression, Option<crate::types::field::Ty>, Option<movement_parser::catalog::plugin_args::MemberTexts>)> {
+    fn lone_arg_of(&self, slot: &movement_parser::ast::ExprSlot, scope: ScopeId) -> Option<(movement_parser::lowering::expression::Expression, Option<crate::types::field::Ty>, Option<movement_parser::catalog::plugin_signature::MemberTexts>)> {
         let written = self.slot_expression(slot, scope)?;
         let ty = {
             let env = self.typing_env(scope);
@@ -2453,7 +2480,7 @@ impl Checker<'_> {
             typing.drop_plugin_calls();
             ty
         };
-        Some((written, ty, movement_parser::catalog::plugin_args::record_member_texts(&slot.raw)))
+        Some((written, ty, movement_parser::catalog::plugin_signature::record_member_texts(&slot.raw)))
     }
 
     /// A call of `given` arguments that fits none of `candidates`' counts,

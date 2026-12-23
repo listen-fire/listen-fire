@@ -175,3 +175,64 @@ fn what_a_list_operation_hands_a_plugin_crosses_to_its_module() {
     assert_eq!(mapped, codes(&go("  rs = [{ a: 1 }]\n  m = map(rs, (r) => web.fetchUrl(r))")));
     assert!(!mapped.is_empty());
 }
+
+/// A system's records, a plugin of structured data and its twin function.
+const SUMMARISE: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{"Company":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"}},"writableRoots":{}}}}},"credentials":{},"plugins":{
+  "@lf/web/summarise":{"args":["d"],"priced":false,"requiredArgs":["d"],"argTypes":{"d":"json"},"effects":{},"output":{"kind":"value","type":"text"},"package":"@lf/web","name":"summarise"}
+}}"#;
+
+/// The errors of a program that holds a system's record, `company`, and
+/// hands it on through `body`, as each code and its words.
+fn through(functions: &str, body: &str) -> Vec<(String, String)> {
+    let catalog = CatalogSnapshot::load(SUMMARISE).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let head = "import { crm as crm_module } from adapters\ncrm = connect crm_module\nimport { `@lf/web` as web } from plugins\nfunction summarise(d: <json>): <text> {\n  return \"s\"\n}\n";
+    let source = format!("{head}{functions}function go(company: <crm-[:Company]->>) {{\n{body}\n}}\n");
+    check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| (d.code, d.message)).collect()
+}
+
+/// A call through a value typed as a function checks each argument against
+/// the parameter's declared type, as a direct call of a function with that
+/// parameter does: a function's `<json>` refuses a system's record, so the
+/// call through the value refuses it whatever is handed, a plugin or a
+/// function, and the plugin needs nothing of its own.
+#[test]
+fn a_call_through_a_value_typed_as_a_function_holds_each_argument_to_the_declared_parameter() {
+    let direct = through("", "  x = summarise(company)");
+    assert_eq!(direct, [("MOV_CALL_ARG_TYPE".to_string(), "'summarise' expects json for 'd' (argument 1), but this argument is Company".to_string())]);
+    let by_parameter = "function use(g: <(d: <json>) => <text>>, c: <crm-[:Company]->>): <text> {\n  return g(c)\n}\n";
+    let by_return = "function pick(): <(d: <json>) => <text>> {\n  return web.summarise\n}\nfunction pickTwin(): <(d: <json>) => <text>> {\n  return summarise\n}\n";
+    let by_list = "function each(g: <(d: <json>) => <text>>, cs: <crm-[:Company]->[]>): <text[]> {\n  return map(cs, g)\n}\n";
+    for (functions, body, said) in [
+        (by_parameter, "  x = use(web.summarise, company)", "'g' expects json for 'd' (argument 1), but this argument is Company"),
+        (by_parameter, "  x = use(summarise, company)", "'g' expects json for 'd' (argument 1), but this argument is Company"),
+        (by_return, "  p = pick()\n  x = p(company)", "'p' expects json for 'd' (argument 1), but this argument is Company"),
+        (by_return, "  p = pickTwin()\n  x = p(company)", "'p' expects json for 'd' (argument 1), but this argument is Company"),
+        (by_list, "  x = each(web.summarise, [company])", "'g' expects json for 'd' (argument 1), but each member 'map' hands it is Company"),
+        (by_list, "  x = each(summarise, [company])", "'g' expects json for 'd' (argument 1), but each member 'map' hands it is Company"),
+    ] {
+        assert_eq!(through(functions, body), [("MOV_CALL_ARG_TYPE".to_string(), said.to_string())], "{body}");
+    }
+}
+
+/// `slowFetch` written as a function that waits: what holding it in a name
+/// and calling it inside an expression is told, as the plugin is.
+const SLOW_TWIN: &str = "function slowTwin(url: <text>): <text> {\n  await sleep(1h)\n  return url\n}\n";
+
+/// A function that waits, reached through a name, is refused inside an
+/// expression as its direct call is, and as a plugin value that waits is:
+/// the call does what the function it reaches does.
+#[test]
+fn a_function_value_that_waits_is_not_called_inside_an_expression() {
+    let told = |body: &str| check(&format!("{SLOW_TWIN}{}", go(body))).into_iter().map(|d| (d.code, d.message)).collect::<Vec<_>>();
+    let through = told("  f = slowTwin\n  x = f(u) == \"!\"");
+    assert_eq!(through.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_NESTED_CALL_SUSPENDS"]);
+    let direct: Vec<_> = told("  x = slowTwin(u) == \"!\"").into_iter().map(|(code, message)| (code, message.replace("slowTwin", "f"))).collect();
+    assert_eq!(through, direct);
+    let plugin = told("  f = web.slowFetch\n  x = f(u) == \"!\"");
+    assert_eq!(through, plugin);
+    assert_eq!(told("  f = slowTwin\n  x = f(u)"), Vec::new());
+    // A closure that waits, bound to a name and then to another, as well.
+    let rebound = told("  h = (v: <text>) => {\n    await sleep(1h)\n    return v\n  }\n  f = h\n  x = f(u) == \"!\"");
+    assert_eq!(rebound, through);
+}

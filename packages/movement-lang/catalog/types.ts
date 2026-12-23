@@ -419,11 +419,8 @@ export interface PluginFedArg {
 // ── A plugin's arguments by position (design §2.7) ──
 //
 // Its required inputs in the manifest's declared order, then one optional
-// settings record `{ name: value }` for the rest. Binding turns that call into
-// the named arguments the older language writes, so every check and the wire to the
-// plugin read one form. The Rust twin is `PluginSpec::bind_args`
-// (crates/movement-parser/src/catalog/plugin_args.rs); both checkers and both
-// engines bind through these two and nothing else.
+// record `{ name: value }` for the rest. The Rust reading is
+// `PluginSpec::signature` (crates/movement-parser/src/catalog/plugin_signature.rs).
 
 // ── A plugin package (design §2.10, §4.3) ──
 //
