@@ -9,9 +9,12 @@
 #
 # Fixtures are found by rule:
 #  - every tracked build.mjs under a test fixture folder, run with `node`;
-#  - every test-modules/*/package.json with a build:component script, run with
-#    pnpm.
-# And named, because they sit outside a fixture folder:
+#  - every package.json under modules/, role-modules/ and test-modules/ with a
+#    build:component script, run with pnpm; the file removed first and checked
+#    after is the one the package's own `lf.component` field names. The module
+#    and role module components are read by the tool's end to end tests and
+#    nothing else builds them.
+# And named, because it builds with cargo through its own build.mjs:
 #  - role-modules/limiter-postgres (node build.mjs).
 #
 # A fixture whose build.mjs takes a variant (`node build.mjs asking`) builds
@@ -84,6 +87,19 @@ remove_built_output() {
     \( -name '*.wasm' -o -name '*.wasm.*' -o -name kit-report.json \) -print)
 }
 
+remove_component() {
+  local dir="$1" file
+  file="$dir/$(component_of "$dir")" || {
+    echo "REFUSED $dir has no lf.component field to name its built file" >&2
+    return 1
+  }
+  if [[ -n "$(git ls-files -- "$file")" ]]; then
+    echo "REFUSED $file is tracked by git; not removing it" >&2
+    return 1
+  fi
+  rm -f -- "$file"
+}
+
 # Runs each command of its arguments, the commands separated by ";", and
 # stops at the first that fails.
 run_builds() {
@@ -102,6 +118,19 @@ run_builds() {
 BUILD_DIRS=()
 BUILD_KINDS=()
 
+# The path, inside the package folder, the package's lf.component field names.
+component_of() {
+  node -e 'const c = require(require("path").resolve(process.argv[1], "package.json")).lf?.component; if (!c) process.exit(1); console.log(c)' "$1"
+}
+
+is_listed() {
+  local dir="$1" listed
+  for listed in "${BUILD_DIRS[@]}"; do
+    [[ "$dir" == "$listed" ]] && return 0
+  done
+  return 1
+}
+
 while IFS= read -r build; do
   dir="$(dirname "$build")"
   is_skipped "$dir" && continue
@@ -116,11 +145,13 @@ for dir in "${NAMED_NODE_FIXTURES[@]}"; do
 done
 
 while IFS= read -r manifest; do
-  if grep -q '"build:component"' "$manifest"; then
-    BUILD_DIRS+=("$(dirname "$manifest")")
+  dir="$(dirname "$manifest")"
+  if grep -q '"build:component"' "$manifest" && ! is_listed "$dir"; then
+    BUILD_DIRS+=("$dir")
     BUILD_KINDS+=(pnpm)
   fi
-done < <(git ls-files -co --exclude-standard -- 'test-modules/*/package.json' | sort -u)
+done < <(git ls-files -co --exclude-standard -- \
+  'modules/*/package.json' 'role-modules/*/package.json' 'test-modules/*/package.json' | sort -u)
 
 failed=0
 log="$(mktemp)"
@@ -129,7 +160,14 @@ trap 'rm -f "$log"' EXIT
 for i in "${!BUILD_DIRS[@]}"; do
   dir="${BUILD_DIRS[$i]}"
   kind="${BUILD_KINDS[$i]}"
-  if ! remove_built_output "$dir" >"$log" 2>&1; then
+  # A package's component is its one built file; the wasm files elsewhere in
+  # its folder can be tracked sources, so only that file is removed.
+  if [[ "$kind" == pnpm ]]; then
+    remove=(remove_component "$dir")
+  else
+    remove=(remove_built_output "$dir")
+  fi
+  if ! "${remove[@]}" >"$log" 2>&1; then
     echo "FAILED $dir"
     tail -n 20 "$log"
     failed=$((failed + 1))
@@ -143,7 +181,8 @@ for i in "${!BUILD_DIRS[@]}"; do
       builds+=(";" node build.mjs "$variant")
     done
   fi
-  if (cd "$dir" && run_builds "${builds[@]}") >"$log" 2>&1; then
+  if (cd "$dir" && run_builds "${builds[@]}") >"$log" 2>&1 \
+    && { [[ "$kind" != pnpm ]] || [[ -s "$dir/$(component_of "$dir")" ]]; }; then
     echo "built $dir"
   else
     echo "FAILED $dir"
