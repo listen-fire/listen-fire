@@ -211,11 +211,13 @@ fn walk_spelling(root: Option<&str>, steps: &[TraversalStep]) -> Option<String> 
 /// member that lacks one is dropped, since a read off it would be absent
 /// (TypeScript's `in`). `None` when there is nothing to narrow.
 pub fn dict_with_path_present(held: &Ty, path: &[String]) -> Option<Ty> {
-    if is_maybe_absent(Some(held)) {
-        return None;
-    }
-    match path_present(held, path) {
+    // A key that is there is read off a record that is there, so the proof
+    // makes a holder that may be absent present (`x?.b != null`), as it
+    // does a held record.
+    let present = strip_absent(held);
+    match path_present(present, path) {
         PathPresent::Narrowed(narrowed) => Some(narrowed),
+        PathPresent::Kept if is_maybe_absent(Some(held)) && dict_members(present).is_some() => Some(present.clone()),
         PathPresent::Kept | PathPresent::Dropped => None,
     }
 }

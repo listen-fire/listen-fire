@@ -264,3 +264,69 @@ fn a_key_read_off_a_union_of_a_record_and_a_list_of_records_reads_each_member() 
     let told = one(errors(&format!("{mixed}  y = x.z")), "MOV_DICT_UNKNOWN_KEY");
     assert!(told.contains("no key \"z\""), "{told}");
 }
+
+/// Every other form a check on a key path takes, beside those above: a
+/// negated check and `||` narrow as for a name; the true branch of
+/// `== null` keeps every member; a read through an index or a call's answer
+/// is not a name, so nothing is narrowed (each call answers anew), but
+/// for an entry at a written index (`xs[0]`); a check
+/// through a holder that may be absent proves the holder present too, as
+/// TypeScript narrows `x?.b`; a closure reads the name as narrowed, since a
+/// binding never changes; `x["b"]` is the read `x.b`.
+#[test]
+fn every_form_of_a_check_on_a_key_path_narrows_as_a_check_on_a_name() {
+    for body in [
+        format!("{TWO}  if (!(x.b == null)) {{\n    y: <number> = x.b\n  }}"),
+        format!("{TWO}  y: <number> = !(x.b == null) ? x.b : 0"),
+        format!("{TWO}  if (x.b == null || n > 1) {{\n    z = 1\n  }} else {{\n    y: <number> = x.b\n  }}"),
+        format!("{TWO}  if (x.b == null || n > 1) {{\n    return 0\n  }}\n  y: <number> = x.b"),
+        format!("{TWO}  if (x.b != null) {{\n    y: <number[]> = map([1], (v) => x.b)\n  }}"),
+        format!("{TWO}  y: <number[]> = x.b != null ? map([1], (v) => x.b) : []"),
+        format!("{TWO}  if (x[\"b\"] != null) {{\n    y: <number> = x[\"b\"]\n  }}"),
+        format!("{TWO}  if (x.b != null) {{\n    y: <number> = x[\"b\"]\n  }}"),
+    ] {
+        assert_eq!(errors(&body), Vec::<String>::new(), "{body}");
+    }
+    let listed = "  xs = map([1, 2], (v) => n > v ? { a: 1 } : { a: 1, b: 2 })\n";
+    let answers = "function h(n: <number>) {\n  return n > 1 ? { a: 1 } : { a: 1, b: 2 }\n}\n";
+    let mut unnarrowed = vec![
+        format!("{TWO}  if (x.b == null || n > 1) {{\n    y: <number> = x.b\n  }}"),
+        format!("  x = n > 1 ? {{ a: 1, c: 3 }} : {{ a: 1, b: 2 }}\n  if (x.b == null) {{\n    y: <number> = x.c\n  }}"),
+        format!("{listed}  if (xs[n]?.b != null) {{\n    y: <number> = xs[n]?.b\n  }}"),
+        "  x = { items: map([1, 2], (v) => n > v ? { a: 1 } : { a: 1, b: 2 }) }\n  if (x.items[0]?.b != null) {\n    y: <number> = x.items[0]?.b\n  }".to_string(),
+        format!("{TWO}  y: <number> = x[\"b\"]"),
+    ]
+    .into_iter()
+    .map(|body| errors(&body))
+    .collect::<Vec<_>>();
+    unnarrowed.push(answered(answers, "  if (h(n).b != null) {\n    y: <number> = h(n).b\n  }"));
+    for told in unnarrowed {
+        let told = one(told, "MOV_BINDING_TYPE");
+        assert!(told.contains("may answer nothing") || told.contains("may be absent"), "{told}");
+    }
+    // The true branch of `== null` keeps the member that lacks the key, so a key only it has is still one the name may hold.
+    assert_eq!(errors("  x = n > 1 ? { a: 1, c: 3 } : { a: 1, b: 2 }\n  if (x.b == null) {\n    y = x.c\n  }"), Vec::<String>::new());
+    let told = one(errors(&format!("{TWO}  if (x[\"b\"] != null) {{\n    y: <text> = x[\"b\"]\n  }}")), "MOV_BINDING_TYPE");
+    assert!(told.ends_with("but this is number"), "{told}");
+    // A holder that may be absent.
+    let maybe = "  x = n > 1 ? { a: 1, b: n > 2 ? 2 : null } : null\n";
+    for body in [
+        format!("{maybe}  if (x?.b != null) {{\n    y: <number> = x?.b\n  }}"),
+        format!("{maybe}  if (x?.b != null) {{\n    y: <number> = x.b\n  }}"),
+        format!("{maybe}  if (x?.b == null) {{\n    return 0\n  }}\n  y: <number> = x.b"),
+    ] {
+        assert_eq!(errors(&body), Vec::<String>::new(), "{body}");
+    }
+    // An entry at a written index is narrowed as a name is, as TypeScript narrows `xs[0]`, whatever its index may miss.
+    assert_eq!(errors(&format!("{listed}  if (xs[0]?.b != null) {{\n    y: <number> = xs[0]?.b\n  }}")), Vec::<String>::new());
+    let told = one(errors(&format!("{maybe}  if (x?.b == null) {{\n    y: <number> = x?.a\n  }}")), "MOV_BINDING_TYPE");
+    assert!(told.contains("may be absent"), "{told}");
+    // `.` through it is still refused where it is written, and only there.
+    let told = one(errors(&format!("{maybe}  if (x.b != null) {{\n    y: <number> = x.b\n  }}")), "MOV_ABSENT_REQUIRED");
+    assert!(!told.contains("lines"), "{told}");
+    // A lambda's parameter cannot reuse the narrowed name, so it never reads the narrowing.
+    one(errors(&format!("{TWO}{listed}  y = x.b != null ? map(xs, (x) => x.b) : []")), "MOV_SHADOWED_NAME");
+    // A union with a member that has no fields: the check and the read are each refused, where each is written.
+    let told = errors("  x = n > 1 ? { b: 1 } : 5\n  if (x.b != null) {\n    y: <number> = x.b\n  }");
+    assert!(told.len() == 2 && told.iter().all(|d| d.starts_with("MOV_TEXT_HAS_NO_FIELDS")), "{told:?}");
+}
