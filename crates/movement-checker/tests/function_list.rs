@@ -299,6 +299,36 @@ fn a_closure_written_in_place_that_waits_and_is_called_suspends() {
 }
 
 #[test]
+fn a_function_kept_in_a_record_or_a_list_is_refused() {
+    for body in ["  r = { h: note }\n", "  l = [note]\n"] {
+        let source = crm(&format!("{WRITER}\nfunction go(t: <text>) {{\n{body}}}\n"));
+        let answer = answer(&source, STORY_CATALOG, true);
+        assert!(error_codes(&answer).iter().any(|c| c == "MOV_CLOSURE_NOT_DATA"), "{source}: {:?}", error_codes(&answer));
+        let go = answer["functions"].as_array().unwrap().iter().find(|f| f["name"] == "go").unwrap().clone();
+        assert_eq!(go["effects"]["complete"], json!(false), "{source}");
+    }
+}
+
+#[test]
+fn a_fire_through_a_value_is_refused_and_leaves_it_incomplete() {
+    let source = crm(&format!("{WRITER}\nfunction go(t: <text>) {{\n  h = note\n  fire h(t)\n}}\n"));
+    let answer = answer(&source, STORY_CATALOG, true);
+    assert!(error_codes(&answer).iter().any(|c| c == "MOV_FIRE_NOT_FUNCTION"), "{:?}", error_codes(&answer));
+    let go = answer["functions"].as_array().unwrap().iter().find(|f| f["name"] == "go").unwrap().clone();
+    assert_eq!(go["effects"]["complete"], json!(false));
+}
+
+#[test]
+fn a_function_whose_body_fails_to_check_is_incomplete() {
+    let source = "function broken() {\n  x = nowhere + 1\n}\n\nfunction fine() {\n  return 1\n}\n";
+    let answer = answer(source, CURRENCY_CATALOG, true);
+    assert!(!error_codes(&answer).is_empty(), "the program has an error");
+    for f in answer["functions"].as_array().unwrap() {
+        assert_eq!(f["effects"]["complete"], json!(false), "with an error in the file, no entry is complete: {f}");
+    }
+}
+
+#[test]
 fn a_built_in_called_as_a_statement_is_refused_and_bound_counts() {
     let statement = "function look(p: <text>) {\n  File.read(p)\n}\n";
     assert_eq!(error_codes(&answer(statement, CURRENCY_CATALOG, true)), ["MOV_BUILTIN_UNUSED"]);

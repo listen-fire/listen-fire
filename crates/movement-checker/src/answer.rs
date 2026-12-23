@@ -239,7 +239,8 @@ pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: 
     let bindings = checker.bindings_json();
     let functions = asked.functions.then(|| {
         let rows = checker.story.as_deref().map(|recording| crate::story::movement_rows(&checker, recording)).unwrap_or_default();
-        crate::functions::function_list(&checker, program, &rows)
+        let has_errors = diagnostics.iter().any(crate::Diagnostic::is_error);
+        crate::functions::function_list(&checker, program, &rows, has_errors)
     });
     Answer { diagnostics, stamps, link, listens, walks, bindings, functions, unwatched, unplaced }
 }

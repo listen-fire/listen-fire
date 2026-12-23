@@ -55,9 +55,10 @@ pub struct FunctionEffects {
     pub now: bool,
     /// The functions it starts as runs of their own.
     pub fires: Vec<String>,
-    /// False when some call could not be followed (a plugin that declares
-    /// no effects, a function imported from another file) or some site
-    /// could not be placed in a system.
+    /// False when some call's target is not known (a plugin that declares
+    /// no effects, a function imported from another file, a closure handed
+    /// in or written outside the function), some site could not be placed
+    /// in a system, or the program has an error.
     pub complete: bool,
 }
 
@@ -79,8 +80,9 @@ impl FunctionEffects {
 /// Each top level function of `program`, in source order; a listen's block
 /// is the listen's, never called by name, so it is left out. A function
 /// with no row (its body was not walked) says nothing it does and is not
-/// complete.
-pub(crate) fn function_list(checker: &Checker<'_>, program: &Program, rows: &HashMap<SymbolId, Row>) -> Vec<FunctionFacts> {
+/// complete; so is every function of a program with an error, which the
+/// check may have stopped short of following.
+pub(crate) fn function_list(checker: &Checker<'_>, program: &Program, rows: &HashMap<SymbolId, Row>, has_errors: bool) -> Vec<FunctionFacts> {
     let recording = checker.story.as_deref();
     let file = checker.scopes.scope(ScopeId(0));
     program
@@ -96,7 +98,8 @@ pub(crate) fn function_list(checker: &Checker<'_>, program: &Program, rows: &Has
                 .get(&function.name)
                 .copied()
                 .filter(|id| checker.scopes.symbol(*id).kind == SymbolKind::Movement && checker.scopes.symbol(*id).span == function.span);
-            let effects = id.and_then(|id| rows.get(&id)).map_or_else(FunctionEffects::default, FunctionEffects::of);
+            let mut effects = id.and_then(|id| rows.get(&id)).map_or_else(FunctionEffects::default, FunctionEffects::of);
+            effects.complete &= !has_errors;
             let returns = match &function.return_type {
                 Some(written) => Some(spell_param_type(written)),
                 None => id.zip(recording).and_then(|(id, recording)| returned_of(recording, id)),
