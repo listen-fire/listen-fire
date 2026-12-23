@@ -75,7 +75,7 @@ fn which_values_the_checker_cannot_type() {
     let catalog = CATALOG.replace(r#""plugins":{}"#, r#""plugins":{"enrich":{"args":["text"],"priced":false,"requiredArgs":["text"],"argTypes":{"text":"text"},"effects":{}}}"#);
     let source = format!("import {{ enrich }} from plugins\n{PRELUDE}function go(t: <text>) {{\n  w = enrich(t)\n  return 1\n}}\n");
     let found = check_source(&source, &CatalogSnapshot::load(&catalog).unwrap(), options()).unwrap();
-    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_PLUGIN_OUTPUT_UNDECLARED"]);
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_CALL_RETURNS_NOTHING"]);
 }
 
 fn errors(source: &str) -> Vec<Diagnostic> {
@@ -356,7 +356,7 @@ fn a_value_with_no_type_for_another_reason_is_refused_once() {
     let catalog = CATALOG.replace(r#""plugins":{}"#, r#""plugins":{"enrich":{"args":["text"],"priced":false,"requiredArgs":["text"],"argTypes":{"text":"text"},"effects":{}}}"#);
     let source = format!("import {{ enrich }} from plugins\n{PRELUDE}function go(t: <text>) {{\n  w = enrich(t)\n  s = Number.toText(w)\n  return 1\n}}\n");
     let found = check_source(&source, &CatalogSnapshot::load(&catalog).unwrap(), options()).unwrap();
-    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_PLUGIN_OUTPUT_UNDECLARED"]);
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_CALL_RETURNS_NOTHING"]);
 }
 
 /// The text remedy writes `"${…}"` around a name or a field read, and prints

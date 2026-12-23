@@ -86,5 +86,5 @@ fn a_plugin_that_has_not_declared_its_row_or_output_is_an_ordinary_call_from_5()
     let current_form = "import { hiddenRow, noOutput } from plugins\n\nfunction go(n: <text>) {\n  hiddenRow(n)\n  noOutput(n)\n}\n";
     assert_eq!(codes(current_form), Vec::<String>::new());
     let bound = "import { hiddenRow, noOutput } from plugins\n\nfunction go(n: <text>) {\n  a = hiddenRow(n)\n  b = noOutput(n)\n}\n";
-    assert_eq!(codes(bound), vec!["MOV_PLUGIN_OUTPUT_UNDECLARED", "MOV_PLUGIN_OUTPUT_UNDECLARED"]);
+    assert_eq!(codes(bound), vec!["MOV_CALL_RETURNS_NOTHING", "MOV_CALL_RETURNS_NOTHING"]);
 }

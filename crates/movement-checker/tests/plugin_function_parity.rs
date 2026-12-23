@@ -40,6 +40,7 @@ const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
   "luminance/stamp":{"args":["separator"],"priced":false,"effects":{},"requiredArgs":[],"argTypes":{"separator":"text"},"output":{"kind":"value","type":"text"}},
   "luminance/long":{"args":["name","min"],"priced":false,"effects":{},"requiredArgs":["name"],"argTypes":{"name":"text","min":"number"},"output":{"kind":"value","type":"boolean"}},
   "luminance/size":{"args":["name","unit"],"priced":false,"effects":{},"requiredArgs":["name"],"argTypes":{"name":"text","unit":"text"},"output":{"kind":"value","type":"number"}},
+  "luminance/logit":{"args":["v"],"priced":false,"effects":{},"requiredArgs":["v"],"argTypes":{"v":"text"}},
   "luminance/join":{"args":["acc","name","separator"],"priced":false,"effects":{},"requiredArgs":["acc","name"],"argTypes":{"acc":"text","name":"text","separator":"text"},"output":{"kind":"value","type":"text"}}
 }}"#;
 
@@ -446,4 +447,26 @@ fn each_remedy_at_the_wire_written_as_it_says_checks_clean() {
         }
     }
     assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// A plugin that declares no output, and its twin, a function that returns nothing.
+const LOGIT: (&str, &str) = ("import { `luminance/logit` as logit } from plugins", "function logit(v: <text>) { y = v }");
+
+/// A call whose answer is used, of a callee that hands nothing back, is told
+/// what a function's call is told, but for the remedy of adding a 'return',
+/// which is a function's only: a plugin's declaration is its module's.
+#[test]
+fn a_call_of_a_plugin_that_hands_nothing_back_is_told_what_a_functions_is() {
+    const ADD_RETURN: &str = "Add a 'return' to 'logit', or call it as a statement.";
+    const STATEMENT: &str = "Call it as a statement.";
+    // Not a closure's concise body: there the twin's call is not refused
+    // (its closure then hands back nothing, unrefused where it is used),
+    // and the plugin's is. Which is right is open.
+    let places = places("", "logit(t)").into_iter().filter(|(place, _)| *place != "inside a closure's body");
+    for (place, source) in places.chain([("an argument", "function go(t: <text>): <number> {\n  x = convert(logit(t))\n  return 1\n}\nfunction convert(s: <text>): <number> { return 1 }\n".to_string())]) {
+        let (plugin, twin) = both_of(LOGIT, &source);
+        let twin: Said = twin.into_iter().map(|(code, error, message, at, fix)| (code, error, message.replace(ADD_RETURN, STATEMENT), at, fix)).collect();
+        assert!(codes(&twin).contains(&"MOV_CALL_RETURNS_NOTHING"), "{place}: {twin:?}");
+        assert_eq!(plugin, twin, "{place}");
+    }
 }

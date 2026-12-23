@@ -18,7 +18,6 @@
 //! - MOV_FUNCTION_UNKNOWN
 //! - MOV_NESTED_CALL_SUSPENDS
 //! - MOV_PARAM_NEEDS_TYPE
-//! - MOV_PLUGIN_OUTPUT_UNDECLARED
 //! - MOV_RECURSIVE_RETURN_TYPE
 //! - MOV_RETURN_NOT_A_VALUE
 //! - MOV_RETURN_OUTSIDE_BODY
@@ -2646,22 +2645,20 @@ impl Checker<'_> {
         self.plugin_spec_of(id, written).is_some_and(|spec| spec.output.is_none())
     }
 
-    /// `reportPluginHandsBackNothing`.
+    /// A plugin's call whose answer is used, where its declaration names no
+    /// output: told what a function's call is, but for adding a 'return',
+    /// which its module's author would do, not the caller.
     pub fn report_plugin_hands_back_nothing(&mut self, callee: &str, span: Span) {
-        self.report(
-            codes::PLUGIN_OUTPUT_UNDECLARED,
-            format!("'{callee}' is a plugin whose manifest declares no output, so its call hands nothing back to use — call it as a statement, on a line of its own, to run it for its effects. To use what it finds, the plugin's author declares an output in its manifest."),
-            span,
-        );
+        self.report_returns_nothing(callee, span, "Call it as a statement.");
     }
 
     /// `reportCallReturnsNothing`.
     pub fn report_call_returns_nothing(&mut self, callee: &str, span: Span) {
-        self.report(
-            codes::CALL_RETURNS_NOTHING,
-            format!("'{callee}' returns nothing, so there is no value to bind — a call's value is what it returns. Add a 'return' to '{callee}', or call it as a statement."),
-            span,
-        );
+        self.report_returns_nothing(callee, span, &format!("Add a 'return' to '{callee}', or call it as a statement."));
+    }
+
+    fn report_returns_nothing(&mut self, callee: &str, span: Span, remedy: &str) {
+        self.report(codes::CALL_RETURNS_NOTHING, format!("'{callee}' returns nothing, so there is no value to bind — a call's value is what it returns. {remedy}"), span);
     }
 
     /// `reportParamNeedsType`.

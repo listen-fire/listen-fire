@@ -387,11 +387,11 @@ export interface PluginSpec {
    */
   fedArgs?: PluginFedArg[];
   /**
-   * What a plain call HANDS BACK. Absent ⇒ nobody declared, and a plain call
-   * is refused (MOV_PLUGIN_OUTPUT_UNDECLARED): a value nothing describes would
-   * type as unknown everywhere it flowed, which is the silence this checker
-   * exists to refuse. A `through [ … ]` stage is unaffected — a stage's output
-   * goes to the extractor, not to a name.
+   * What a call HANDS BACK. Absent ⇒ nobody declared, and a call whose answer
+   * is used is refused as a function's that returns nothing is
+   * (MOV_CALL_RETURNS_NOTHING): a value nothing describes would type as
+   * unknown everywhere it flowed, which is the silence this checker exists to
+   * refuse.
    */
   output?: PluginOutput;
   /** The package tag it is a member of (`@lf/web`), matched exactly
