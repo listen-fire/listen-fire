@@ -35,6 +35,10 @@ pub struct FunctionParameter {
     /// As written, without the brackets; absent where none is written.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub type_: Option<String>,
+    /// The last parameter may be left out by a caller (`o?: <T>`); written
+    /// only when it may.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 /// What a function may do, the functions it calls included. Inferred, so a
@@ -113,7 +117,7 @@ pub(crate) fn function_list(checker: &Checker<'_>, program: &Program, rows: &Has
             };
             FunctionFacts {
                 name: function.name.clone(),
-                parameters: function.params.iter().map(|p| FunctionParameter { name: p.name.clone(), type_: p.type_.as_ref().map(spell_param_type) }).collect(),
+                parameters: function.params.iter().map(|p| FunctionParameter { name: p.name.clone(), type_: p.type_.as_ref().map(spell_param_type), optional: p.optional }).collect(),
                 returns,
                 exported: function.exported == Some(true),
                 effects,

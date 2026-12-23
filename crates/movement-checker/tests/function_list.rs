@@ -187,6 +187,20 @@ fn parameters_are_listed_with_their_declared_types() {
 }
 
 #[test]
+fn a_parameter_that_may_be_left_out_is_listed_as_optional() {
+    let source = "function f(a: <text>, o?: <{ k?: text }>) {\n  return a\n}\n";
+    assert_eq!(entry(source, STORY_CATALOG, "f")["parameters"], json!([{ "name": "a", "type": "text" }, { "name": "o", "type": "{ k?: text }", "optional": true }]));
+}
+
+/// A program with no optional parameter is listed in the text it was
+/// listed in before a parameter could be optional.
+#[test]
+fn a_list_with_no_optional_parameter_is_the_text_it_was() {
+    let listed = answer(&calling_program(), STORY_CATALOG, true)["functions"].to_string();
+    assert_eq!(listed, include_str!("fixtures/function_list/calling_program.json").trim_end());
+}
+
+#[test]
 fn a_function_handed_by_name_to_a_list_operation_is_followed() {
     let source = crm("function noted(t: <text>): <text> {\n  write crm-[:Companies]-> { Name: t }\n  return t\n}\n\nfunction each(xs: <text[]>) {\n  s = map(xs, noted)\n}\n");
     assert_eq!(
@@ -316,11 +330,16 @@ fn a_built_in_called_as_a_statement_is_refused_and_bound_counts() {
     assert_eq!(effects(bound, CURRENCY_CATALOG, "look")["reads"], json!(["files"]));
 }
 
+/// Four functions that write, link, fire and call one another.
+fn calling_program() -> String {
+    crm(&format!(
+        "{WRITER}\n{LINKER}\nimport {{ fetchUrl }} from plugins\n\nfunction fa(t: <text>) {{\n  p = fetchUrl(t)\n  fire note(t)\n}}\n\nfunction fb(t: <text>) {{\n  note(t)\n  fire fa(t)\n}}\n\nfunction fc(t: <text>, x: <crm-[:People]->>, y: <crm-[:Companies]->>) {{\n  fire note(t)\n  fire fa(t)\n  fb(t)\n  wire(x, y)\n}}\n"
+    ))
+}
+
 #[test]
 fn the_list_is_the_same_text_every_time() {
-    let source = crm(&format!(
-        "{WRITER}\n{LINKER}\nimport {{ fetchUrl }} from plugins\n\nfunction fa(t: <text>) {{\n  p = fetchUrl(t)\n  fire note(t)\n}}\n\nfunction fb(t: <text>) {{\n  note(t)\n  fire fa(t)\n}}\n\nfunction fc(t: <text>, x: <crm-[:People]->>, y: <crm-[:Companies]->>) {{\n  fire note(t)\n  fire fa(t)\n  fb(t)\n  wire(x, y)\n}}\n"
-    ));
+    let source = calling_program();
     let first = answer(&source, STORY_CATALOG, true)["functions"].to_string();
     for _ in 0..20 {
         assert_eq!(answer(&source, STORY_CATALOG, true)["functions"].to_string(), first);

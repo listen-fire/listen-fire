@@ -171,6 +171,9 @@ export interface FunctionParameter {
   name: string;
   /** As written, without the brackets; absent where none is written. */
   type?: string;
+  /** The last parameter may be left out by a caller (`o?: <T>`); absent
+   *  when it may not. */
+  optional?: true;
 }
 
 /** What a function may do, the functions it calls included, as the check
@@ -280,10 +283,19 @@ export function functionFactsOf(value: unknown): FunctionFacts {
     throw notAFunctionList(value);
   }
   const parameters = value.parameters.map((parameter: unknown): FunctionParameter => {
-    if (!isRecord(parameter) || typeof parameter.name !== 'string' || (parameter.type !== undefined && typeof parameter.type !== 'string')) {
+    if (
+      !isRecord(parameter) ||
+      typeof parameter.name !== 'string' ||
+      (parameter.type !== undefined && typeof parameter.type !== 'string') ||
+      (parameter.optional !== undefined && parameter.optional !== true)
+    ) {
       throw notAFunctionList(value);
     }
-    return { name: parameter.name, ...(typeof parameter.type === 'string' ? { type: parameter.type } : {}) };
+    return {
+      name: parameter.name,
+      ...(typeof parameter.type === 'string' ? { type: parameter.type } : {}),
+      ...(parameter.optional === true ? { optional: true as const } : {}),
+    };
   });
   const effects = value.effects;
   if (

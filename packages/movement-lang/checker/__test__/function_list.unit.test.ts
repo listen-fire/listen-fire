@@ -132,4 +132,17 @@ describe('the function list on the check answer', () => {
       'the Rust checker answered a function list that does not read',
     );
   });
+
+  it('keeps a parameter a caller may leave out, and refuses any other mark', () => {
+    const entry = {
+      name: 'check',
+      parameters: [{ name: 'a', type: 'text' }, { name: 'o', type: '{ k?: text }', optional: true }],
+      exported: false,
+      effects: { suspends: false, writes: [], links: [], reads: [], ai: false, now: false, fires: [], complete: true },
+    };
+    expect(functionFactsOf(entry)).toEqual(entry);
+    expect(() => functionFactsOf({ ...entry, parameters: [{ name: 'o', optional: false }] })).toThrow(
+      'the Rust checker answered a function list that does not read',
+    );
+  });
 });

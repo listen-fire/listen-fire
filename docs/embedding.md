@@ -432,6 +432,7 @@ Each entry is one top level function of the program, in source order:
 }
 ```
 
+- A parameter a caller may leave out (the last one, written `options?: <…>`) carries `optional: true`; any other parameter has no `optional` member.
 - What a function may do includes what every function it calls may do, and what every function it names may do: bound to a name, handed to another function, a list operation or a combinator, or returned, whether or not it is ever called. A function imported from another file is followed into that file, as far down as its own imports go. A library has no release pin of its own: it is checked under the importing program's.
 - `suspends` counts a wait written anywhere in the function's text, a closure's included, whether or not that closure is called, as `writes` counts a write.
 - A function changes nothing when `writes`, `links` and `fires` are all empty, `suspends` is false and `complete` is true. Use that as the rule for a check. A link changes a connection though it writes no field, so read `links` too. `fires` is listed apart, not folded into `writes`, because the run a `fire` starts is its own: it writes what the fired function writes, after the check has answered.
