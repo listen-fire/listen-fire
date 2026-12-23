@@ -15,7 +15,8 @@ import { companies, lf, project, served } from './example';
 process.env.LF_INSTALL_RECORDS_DIR ??= mkdtempSync(join(tmpdir(), 'lf-plugin-function-records-'));
 
 const WORDS = resolve(__dirname, 'plugin_function_module');
-const RELEASED_0_18_0 = '/Users/henrystanford/src/listen-fire/target/debug/lf-release018b';
+// A copy of the released 0.18.0 tool: named by the environment, else the one beside this checkout.
+const RELEASED_0_18_0 = process.env.LF_RELEASED_0_18_0 ?? resolve(__dirname, '../../../../../listen-fire/target/debug/lf-release018b');
 const EVENT = 'events/company_created.json';
 
 const HEAD = 'import { `@acme/words` as words } from plugins\ncrm = connect #acme_crm using acme\n';
