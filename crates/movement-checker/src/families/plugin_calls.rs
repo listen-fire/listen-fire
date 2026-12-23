@@ -270,8 +270,9 @@ impl Checker<'_> {
     /// can cross to a module, in the order `hold_at_the_wire` holds an
     /// argument: a record written in place by each member as written, any
     /// other value by the members of its type. Members of structured data are
-    /// settled at the wire first, and a record one of them took is no more
-    /// the fit's; then the function's fit judges the whole value; then each
+    /// settled at the wire first: one it refused, or a record it took, is no
+    /// more the fit's. Then the function's fit judges the rest of the value,
+    /// so a member refused at the wire leaves the others told; then each
     /// member of a declared value type that the fit takes meets the wire.
     pub(crate) fn hold_options_at_the_wire(&mut self, fit: &ArgFit, handed: &Handed, written: Option<Writing<'_>>, (raw, span): (&str, Span)) {
         let Some(Ty::Dict { shape: Some(declared), .. }) = fit.param.and_then(|param| param.plane.field.as_ref()).map(strip_absent) else {
@@ -295,7 +296,7 @@ impl Checker<'_> {
                 _ => Vec::new(),
             },
         };
-        let (mut refused, mut taken, mut typed) = (false, Vec::new(), Vec::new());
+        let (mut settled, mut typed) = (Vec::new(), Vec::new());
         for member in members {
             let Some(member_ty) = member_of(&member.key) else { continue };
             if !is_structured_or_open(member_ty.as_ref()) {
@@ -304,15 +305,12 @@ impl Checker<'_> {
             }
             let record = crate::types::field::record_in(member.value.as_ref()).flatten();
             match self.structured_at_the_wire(&member.wire_input(fit.callee, member_ty.as_ref(), record.as_ref(), span)) {
-                AtTheWire::Refused => refused = true,
-                AtTheWire::Taken if record.is_some() => taken.push(member.key),
+                AtTheWire::Refused => settled.push(member.key),
+                AtTheWire::Taken if record.is_some() => settled.push(member.key),
                 AtTheWire::Taken | AtTheWire::Fit => {}
             }
         }
-        if refused {
-            return;
-        }
-        let (left, parsed) = self.options_without(handed, written, &taken);
+        let (left, parsed) = self.options_without(handed, written, &settled);
         self.fit_handed(fit, &left, parsed.as_ref().map(Writing::Parsed).or(written), (raw, span));
         for (member, member_ty) in typed {
             if member.value.as_ref().zip(member_ty.as_ref()).is_some_and(|(value, declared)| !crate::types::field::field_assignable(value, declared)) {
@@ -324,21 +322,22 @@ impl Checker<'_> {
     }
 
     /// The options record as the function's fit is handed it once the wire
-    /// has judged the members `keys`: each of them stands as left out, which
-    /// every key of the options record may be, in its type and where it is
+    /// has settled the members `keys`: each of them stands as left out, which
+    /// every key of the options record may be, in its type, in what it may
+    /// hold, and where it is
     /// written in place. `None` for the writing where nothing is written in
     /// place to change.
     pub(crate) fn options_without(&self, handed: &Handed, written: Option<Writing<'_>>, keys: &[String]) -> (Handed, Option<crate::families::plain_text::ParsedValue>) {
         let absent = |key: &String, member: &Option<Ty>| if keys.contains(key) { Some(Ty::Absent) } else { member.clone() };
-        let value = handed.value.as_ref().map(|value| match strip_absent(value) {
+        let without = |value: &Ty| match strip_absent(value) {
             Ty::Dict { of, shape: Some(shape) } => {
                 let members = shape.0.iter().map(|(key, member)| (key.clone(), absent(key, member))).collect();
                 let dict = Ty::Dict { of: of.clone(), shape: Some(std::rc::Rc::new(members)) };
                 if matches!(value, Ty::MaybeAbsent(_)) { crate::types::field::maybe_absent(dict) } else { dict }
             }
             _ => value.clone(),
-        });
-        let handed = Handed { value, ..handed.clone() };
+        };
+        let handed = Handed { value: handed.value.as_ref().map(without), may_hold: handed.may_hold.as_ref().map(without), ..handed.clone() };
         let written = written.and_then(|written| {
             let (e, raw, scope, at, seed) = match written {
                 Writing::Slot(slot, scope) => (self.slot_expression(slot, scope)?, slot.raw.clone(), scope, slot.span, None),

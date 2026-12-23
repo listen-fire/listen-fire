@@ -61,7 +61,7 @@ fn places(setup: &str, call: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Each case, written once: what is set up before it, and the call.
-const CASES: [(&str, &str, &str); 21] = [
+const CASES: [(&str, &str, &str); 22] = [
     ("options left out", "", "twin(n, t)"),
     ("options as a literal", "", "twin(n, t, { note: t, round: 2 })"),
     ("options held in a name", "", "twin(n, t, o)"),
@@ -82,6 +82,7 @@ const CASES: [(&str, &str, &str); 21] = [
     ("an options key naming a parameter by position", "", "twin(n, t, { amount: n })"),
     ("a record value for text, by position", "", "twin(n, { a: 1 })"),
     ("a record value for an options key that takes text", "", "twin(n, t, { note: { a: 1 } })"),
+    ("one options key refused for its value, another unknown", "", "twin(n, t, { note: { a: 1 }, nte: t })"),
     ("a call that hands back nothing", "  none = (k: <number>) => {\n    y = k\n  }\n", "twin(none(1), t)"),
 ];
 
@@ -263,4 +264,16 @@ fn a_record_in_hand_is_taken_by_structured_data_by_position_and_in_the_options()
         let found = said(&format!("{head}{body}  return \"x\"\n}}\n"));
         assert_eq!(codes(&found), Vec::<&str>::new(), "{body}");
     }
+}
+
+/// A member of the options record refused at the wire is told there, and the
+/// rest of the record is still told what the function's fit tells it: here
+/// a key the plugin does not take.
+#[test]
+fn a_member_refused_at_the_wire_leaves_the_rest_of_the_options_told() {
+    let found = said("import { `luminance/post` as post } from plugins\nfunction go(f: <file>): <text> {\n  a = post(\"a\", { data: { x: f }, nte: 1 })\n  return a\n}\n");
+    let errors: Vec<&str> = found.iter().filter(|(_, error, ..)| *error).map(|(_, _, message, ..)| message.as_str()).collect();
+    assert_eq!(errors.len(), 2, "{found:?}");
+    assert!(errors[0].starts_with("'post' takes structured data for 'data', and 'data.x' is file — a file, not a value."), "{}", errors[0]);
+    assert_eq!(errors[1], "'post' expects { data?: json } | null for 'options' (argument 2), which has no key 'nte'");
 }
