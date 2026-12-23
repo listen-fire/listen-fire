@@ -2,19 +2,19 @@
 // host hands over, read per call; the dev loop's override wins over the
 // credential's own base URL; and a Dropbox file is returned as a handle.
 
-import { lentContext, type ModuleHost } from 'module-kit/in_process';
+import { lentContext, type ContextHost } from 'module-kit/in_process';
 import type { ModuleFileStreams } from 'module-kit/define';
 
 import { dropboxModule } from '../index';
 
 /** The module loaded as a host loads it: its `create` over the context the host lends. */
-function adapterOf(lent: ModuleHost<ModuleFileStreams>) {
+function adapterOf(lent: ContextHost<ModuleFileStreams>) {
   return dropboxModule.create(lentContext(lent));
 }
 
 const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
-function host(over: Partial<ModuleHost> & { fields: () => Record<string, string>; fetch: typeof fetch }): ModuleHost<ModuleFileStreams> {
+function host(over: Partial<ContextHost> & { fields: () => Record<string, string>; fetch: typeof fetch }): ContextHost<ModuleFileStreams> {
   return {
     tenant: 'team-1',
     credential: { name: 'dropbox', fields: async () => over.fields(), update: async () => {} },
