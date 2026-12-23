@@ -35,7 +35,12 @@ const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
   "luminance/post":{"args":["q","data"],"priced":false,"effects":{},"requiredArgs":["q"],"argTypes":{"q":"text","data":"json"},"output":{"kind":"value","type":"text"}},
   "luminance/postd":{"args":["data"],"priced":false,"effects":{},"requiredArgs":["data"],"argTypes":{"data":"json"},"output":{"kind":"value","type":"number"}},
   "luminance/tagp":{"args":["tags"],"priced":false,"effects":{},"requiredArgs":["tags"],"argTypes":{"tags":{"kind":"list","of":"text"}},"output":{"kind":"value","type":"number"}},
-  "luminance/tago":{"args":["tags"],"priced":false,"effects":{},"requiredArgs":[],"argTypes":{"tags":{"kind":"list","of":"text"}},"output":{"kind":"value","type":"number"}}
+  "luminance/tago":{"args":["tags"],"priced":false,"effects":{},"requiredArgs":[],"argTypes":{"tags":{"kind":"list","of":"text"}},"output":{"kind":"value","type":"number"}},
+  "luminance/ini":{"args":["name","separator"],"priced":false,"effects":{},"requiredArgs":["name"],"argTypes":{"name":"text","separator":"text"},"output":{"kind":"value","type":"text"}},
+  "luminance/stamp":{"args":["separator"],"priced":false,"effects":{},"requiredArgs":[],"argTypes":{"separator":"text"},"output":{"kind":"value","type":"text"}},
+  "luminance/long":{"args":["name","min"],"priced":false,"effects":{},"requiredArgs":["name"],"argTypes":{"name":"text","min":"number"},"output":{"kind":"value","type":"boolean"}},
+  "luminance/size":{"args":["name","unit"],"priced":false,"effects":{},"requiredArgs":["name"],"argTypes":{"name":"text","unit":"text"},"output":{"kind":"value","type":"number"}},
+  "luminance/join":{"args":["acc","name","separator"],"priced":false,"effects":{},"requiredArgs":["acc","name"],"argTypes":{"acc":"text","name":"text","separator":"text"},"output":{"kind":"value","type":"text"}}
 }}"#;
 
 /// The plugin, and its twin: each on one line, so every place below it is
@@ -338,4 +343,66 @@ fn a_record_that_may_be_absent_is_refused_by_structured_data() {
     let found = said("import { `luminance/postd` as postd } from plugins\nnode Entry {\n  name: <text>\n}\nfunction go(r: <Entry | null>): <number> {\n  a = postd(r)\n  return a\n}\n");
     assert_eq!(codes(&found), ["MOV_CALL_ARG_TYPE"]);
     assert_eq!(found[0].2, "'postd' expects json for 'data' (argument 1), but this argument may be absent — fill it first ('x ?? …')");
+}
+
+/// Plugins handed where a function runs, and their twin functions: a line
+/// each, so every place below them is the same in both programs.
+const HANDED: (&str, &str) = (
+    "import { `luminance/ini` as ini } from plugins\nimport { `luminance/stamp` as stamp } from plugins\nimport { `luminance/long` as long } from plugins\nimport { `luminance/size` as size } from plugins\nimport { `luminance/join` as join } from plugins",
+    "function ini(name: <text>, options?: <{ separator?: text }>): <text> { return name }\nfunction stamp(options?: <{ separator?: text }>): <text> { return \"s\" }\nfunction long(name: <text>, options?: <{ min?: number }>): <boolean> { return true }\nfunction size(name: <text>, options?: <{ unit?: text }>): <number> { return 1 }\nfunction join(acc: <text>, name: <text>, options?: <{ separator?: text }>): <text> { return acc }",
+);
+
+/// Functions that take, hand on and return a function, the same in both programs.
+const USING: &str = "function use(g: <(n: <text>) => <text>>): <text> {\n  return g(\"a\")\n}\nfunction pick(): <(n: <text>) => <text>> {\n  return ini\n}\nfunction take(g: <(n: <text>) => <text>>) {\n  y = g(\"a\")\n}\n";
+
+/// Each place a function is handed, with whether it checks clean: a callee
+/// that fits, and one that does not.
+const HANDED_PLACES: [(&str, &str, &str, bool); 21] = [
+    ("map, one required input", "", "  x = map([\"a\"], ini)", true),
+    ("map, a member that does not fit", "", "  x = map([1], ini)", false),
+    ("map, every input optional, a record member", "", "  x = map([{ separator: \".\" }], stamp)", true),
+    ("map, every input optional, a text member", "", "  x = map([\"a\"], stamp)", false),
+    ("filter", "", "  x = filter([\"a\"], long)", true),
+    ("a sort", "", "  x = Number.sort([\"a\"], size)", true),
+    ("reduce, the member in the options' place", "", "  x = reduce([{ separator: \".\" }], ini, \"Ada\")", true),
+    ("reduce, a member that does not fit the options", "", "  x = reduce([\"a\"], ini, \"\")", false),
+    ("reduce, two required inputs", "", "  x = reduce([\"a\"], join, \"\")", true),
+    ("groupBy", "", "  x = List.groupBy([\"a\"], ini)", true),
+    ("keyBy", "", "  x = List.keyBy([\"a\"], ini)", true),
+    ("all", "", "  x = all(stamp, stamp)", true),
+    ("race", "", "  x = race(stamp, stamp)", true),
+    ("an arm that requires an input", "", "  x = all(ini)", false),
+    ("a parameter typed as a function", "", "  x = use(ini)", true),
+    ("a parameter typed as a function, one that does not fit", "", "  x = use(join)", false),
+    ("returned from a function", "", "  p = pick()\n  x = p(\"a\")", true),
+    ("returned where it does not fit", "function pickStamp(): <(n: <text>) => <text>> {\n  return stamp\n}\n", "  p = pickStamp()\n  x = p(\"a\")", false),
+    ("handed to a fired function", "", "  fire take(ini)\n  x = \"a\"", false),
+    ("held in a name, then handed", "", "  g = ini\n  x = map([\"a\"], g)", true),
+    ("inside a closure's body", "", "  h = (xs: <text[]>) => map(xs, ini)\n  x = h([\"a\"])", true),
+];
+
+/// A plugin handed where a function runs is told what its twin function is
+/// told there: the same diagnostics, codes, words, places and fixes, for a
+/// callee that fits and for one that does not.
+#[test]
+fn a_plugin_handed_where_a_function_runs_is_told_what_its_twin_is_told() {
+    let mut differ = Vec::new();
+    for (place, before, body, clean) in HANDED_PLACES {
+        let source = format!("{USING}{before}function go() {{\n{body}\n}}\n");
+        let (plugin, twin) = both_of(HANDED, &source);
+        if plugin != twin {
+            differ.push(format!("{place}:\n  plugin {plugin:?}\n  twin {twin:?}"));
+        }
+        assert_eq!(codes(&twin).is_empty(), clean, "{place}: {twin:?}");
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// A plugin is no function of a file, so a fire cannot start a run of it; a
+/// fire of its twin, a function of the program, can.
+#[test]
+fn a_fire_starts_a_function_of_the_program_and_not_a_plugin() {
+    let (plugin, twin) = both_of(HANDED, &format!("{USING}function go() {{\n  fire ini(\"a\")\n}}\n"));
+    assert_eq!(codes(&twin), Vec::<&str>::new());
+    assert_eq!(codes(&plugin).len(), 1, "{plugin:?} {twin:?}");
 }
