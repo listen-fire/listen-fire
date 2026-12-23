@@ -716,6 +716,44 @@ pub struct Fired {
     pub minted: Vec<String>,
 }
 
+/// What `run <movement>` says when no manual listen fires `movement`. A word that names a file holding manual
+/// listens is the usual cause (a run is named for the function a listen fires), so it says what to type instead.
+fn no_manual_listen(set: &FileSet, movement: &str) -> String {
+    let file = movement.strip_suffix(".mvt").unwrap_or(movement);
+    let mut fired: Vec<&str> = Vec::new();
+    for listen in set.listens.iter().filter(|l| l.is_on(crate::units::MANUAL, crate::units::INVOCATIONS) && l.file == file) {
+        if !fired.contains(&listen.movement_name.as_str()) {
+            fired.push(&listen.movement_name);
+        }
+    }
+    if fired.is_empty() {
+        return format!(
+            "no listen fires '{movement}' on manual: add `listen to manual-[:{}]-> fire {movement}` to run it with `listen-fire run {movement}`",
+            crate::units::INVOCATIONS
+        );
+    }
+    let named = fired.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
+    let commands = fired.iter().map(|name| format!("listen-fire run {}", shell_word(name))).collect::<Vec<_>>().join(" or ");
+    let which = if fired.len() == 1 { "its manual listen fires" } else { "its manual listens fire" };
+    format!("'{movement}' is a file, and a run is named for the function a manual listen fires: {which} {named}: {commands}")
+}
+
+/// `word` as one argument of a shell command: bare when it is made of plain characters, else in double quotes.
+fn shell_word(word: &str) -> String {
+    if !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        return word.to_string();
+    }
+    let mut quoted = String::from('"');
+    for c in word.chars() {
+        if matches!(c, '"' | '\\' | '$' | '`') {
+            quoted.push('\\');
+        }
+        quoted.push(c);
+    }
+    quoted.push('"');
+    quoted
+}
+
 /// The line an arrival every listen on its edge skips by its WHERE is told
 /// with (mail sent to a key no listen names): with its values of the owned
 /// fields those WHEREs compare, the ones only its module reads.
@@ -1371,10 +1409,7 @@ impl Session {
         let set = self.file_set();
         let firing: Vec<usize> = set.listens.iter().enumerate().filter(|(_, l)| l.is_on(crate::units::MANUAL, crate::units::INVOCATIONS) && l.movement_name == movement).map(|(i, _)| i).collect();
         if firing.is_empty() {
-            return Err(format!(
-                "no listen fires '{movement}' on manual: add `listen to manual-[:{}]-> fire {movement}` to run it with `listen-fire run {movement}`",
-                crate::units::INVOCATIONS
-            ));
+            return Err(no_manual_listen(&set, movement));
         }
         let arrival = crate::units::invocation(&iso(0), &self.user, text);
         let arrivals = crate::arrivals::arrivals_of(&Js::Obj(obj! { "arrivals" => Js::Arr(vec![arrival]) }))?;
@@ -4131,6 +4166,25 @@ mod tests {
             put(&root, "extra.mvt", &MANUAL_V1.replace("hello", "extra").replace("v1", "extra"));
             assert_eq!(refreshed(session).await, "movements: extra.mvt added\n");
             assert_eq!(returns(session, "extra").await, "extra");
+        });
+    }
+
+    /// `listen-fire run announce_won` names a file, and a run is named for the function a manual listen fires
+    /// (`Announce Won`): the message says that, and what to type.
+    #[test]
+    fn running_a_file_by_its_name_says_which_function_its_manual_listen_fires() {
+        let root = refresh_project(&[
+            ("announce_won.mvt", "function `Announce Won`(run: <manual-[:Invocations]->>) {\n  return \"won\"\n}\nlisten to manual-[:Invocations]-> fire `Announce Won`\n"),
+            ("quiet.mvt", "function quiet(run: <manual-[:Invocations]->>) {\n  return \"q\"\n}\n"),
+        ]);
+        with_session(&root.clone(), async |session| {
+            let by_file = session.run_manual("announce_won", None, false).await.err().unwrap();
+            assert_eq!(by_file, "'announce_won' is a file, and a run is named for the function a manual listen fires: its manual listen fires 'Announce Won': listen-fire run \"Announce Won\"");
+            // A file with no manual listen, and a name nothing has, still say to add one.
+            for name in ["quiet", "nope"] {
+                let refused = session.run_manual(name, None, false).await.err().unwrap();
+                assert!(refused.starts_with(&format!("no listen fires '{name}' on manual: add `listen to manual-[:Invocations]-> fire {name}`")), "{refused}");
+            }
         });
     }
 
