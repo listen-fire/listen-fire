@@ -74,6 +74,11 @@ impl ImportState {
         self.link.as_deref()
     }
 
+    /// Each library checked, by path, with its file scope's symbols by name.
+    pub(crate) fn checked(&self) -> impl Iterator<Item = (&str, &IndexMap<String, SymbolId>)> {
+        self.checked.iter().map(|(path, symbols)| (path.as_str(), symbols))
+    }
+
     /// The library file being checked; none for the root program.
     pub fn current_path(&self) -> Option<&str> {
         self.current_file.as_ref().map(|f| f.path.as_str())

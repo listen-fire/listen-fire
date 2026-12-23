@@ -151,6 +151,15 @@ pub struct ClosureParam {
     pub written: Option<movement_parser::ast::ParamTypeRef>,
 }
 
+/// Where a closure is written: a span is a place only within its file, and
+/// a library's text has spans of its own.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenAt {
+    /// The library it is written in; none for the program checked.
+    pub file: Option<Rc<str>>,
+    pub span: movement_parser::ast::Span,
+}
+
 /// A closure's signature. Its effect row (`effects`) is the calls family's to add.
 #[derive(Debug, Clone)]
 pub struct ClosureType {
@@ -160,14 +169,14 @@ pub struct ClosureType {
     /// Where the closure is written (a closure, or a function declared with
     /// a name): one closure however often it is read. `None` for one typed by
     /// an annotation.
-    pub written_at: Option<movement_parser::ast::Span>,
+    pub written_at: Option<WrittenAt>,
     /// The closures one of several closures stands for (`closureCandidates`);
     /// empty for a single closure.
     pub candidates: Vec<ClosureType>,
 }
 
 impl ClosureType {
-    pub fn new(label: impl Into<String>, params: Vec<ClosureParam>, returns: ReturnShape, written_at: Option<movement_parser::ast::Span>) -> Self {
+    pub fn new(label: impl Into<String>, params: Vec<ClosureParam>, returns: ReturnShape, written_at: Option<WrittenAt>) -> Self {
         ClosureType { label: label.into(), params, returns, written_at, candidates: Vec::new() }
     }
 

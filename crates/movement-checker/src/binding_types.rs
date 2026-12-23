@@ -754,7 +754,8 @@ impl Checker<'_> {
             Some(written) => ReturnShape { returns: true, plane: self.plane_type_of(written, scope), may_hold: None },
             None => ReturnShape { returns: true, ..ReturnShape::default() },
         };
-        Some(ClosureType::new("a closure", params, returns, Some(closure.span)))
+        let written_at = crate::types::position::WrittenAt { file: self.current_file().map(std::rc::Rc::from), span: closure.span };
+        Some(ClosureType::new("a closure", params, returns, Some(written_at)))
     }
 }
 

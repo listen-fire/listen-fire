@@ -166,6 +166,12 @@ impl Checker<'_> {
         self.stamps.declared_in.entry(id).or_insert(file);
     }
 
+    /// The file movement `id` is declared in (`Some(None)`: the program
+    /// checked); `None` for a movement never registered.
+    pub(crate) fn declared_file(&self, id: crate::scope::SymbolId) -> Option<Option<String>> {
+        self.stamps.declared_in.get(&id).cloned()
+    }
+
     /// Walking movement `id`'s body: a stamp is in the file it is declared
     /// in, outside any nested call of the walk that reached it.
     pub fn enter_declared_file(&mut self, id: crate::scope::SymbolId) {
@@ -238,7 +244,7 @@ pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: 
     let walks = crate::walk_list::function_walks(program, checker.walks.as_deref().unwrap_or_default());
     let bindings = checker.bindings_json();
     let functions = asked.functions.then(|| {
-        let rows = checker.story.as_deref().map(|recording| crate::story::movement_rows(&checker, recording)).unwrap_or_default();
+        let rows = checker.story.as_deref().map(|recording| crate::story::movement_rows(&checker, recording, crate::story::Reach::Imports)).unwrap_or_default();
         let has_errors = diagnostics.iter().any(crate::Diagnostic::is_error);
         crate::functions::function_list(&checker, program, &rows, has_errors)
     });

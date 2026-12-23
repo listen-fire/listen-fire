@@ -144,19 +144,6 @@ fn a_plugin_s_declared_effects_are_its_caller_s() {
 }
 
 #[test]
-fn a_call_into_an_imported_function_leaves_it_incomplete() {
-    // Until calls into a library are followed, the check cannot say what this one does.
-    let catalog = r#"{"adapters":{},"credentials":{},"plugins":{},"files":{"lib/a":{"source":"export function helper(t: <text>): <text> {\n  return t\n}"}}}"#;
-    let source = "import { helper } from \"lib/a\"\n\nfunction go(t: <text>) {\n  x = helper(t)\n}\n";
-    let list = functions(source, catalog);
-    assert_eq!(list.iter().map(|f| f["name"].clone()).collect::<Vec<_>>(), [json!("go")], "a library's functions are not listed");
-    assert_eq!(
-        list[0]["effects"],
-        json!({ "suspends": false, "writes": [], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": false })
-    );
-}
-
-#[test]
 fn a_listen_s_block_is_not_listed() {
     let source = "import { `@lf/email` as email } from adapters\n\ninbox = connect email\n\nlisten to inbox-[m:Emails]-> fire Seen {\n  x = m.Subject\n}\n\nfunction named() {\n  return 1\n}\n";
     let names: Vec<Json> = functions(source, STORY_CATALOG).iter().map(|f| f["name"].clone()).collect();
@@ -226,13 +213,6 @@ fn a_call_inside_an_expression_or_a_closure_is_followed() {
     let writes_crm = json!({ "suspends": false, "writes": ["crm"], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": true });
     assert_eq!(effects(&source, STORY_CATALOG, "compared"), writes_crm);
     assert_eq!(effects(&source, STORY_CATALOG, "mapped"), writes_crm);
-}
-
-#[test]
-fn an_imported_function_named_as_a_list_operation_s_function_leaves_it_incomplete() {
-    let catalog = r#"{"adapters":{},"credentials":{},"plugins":{},"files":{"lib/a":{"source":"export function helper(t: <text>): <text> {\n  return t\n}"}}}"#;
-    let source = "import { helper } from \"lib/a\"\n\nfunction each(xs: <text[]>) {\n  s = map(xs, helper)\n}\n";
-    assert_eq!(effects(source, catalog, "each")["complete"], json!(false));
 }
 
 // A function reached through a value. The rule: an entry is complete only
@@ -347,4 +327,164 @@ fn the_list_is_the_same_text_every_time() {
     }
     let c = effects(&source, STORY_CATALOG, "fc");
     assert_eq!(c["fires"], json!(["fa", "note"]), "each array is sorted, not in the order written: {c}");
+}
+
+// A function imported from another file. Its library is checked in its own
+// file scope, with its own connections, so what it does is followed into
+// that file. A connection or a function another file declares is named by
+// that file's path as the import writes it, a colon, and its name there:
+// the program's own `crm` and a library's `crm` may be two systems.
+
+/// `lib/a` and `lib/b`, each connecting its own `crm`; `lib/a` imports `lib/b`.
+const LIB_A: &str = "import { `@lf/attio` as attio } from adapters\nimport { acme } from credentials\nimport { summarise } from plugins\nimport { helper } from \"lib/b\"\n\ncrm = connect attio using acme\n\nexport function note(title: <text>) {\n  write crm-[:Companies]-> { Name: title }\n}\n\nexport function noted(t: <text>): <text> {\n  write crm-[:Companies]-> { Name: t }\n  return t\n}\n\nexport function idle(t: <text>): <text> {\n  return t\n}\n\nexport function brief(t: <text>) {\n  summarise(t)\n}\n\nexport function starts(t: <text>) {\n  fire note(t)\n}\n\nexport function runs(h: <(t: <text>) => <text>>) {\n  return h(\"x\")\n}\n\nexport function deeper(t: <text>) {\n  helper(t)\n}\n";
+
+const LIB_B: &str = "import { `@lf/attio` as attio } from adapters\nimport { acme } from credentials\n\ncrm = connect attio using acme\n\nexport function helper(t: <text>) {\n  write crm-[:People]-> { Name: t }\n}\n";
+
+/// The story fixtures' catalog with `files` holding `libraries`.
+fn with_files(libraries: &[(&str, &str)]) -> String {
+    let mut catalog: Json = serde_json::from_str(STORY_CATALOG).unwrap();
+    catalog["files"] = libraries.iter().map(|(path, source)| (path.to_string(), json!({ "source": source }))).collect::<serde_json::Map<_, _>>().into();
+    catalog.to_string()
+}
+
+fn libraries() -> String {
+    with_files(&[("lib/a", LIB_A), ("lib/b", LIB_B)])
+}
+
+fn importing(names: &str, body: &str) -> String {
+    format!("import {{ {names} }} from \"lib/a\"\n\n{body}")
+}
+
+fn row(writes: &[&str], fires: &[&str], complete: bool) -> Json {
+    json!({ "suspends": false, "writes": writes, "links": [], "reads": [], "ai": false, "now": false, "fires": fires, "complete": complete })
+}
+
+#[test]
+fn a_call_into_an_imported_function_takes_on_what_it_does() {
+    let source = importing("note", "function go(t: <text>) {\n  note(t)\n}\n");
+    let list = functions(&source, &libraries());
+    assert_eq!(list.iter().map(|f| f["name"].clone()).collect::<Vec<_>>(), [json!("go")], "a library's functions are not listed");
+    assert_eq!(list[0]["effects"], row(&["lib/a:crm"], &[], true));
+}
+
+#[test]
+fn an_imported_function_named_as_a_value_counts() {
+    let catalog = libraries();
+    let bound = importing("note", "function go(t: <text>) {\n  f = note\n  f(t)\n}\n");
+    assert_eq!(effects(&bound, &catalog, "go"), row(&["lib/a:crm"], &[], true), "bound to a name and called through it");
+    let mapped = importing("noted", "function each(xs: <text[]>) {\n  s = map(xs, noted)\n}\n");
+    assert_eq!(effects(&mapped, &catalog, "each"), row(&["lib/a:crm"], &[], true), "handed to map");
+    let handed = importing("noted", "function run(h: <(t: <text>) => <text>>) {\n  return h(\"x\")\n}\n\nfunction m() {\n  run(noted)\n}\n");
+    assert_eq!(effects(&handed, &catalog, "m"), row(&["lib/a:crm"], &[], false), "handed to a function that calls its parameter");
+    assert_eq!(effects(&handed, &catalog, "run")["complete"], json!(false));
+}
+
+#[test]
+fn an_imported_function_that_calls_another_file_s_function_is_followed_two_files_deep() {
+    let source = importing("deeper", "function d(t: <text>) {\n  deeper(t)\n}\n");
+    assert_eq!(effects(&source, &libraries(), "d"), row(&["lib/b:crm"], &[], true));
+}
+
+#[test]
+fn an_imported_function_that_calls_its_own_parameter_leaves_it_incomplete() {
+    let source = importing("runs, idle", "function r() {\n  x = runs(idle)\n}\n");
+    assert_eq!(effects(&source, &libraries(), "r"), row(&[], &[], false));
+}
+
+#[test]
+fn an_imported_function_that_calls_a_plugin_with_no_effects_leaves_it_incomplete() {
+    let source = importing("brief", "function b(t: <text>) {\n  brief(t)\n}\n");
+    assert_eq!(effects(&source, &libraries(), "b"), row(&[], &[], false));
+}
+
+#[test]
+fn a_fire_of_an_imported_function_names_its_file() {
+    let catalog = libraries();
+    let fired = importing("note", "function s(t: <text>) {\n  fire note(t)\n}\n");
+    assert_eq!(effects(&fired, &catalog, "s"), row(&[], &["lib/a:note"], true), "fired from the program");
+    let aliased = "import { note as n } from \"lib/a\"\n\nfunction s(t: <text>) {\n  fire n(t)\n}\n";
+    assert_eq!(effects(aliased, &catalog, "s"), row(&[], &["lib/a:note"], true), "by the name its file declares it, not the alias");
+    let inside = importing("starts", "function s(t: <text>) {\n  starts(t)\n}\n");
+    assert_eq!(effects(&inside, &catalog, "s"), row(&[], &["lib/a:note"], true), "fired inside the library");
+}
+
+#[test]
+fn an_imported_function_is_told_from_a_local_one_of_the_same_name() {
+    let source = crm(&format!(
+        "import {{ note as lib_note, starts }} from \"lib/a\"\n\n{WRITER}\nfunction both(t: <text>) {{\n  note(t)\n  lib_note(t)\n  fire note(t)\n  starts(t)\n}}\n"
+    ));
+    assert_eq!(effects(&source, &libraries(), "both"), row(&["crm", "lib/a:crm"], &["lib/a:note", "note"], true));
+}
+
+#[test]
+fn a_library_imported_and_never_called_adds_nothing() {
+    let source = importing("note", "function quiet() {\n  return 1\n}\n");
+    assert_eq!(effects(&source, &libraries(), "quiet"), row(&[], &[], true));
+}
+
+#[test]
+fn an_error_in_an_imported_file_leaves_every_entry_incomplete() {
+    let broken = "export function bad(t: <text>) {\n  x = nowhere + 1\n}\n\nexport function fine(t: <text>) {\n  return t\n}\n";
+    let catalog = with_files(&[("lib/e", broken)]);
+    let source = "import { bad, fine } from \"lib/e\"\n\nfunction calls_bad(t: <text>) {\n  bad(t)\n}\n\nfunction calls_fine(t: <text>) {\n  x = fine(t)\n}\n\nfunction neither() {\n  return 1\n}\n";
+    let answer = answer(source, &catalog, true);
+    assert!(!error_codes(&answer).is_empty(), "the library's error is the program's");
+    for f in answer["functions"].as_array().unwrap() {
+        assert_eq!(f["effects"]["complete"], json!(false), "{f}");
+    }
+}
+
+#[test]
+fn a_cycle_of_imports_leaves_every_entry_incomplete() {
+    let c = "import { d } from \"lib/d\"\n\nexport function c(t: <text>) {\n  d(t)\n}\n";
+    let d = "import { c } from \"lib/c\"\n\nexport function d(t: <text>) {\n  c(t)\n}\n";
+    let catalog = with_files(&[("lib/c", c), ("lib/d", d)]);
+    let source = "import { c } from \"lib/c\"\n\nfunction go(t: <text>) {\n  c(t)\n}\n";
+    let answer = answer(source, &catalog, true);
+    assert!(error_codes(&answer).iter().any(|code| code == "MOV_IMPORT_CYCLE"), "{:?}", error_codes(&answer));
+    for f in answer["functions"].as_array().unwrap() {
+        assert_eq!(f["effects"]["complete"], json!(false), "{f}");
+    }
+}
+
+#[test]
+fn following_an_import_changes_nothing_else_in_the_answer_or_the_story() {
+    let catalog = libraries();
+    let sources = [
+        importing("note", "function go(t: <text>) {\n  note(t)\n}\n"),
+        importing("noted", "function each(xs: <text[]>) {\n  s = map(xs, noted)\n}\n"),
+        importing("starts, deeper", "function s(t: <text>) {\n  fire starts(t)\n  deeper(t)\n}\n"),
+    ];
+    for source in &sources {
+        let asked = answer(source, &catalog, true);
+        let mut without = asked.clone();
+        without.as_object_mut().unwrap().remove("functions");
+        assert_eq!(without, answer(source, &catalog, false), "{source}");
+        // The story keeps the program's own text and rows: a call into a
+        // library leaves its row partial there, as in 0.18.0.
+        let story = story_analysis_json(source, &catalog, options());
+        assert_eq!(story["writes"], json!([]), "{source}: the story writes no library's writes");
+        let caller = story["symbols"].as_array().unwrap().iter().find(|s| s["kind"] == "movement" && s.get("effects").is_some()).expect("the caller's row")["effects"].clone();
+        assert_eq!(caller["partial"], json!(true), "{source}: {caller}");
+        assert_eq!(caller["writes"], json!([]), "{source}: {caller}");
+    }
+}
+
+#[test]
+fn a_span_in_another_file_is_never_taken_for_one_inside_the_caller() {
+    // The library's closure is written on lines 5 to 7 of its own file, and
+    // the program's `go` spans lines 3 to 9 of its: the numbers overlap.
+    let library = "import { `@lf/attio` as attio } from adapters\nimport { acme } from credentials\ncrm = connect attio using acme\nexport function mk() {\n  return () => {\n    write crm-[:Companies]-> { Name: \"x\" }\n  }\n}\nexport function note(t: <text>) {\n  write crm-[:Companies]-> { Name: t }\n}\n";
+    let catalog = with_files(&[("lib/m", library)]);
+    let returned = "import { mk } from \"lib/m\"\n\nfunction go() {\n  h = mk()\n  h()\n  x = 1\n  y = 2\n  z = 3\n}\n";
+    assert_eq!(effects(returned, &catalog, "go"), row(&["lib/m:crm"], &[], false), "the closure is written in another file");
+    // `note` is declared on lines 9 to 11 of the library; `go` spans 3 to 12.
+    let named = "import { note } from \"lib/m\"\n\nfunction go(t: <text>) {\n  f = note\n  f(t)\n  a = 1\n  b = 2\n  c = 3\n  d = 4\n  e = 5\n  g = 6\n}\n";
+    assert_eq!(effects(named, &catalog, "go"), row(&["lib/m:crm"], &[], true), "the function is its library's, by file and span");
+}
+
+#[test]
+fn an_import_written_inside_a_function_is_followed() {
+    let source = "function go(t: <text>) {\n  import { note } from \"lib/a\"\n  f = note\n  f(t)\n}\n";
+    assert_eq!(effects(source, &libraries(), "go"), row(&["lib/a:crm"], &[], true));
 }

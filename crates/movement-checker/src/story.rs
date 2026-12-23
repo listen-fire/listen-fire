@@ -42,6 +42,10 @@ pub struct Recording {
     /// What each function of the program hands back, as its body's walk
     /// typed it (`None`: nothing, or nothing a value type spells).
     returned: std::collections::HashMap<SymbolId, Option<String>>,
+    /// What the walk noted in each library checked, by path: its spans are
+    /// in its own text, so it is kept apart. Only the function list reads
+    /// these; the story writes the program's own.
+    libraries: std::collections::HashMap<String, Recording>,
 }
 
 struct RecordedWrite {
@@ -126,7 +130,7 @@ pub(crate) enum CalleeRow {
     /// A value that holds a closure: where each closure it may hold is
     /// written (`None`: typed by an annotation, as a parameter is). A
     /// function declared with a name is written at its declaration.
-    Closure { written: Vec<Option<Span>> },
+    Closure { written: Vec<Option<crate::types::position::WrittenAt>> },
     /// Nothing the check could look inside.
     Unknown,
 }
@@ -155,6 +159,7 @@ struct EffectSite {
     ai: bool,
     now: bool,
     reads: Vec<Vec<Option<String>>>,
+    sources: Vec<String>,
 }
 
 /// A walk a typing made inside an expression (`recordPath`), and whether
@@ -165,10 +170,12 @@ pub struct Observed {
     pub(crate) paths: Vec<Walked>,
     pub(crate) ai: bool,
     pub(crate) now: bool,
-    /// Each read site, offering every source it might be in: a walk under
-    /// `exists` (its start, then each landing), or a source a built-in
-    /// declares it reads (`files`).
+    /// Each read site, offering every connection it might be in: a walk
+    /// under `exists` (its start, then each landing).
     pub(crate) reads: Vec<Vec<Option<String>>>,
+    /// The sources a built-in declares it reads (`files`): a word of the
+    /// language, the same in every file.
+    pub(crate) sources: Vec<String>,
     /// Each walk from a connection, outermost first (crate::walk_list).
     pub(crate) walks: Vec<crate::walk_list::NotedWalk>,
 }
@@ -283,17 +290,22 @@ pub(crate) fn contains(outer: &Span, inner: &Span) -> bool {
 
 impl Checker<'_> {
     /// Whether what the walk passes now is noted: a story was asked for, and
-    /// this is the program's own text walked for its diagnostics (not a
+    /// this is a file's text walked for its diagnostics (the program's or a
     /// library's, not a walk made only to learn a type).
     pub(crate) fn recording(&self) -> bool {
-        self.story.is_some() && self.type_only == 0 && self.imports.current_path().is_none()
+        self.story.is_some() && self.type_only == 0
     }
 
+    /// The recording of the file walked now.
     fn recorder(&mut self) -> Option<&mut Recording> {
         if !self.recording() {
             return None;
         }
-        self.story.as_deref_mut()
+        let root = self.story.as_deref_mut()?;
+        match self.imports.current_path() {
+            None => Some(root),
+            Some(path) => Some(root.libraries.entry(path.to_string()).or_default()),
+        }
     }
 
     /// Notes a construct; its index, to finish it where more is learned.
@@ -304,7 +316,7 @@ impl Checker<'_> {
     }
 
     pub(crate) fn recorded_node_mut(&mut self, index: usize) -> Option<&mut What> {
-        self.story.as_deref_mut().and_then(|r| r.nodes.get_mut(index)).map(|n| &mut n.what)
+        self.recorder().and_then(|r| r.nodes.get_mut(index)).map(|n| &mut n.what)
     }
 
     /// Notes a statement list the story caps a lane by, and whether it leaves.
@@ -384,8 +396,8 @@ impl Checker<'_> {
             walks.extend(std::mem::take(&mut observed.walks).into_iter().map(|walk| (span, walk)));
         }
         let Some(recording) = self.recorder() else { return };
-        if observed.ai || observed.now || !observed.reads.is_empty() {
-            recording.sites.push(EffectSite { span, ai: observed.ai, now: observed.now, reads: observed.reads });
+        if observed.ai || observed.now || !observed.reads.is_empty() || !observed.sources.is_empty() {
+            recording.sites.push(EffectSite { span, ai: observed.ai, now: observed.now, reads: observed.reads, sources: observed.sources });
         }
         let mut seen: Vec<String> = Vec::new();
         for walked in observed.paths {
@@ -478,7 +490,7 @@ impl Checker<'_> {
             SymbolKind::Movement => CalleeRow::Movement(id),
             SymbolKind::Plugin => self.plugin_spec_of(id, callee).and_then(|spec| spec.effects).map_or(CalleeRow::Unknown, CalleeRow::Declared),
             _ if self.calls_closure(symbol) => {
-                let written = self.called_closure(id).map_or_else(|| vec![None], |closure| closure.candidates().iter().map(|c| c.written_at).collect());
+                let written = self.called_closure(id).map_or_else(|| vec![None], |closure| closure.candidates().iter().map(|c| c.written_at.clone()).collect());
                 CalleeRow::Closure { written }
             }
             _ => CalleeRow::Unknown,
@@ -756,7 +768,7 @@ impl<'w, 'c> Writer<'w, 'c> {
         let bodies: Vec<Json> =
             self.recording.bodies.iter().map(|b| json!({ "span": b.span, "kind": b.kind, "terminates": b.terminates })).collect();
         let shapes = self.shapes();
-        let rows = movement_rows(self.checker, self.recording);
+        let rows = movement_rows(self.checker, self.recording, Reach::OwnFile);
         // Every scope the analysis names, each with its last binding per name.
         let mut scopes = Vec::new();
         let mut index = 0;
@@ -949,70 +961,131 @@ impl<'w, 'c> Writer<'w, 'c> {
     }
 }
 
-/// Each movement of the file's row: its body's sites, closed over the
-/// movements it calls (a call cycle shares one row), with whether it may
-/// wait the checker's own inference.
-pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording) -> std::collections::HashMap<SymbolId, Row> {
+/// Whose functions the rows close over. The story's rows are the
+/// program's own: a call into another file leaves a row partial there, as
+/// 0.18.0 answers it, since a reader of the story (a fragment's refusal)
+/// acts on `partial`. The function list follows calls into every library
+/// checked.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Reach {
+    OwnFile,
+    Imports,
+}
+
+/// A function whose body the walk noted: the file it is written in (none
+/// for the program), and that file's recording.
+struct Function<'r> {
+    id: SymbolId,
+    file: Option<&'r str>,
+    span: Span,
+    recorded: &'r Recording,
+}
+
+/// Each movement's row: its body's sites, closed over the movements it
+/// calls (a call cycle shares one row), with whether it may wait the
+/// checker's own inference. A connection or a function another file
+/// declares is named `path:name`, the file's path as the import writes it:
+/// a library connects its own systems, under names of its own.
+pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording, reach: Reach) -> std::collections::HashMap<SymbolId, Row> {
     let file = checker.scopes.scope(ScopeId(0));
-    let movements: Vec<(SymbolId, Span)> = file
-        .symbols
-        .values()
-        .copied()
-        .filter(|id| checker.scopes.symbol(*id).kind == SymbolKind::Movement)
-        .filter_map(|id| {
-            let span = checker.scopes.symbol(id).span;
-            recording.bodies.iter().any(|b| b.kind == "movement" && b.span == span).then_some((id, span))
-        })
-        .collect();
-    let mut direct: std::collections::HashMap<SymbolId, (Row, Vec<SymbolId>)> = std::collections::HashMap::new();
-    for (id, span) in &movements {
-        let mut row = Row { suspend: checker.suspends(*id), ..Row::default() };
-        let mut calls = Vec::new();
-        let within = |at: &Span| contains(span, at);
-        for write in recording.writes.iter().filter(|w| within(&w.span)) {
-            if !write.local {
-                let touch = if write.action == "find" { Touch::Read } else { Touch::Change };
-                row.touch(touch, std::slice::from_ref(&write.touches));
+    let mut files: Vec<(Option<&str>, Vec<SymbolId>, &Recording)> = vec![(None, file.symbols.values().copied().collect(), recording)];
+    if reach == Reach::Imports {
+        for (path, symbols) in checker.imports.checked() {
+            if let Some(recorded) = recording.libraries.get(path) {
+                files.push((Some(path), symbols.values().copied().collect(), recorded));
             }
         }
-        for site in recording.sites.iter().filter(|s| within(&s.span)) {
+    }
+    let mut movements: Vec<Function> = Vec::new();
+    for (file, ids, recorded) in files {
+        for id in ids {
+            let symbol = checker.scopes.symbol(id);
+            // An imported name is its library's movement, walked there.
+            if symbol.kind != SymbolKind::Movement || checker.declared_id(id) != id {
+                continue;
+            }
+            if recorded.bodies.iter().any(|b| b.kind == "movement" && b.span == symbol.span) {
+                movements.push(Function { id, file, span: symbol.span, recorded });
+            }
+        }
+    }
+    let qualified = |file: Option<&str>, name: &str| match file {
+        None => name.to_string(),
+        Some(path) => format!("{path}:{name}"),
+    };
+    let mut direct: std::collections::HashMap<SymbolId, (Row, Vec<SymbolId>)> = std::collections::HashMap::new();
+    for function in &movements {
+        let (span, recorded) = (&function.span, function.recorded);
+        let mut row = Row { suspend: checker.suspends(function.id), ..Row::default() };
+        let mut calls = Vec::new();
+        let within = |at: &Span| contains(span, at);
+        let connections = |names: &[Option<String>]| -> Vec<Option<String>> { names.iter().map(|n| n.as_deref().map(|n| qualified(function.file, n))).collect() };
+        for write in recorded.writes.iter().filter(|w| within(&w.span)) {
+            if !write.local {
+                let touch = if write.action == "find" { Touch::Read } else { Touch::Change };
+                row.touch(touch, &connections(std::slice::from_ref(&write.touches)));
+            }
+        }
+        for site in recorded.sites.iter().filter(|s| within(&s.span)) {
             row.ai |= site.ai;
             row.now |= site.now;
             for read in &site.reads {
-                row.touch(Touch::Read, read);
+                row.touch(Touch::Read, &connections(read));
+            }
+            for source in &site.sources {
+                row.note(Touch::Read, source);
             }
         }
-        for node in recording.nodes.iter().filter(|n| within(&n.span)) {
+        for node in recorded.nodes.iter().filter(|n| within(&n.span)) {
             match &node.what {
-                What::Link { touches, .. } | What::Unlink { touches, .. } => row.touch(Touch::Link, std::slice::from_ref(touches)),
-                What::Delete { touches, .. } => row.touch(Touch::Change, std::slice::from_ref(touches)),
-                What::Refresh { touches, .. } => row.touch(Touch::Read, std::slice::from_ref(touches)),
-                What::Traversal(walked) | What::ValuePath(walked) if !walked.reads.is_empty() && !walked.steps.is_empty() => {
-                    row.touch(Touch::Read, &walked.reads)
-                }
+                What::Link { touches, .. } | What::Unlink { touches, .. } => row.touch(Touch::Link, &connections(std::slice::from_ref(touches))),
+                What::Delete { touches, .. } => row.touch(Touch::Change, &connections(std::slice::from_ref(touches))),
+                What::Refresh { touches, .. } => row.touch(Touch::Read, &connections(std::slice::from_ref(touches))),
+                What::Traversal(walk) | What::ValuePath(walk) if !walk.reads.is_empty() && !walk.steps.is_empty() => row.touch(Touch::Read, &connections(&walk.reads)),
                 What::Extract { .. } => row.ai = true,
-                What::Fire { callee, .. } => add(&mut row.fires, callee),
+                What::Fire { callee, .. } => match reach {
+                    Reach::OwnFile => add(&mut row.fires, callee),
+                    Reach::Imports => match fired_name(checker, callee, node.scope) {
+                        Some(name) => add(&mut row.fires, &name),
+                        None => {
+                            add(&mut row.fires, callee);
+                            row.partial = true;
+                        }
+                    },
+                },
                 What::Call { row: callee, .. } | What::Reached { row: callee } => match callee {
-                    CalleeRow::Movement(callee) if movements.iter().any(|(m, _)| m == callee) => calls.push(*callee),
+                    CalleeRow::Movement(callee) => {
+                        let callee = checker.declared_id(*callee);
+                        match movements.iter().any(|m| m.id == callee) {
+                            true => calls.push(callee),
+                            false => row.partial = true,
+                        }
+                    }
                     CalleeRow::Declared(declared) => row.absorb(&Row::declared(declared)),
                     // A closure written in this function is counted where
                     // it is written; one written anywhere else, or typed
-                    // only by an annotation, is not known here.
+                    // only by an annotation, is not known here. A span is
+                    // a place only in its own file.
                     CalleeRow::Closure { written } => {
                         for at in written {
-                            match at.and_then(|at| movements.iter().find(|(_, span)| *span == at)) {
-                                Some((callee, _)) => calls.push(*callee),
-                                None if at.is_some_and(|at| within(&at)) => {}
+                            let Some(at) = at else {
+                                row.partial = true;
+                                continue;
+                            };
+                            let same_file = at.file.as_deref() == function.file;
+                            match movements.iter().find(|m| m.file == at.file.as_deref() && m.span == at.span) {
+                                Some(callee) => calls.push(callee.id),
+                                None if same_file && within(&at.span) => {}
                                 None => row.partial = true,
                             }
                         }
                     }
-                    _ => row.partial = true,
+                    CalleeRow::Unknown => row.partial = true,
                 },
                 _ => {}
             }
         }
-        direct.insert(*id, (row, calls));
+        direct.insert(function.id, (row, calls));
     }
     let mut rows: std::collections::HashMap<SymbolId, Row> = direct.iter().map(|(id, (row, _))| (*id, row.clone())).collect();
     loop {
@@ -1031,6 +1104,20 @@ pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording) -> std
         if !changed {
             return rows;
         }
+    }
+}
+
+/// The name a `fire` of `callee` in `scope` is listed by: as written for a
+/// function of the program, `path:name` for one another file declares
+/// (the host's run is started on that file's function by the name it
+/// declares, never an importer's alias). `None` where the target is not a
+/// known declaration.
+fn fired_name(checker: &Checker<'_>, callee: &str, scope: ScopeId) -> Option<String> {
+    let Resolution::Found(id) = checker.scopes.resolve(scope, callee) else { return None };
+    let declared = checker.declared_id(id);
+    match checker.declared_file(declared)? {
+        None => Some(callee.to_string()),
+        Some(path) => Some(format!("{path}:{}", checker.scopes.symbol(declared).name)),
     }
 }
 

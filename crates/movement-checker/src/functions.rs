@@ -56,9 +56,10 @@ pub struct FunctionEffects {
     /// The functions it starts as runs of their own.
     pub fires: Vec<String>,
     /// False when some call's target is not known (a plugin that declares
-    /// no effects, a function imported from another file, a closure handed
-    /// in or written outside the function), some site could not be placed
-    /// in a system, or the program has an error.
+    /// no effects, a closure handed in or written outside the function),
+    /// some site could not be placed in a system, or the program (a file it
+    /// imports included) has an error. A call into a function imported
+    /// from another file is followed into that file.
     pub complete: bool,
 }
 

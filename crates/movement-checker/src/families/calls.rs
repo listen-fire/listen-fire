@@ -2204,12 +2204,26 @@ impl Checker<'_> {
         }
         let params = self.movement_declared_params(id).unwrap_or_default();
         let returns = self.movement_return(id);
-        let written_at = self.scopes.symbol(id).span;
-        let closure = crate::types::position::ClosureType::new("a closure", params, returns, Some(written_at));
+        let closure = crate::types::position::ClosureType::new("a closure", params, returns, self.function_written_at(id));
         if self.inference.inferred.get(&self.declared_id(id)) != Some(&false) {
             self.function_values.insert(id, closure.clone());
         }
         Some(closure)
+    }
+
+    /// Where function `id` is written: at its declaration, in the file that
+    /// declares it, which for an imported name is its library's. `None` for
+    /// an imported name whose library declaration is not known.
+    fn function_written_at(&self, id: SymbolId) -> Option<crate::types::position::WrittenAt> {
+        let declared = self.declared_id(id);
+        let file = if declared != id {
+            self.declared_file(declared)?
+        } else if self.scopes.symbol(id).imported_name.is_some() {
+            return None;
+        } else {
+            self.current_file()
+        };
+        Some(crate::types::position::WrittenAt { file: file.map(std::rc::Rc::from), span: self.scopes.symbol(declared).span })
     }
 
     /// Types each function among `names` the typing about to run reads as a

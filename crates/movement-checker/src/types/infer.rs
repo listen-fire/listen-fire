@@ -1797,7 +1797,7 @@ impl<'a> Typing<'a> {
         let effects = builtin.effects;
         observed.ai |= effects.ai;
         observed.now |= effects.now;
-        observed.reads.extend(effects.reads.iter().map(|source| vec![Some((*source).to_string())]));
+        observed.sources.extend(effects.reads.iter().map(|source| (*source).to_string()));
     }
 
     /// `reportUnknownWalkName`: the unknown name in a hop's WHERE or
