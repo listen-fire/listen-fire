@@ -8,6 +8,19 @@ import type { TriggerEvent } from './event';
 import type { AnyParkedScopeState } from './park_state';
 import type { TenantId } from './tenant';
 
+/** A value with no connection or file in it: what JSON holds. */
+export type PlainArgument = null | boolean | number | string | PlainArgument[] | { [key: string]: PlainArgument };
+
+/** The descriptor a park writes of a plain value (`park_state.ts`). */
+export type FireArgument = { kind: 'value'; value: PlainArgument };
+
+/** The argument a function's parameter binds from a plain value, so a product
+ *  passes `args: [argumentOf(100), argumentOf('PLN')]` and builds no
+ *  descriptor by hand. A connection or a file keeps its park descriptor. */
+export function argumentOf(value: PlainArgument): FireArgument {
+  return { kind: 'value', value };
+}
+
 export interface RunInput {
   /** The movement program text (`.mvt` source). */
   source: string;
@@ -32,7 +45,8 @@ export interface RunInput {
    * Passed on every entry of the run, as `event` is. Absent ⇒ the
    * run is started by `event`, whose function takes exactly one parameter.
    * (The Rust engine.) Typed as a park state's values are: hosts keep and
-   * forward them and never read them.
+   * forward them and never read them. `argumentOf` makes the one for a plain
+   * value.
    */
   args?: unknown[];
   /** The tenant the run is for: every segment it opens is opened for it. */

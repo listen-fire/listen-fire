@@ -37,6 +37,7 @@ export {
 } from '../services/movement_engine/program_check';
 export { checkInputOf } from '../services/movement_engine/rust_run';
 export type { FunctionWalk, WalkHop } from 'engine-contracts';
+export { argumentOf, type FireArgument, type PlainArgument } from 'engine-contracts';
 
 /** This release of the engine, which is the language it reads
  *  (`LANGUAGE_VERSION`): a run pinned to a release of another compatibility
