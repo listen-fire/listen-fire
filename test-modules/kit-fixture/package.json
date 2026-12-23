@@ -4,7 +4,7 @@
   "version": "0.0.0",
   "description": "A tiny made up module with its own fake vendor, which the module test kit's own tests run against.",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.20.0"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit"

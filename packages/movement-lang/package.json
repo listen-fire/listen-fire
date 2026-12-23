@@ -4,7 +4,7 @@
   "version": "0.18.0",
   "description": "The data-movement language: the wasm parser, checker and engine with their loader and bindings, the version rule, the expression AST and the types the contracts name",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.20.0"
   },
   "scripts": {
     "build": "tsc --project tsconfig.build.json && cp wasm/*.wasm dist/wasm/",

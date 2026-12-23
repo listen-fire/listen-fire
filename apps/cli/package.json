@@ -5,7 +5,7 @@
   "version": "0.0.1",
   "description": "Test harness for the `listen-fire` binary (crates/lf): drives the built binary against the example project, and drives the embedded host against what the binary installed. Contains no listen-fire runtime of its own.",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.20.0"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",

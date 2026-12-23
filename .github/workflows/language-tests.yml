@@ -123,3 +123,42 @@ jobs:
         run: corepack pnpm --filter './modules/system' test
       - name: affinity tests
         run: corepack pnpm --filter './modules/affinity' test
+
+  # The embedded host's packages admit Node 24.20 or later; this job runs
+  # their test sets on a newer Node. Node 26 ships no corepack, so pnpm
+  # comes from the setup action. No wasm is rebuilt here: the committed
+  # files are made under 24.23.0.
+  node-26:
+    timeout-minutes: 30
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v3
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26.14.0
+          cache: "pnpm"
+      # Installed under Node 26 so the native test dependency (better-sqlite3,
+      # used by the fake channels) is fetched for Node 26, not for 24.
+      - run: pnpm install --frozen-lockfile
+      # The embed tests read these built files from disk. The language job
+      # builds none of them; none needs the Rust toolchain.
+      - name: Test fixtures the embed tests read
+        run: |
+          (cd packages/module-kit/__test__/fixtures/keeper && node build.mjs && node build.mjs judge)
+          (cd crates/module-component/tests/fixture/hello && node build.mjs)
+          pnpm --filter @listen-fire/airtable build:component
+          pnpm --filter './test-modules/dictionary' build:component
+      - name: engine-contracts tests on Node 26
+        run: pnpm --filter @listen-fire/engine-contracts test
+      - name: movement-lang tests on Node 26
+        run: pnpm --filter @listen-fire/movement-lang test
+      - name: Engine tests on Node 26
+        run: pnpm --filter @listen-fire/engine test
+      - name: Embed tests on Node 26
+        run: pnpm --filter @listen-fire/embed test
+      - name: Embedding example tests on Node 26
+        run: pnpm --filter embed-saas-example test

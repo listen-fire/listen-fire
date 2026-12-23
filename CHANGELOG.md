@@ -26,6 +26,7 @@ A patch of the 0.18 key. A text written between double quotes in a statement is 
 
 ### Changed
 
+- **Node above 24.** Every package says `engines.node` `>=24.20.0`, with no upper limit, so npm and pnpm no longer warn on Node 26. `listen-fire` holds a listed Node module to the lowest Node its range names and ignores an upper limit, so a module published with `>=24.20.0 <25` is added and started on Node 26 without a new release; one whose range starts above the machine's Node is still refused (`NODE_MODULE_NODE_MISSING`). A lock written by 0.18.0 verifies as before. The engine, language and embedded host tests run on Node 26 in CI. Nothing that ran on Node 24 changes.
 - **Narrow break, from 0.18.1: a process module asks the models door only when it declares `models`.** Who is affected: a module that listen-fire starts as a process (an adapter, a plugin or a judge) and asks the host's models door, which is what `ctx.models` does, without declaring `models`. What it sees: the ask is answered 403 `capability_not_lent`, and the module's error reads `<name> asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)`. Where each kind of module declares it:
   - A module you wrote in `externals/<name>/lf-external.yaml` (a `command` or a `module`): add `capabilities: [models]` to that file.
   - A module added by address that runs as a component: its package's `lf.capabilities`, which listen-fire reads from the manifest its publisher published. This release changes nothing for it.
