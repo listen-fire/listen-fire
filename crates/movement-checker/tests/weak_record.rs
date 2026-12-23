@@ -137,10 +137,53 @@ fn keys_declared_nullable_may_be_left_out_and_are_told_so_as_optional_keys_are()
 }
 
 #[test]
-fn a_value_that_is_a_union_of_records_is_refused_when_a_member_shares_no_key() {
+fn a_value_that_is_a_union_of_records_is_refused_naming_the_member_that_shares_no_key() {
     let told = one(body("  x = n > 1 ? { b: 1 } : { a: 1 }\n  return f(x)"), "MOV_CALL_ARG_TYPE");
-    assert!(told.ends_with("but this argument is { a: number } | { b: number }"), "{told}");
+    assert!(told.ends_with(&format!("but the member {{ b: number }} of this argument {NONE_SHARED} the member {{ b: number }} of this argument has the key 'b'")), "{told}");
     assert_eq!(body("  x = n > 1 ? { a: 1 } : { a: 2 }\n  return f(x)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_value_that_is_a_union_of_records_fits_when_each_member_fits() {
+    for line in [
+        "  x = n > 1 ? { a: 1 } : { a: 1, b: 2 }\n  return f(x)",
+        "  x = n > 1 ? {} : { a: 1 }\n  return f(x)",
+        "  x = n > 1 ? { a: 1 } : { a: 1, b: 2 }\n  return r.weak(x)",
+        "  x = n > 1 ? { a: 1 } : { a: 1, b: 2 }\n  return r.tagged(n, { w: x })",
+        "  x = n > 1 ? { a: 1 } : { a: 1, b: 2 }\n  y: <{ a?: number }> = x\n  return 1",
+    ] {
+        assert_eq!(body(line), Vec::<String>::new(), "{line}");
+    }
+    let returns = "function h(n: <number>): <{ a?: number }> {\n  x = n > 1 ? { a: 1 } : { a: 1, b: 2 }\n  return x\n}\n";
+    assert_eq!(errors(&format!("{PRELUDE}{returns}")), Vec::<String>::new());
+}
+
+#[test]
+fn a_union_of_records_is_refused_by_the_member_that_fails_at_every_place() {
+    let told = one(body("  x = n > 1 ? { b: 1 } : { a: 1 }\n  return r.weak(x)"), "MOV_CALL_ARG_TYPE");
+    assert!(told.contains("the member { b: number } of this argument has none of its keys"), "{told}");
+    // A plugin's settings meet a record's member by its type: the union is named whole.
+    let told = one(body("  x = n > 1 ? { b: 1 } : { a: 1 }\n  return r.tagged(n, { w: x })"), "MOV_CALL_ARG_TYPE");
+    assert!(told.contains("the value given for it is { a: number } | { b: number }"), "{told}");
+    let returns = "function h(n: <number>): <{ a?: number }> {\n  x = n > 1 ? { b: 1 } : { a: 1 }\n  return x\n}\n";
+    let told = one(errors(&format!("{PRELUDE}{returns}")), "MOV_RETURN_TYPE");
+    assert!(told.contains("the member { b: number }"), "{told}");
+}
+
+#[test]
+fn a_union_of_records_is_judged_member_by_member_on_required_keys_and_key_types() {
+    let declared = "function k(v: <{ a: number }>): <number> {\n  return 1\n}\n";
+    let call = |line: &str| errors(&format!("{PRELUDE}{declared}function g(n: <number>): <number> {{\n{line}\n}}\n"));
+    let told = one(call("  x = n > 1 ? { a: 1 } : { b: 2 }\n  return k(x)"), "MOV_CALL_ARG_TYPE");
+    assert!(told.contains("the member { b: number } of this argument is missing the key 'a'"), "{told}");
+    let told = one(call("  x = n > 1 ? { a: 1 } : { a: \"t\" }\n  return k(x)"), "MOV_CALL_ARG_TYPE");
+    assert!(told.contains("the key 'a' of the member { a: text } of this argument takes number"), "{told}");
+}
+
+#[test]
+fn a_union_with_a_member_that_is_no_record_is_refused_as_before() {
+    let told = one(body("  x = n > 1 ? { a: 1 } : \"t\"\n  return f(x)"), "MOV_CALL_ARG_TYPE");
+    assert!(told.ends_with("but this argument is text | { a: number }"), "{told}");
 }
 
 #[test]
