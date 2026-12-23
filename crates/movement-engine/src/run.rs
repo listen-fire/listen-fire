@@ -3714,7 +3714,7 @@ mod tests {
         });
         assert_eq!(*asked.borrow(), 0, "{done}");
         let message = done["failed"]["error"]["message"].as_str().unwrap_or_default();
-        assert!(message.contains("takes 2 arguments by position") && message.contains("the checker should have caught this"), "{done}");
+        assert!(message.contains("takes 2 argument(s), got 0") && message.contains("the checker should have caught this"), "{done}");
     }
 
     /// The reason a value is not handed back is not counted against the

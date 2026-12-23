@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use movement_parser::catalog::plugin_args::{EXTRACTED_RECORD_PARAM, PluginCallSite};
+use movement_parser::catalog::plugin_args::EXTRACTED_RECORD_PARAM;
 use movement_parser::catalog::types::{Composite, FieldType, JsMap, PluginOutput, PluginSpec, Scalar, SchemaFieldType};
 
 use crate::bindings::{Binding, Node, Scope};
@@ -60,54 +60,13 @@ impl Run<'_> {
         Ok(bound)
     }
 
-    /// `executePluginCall`: `args` are the call's named arguments, in the
-    /// order written.
+    /// `executePluginCall`: evaluates the call's arguments in the order
+    /// written, then invokes through the one path every plugin call takes.
     pub(crate) async fn invoke_plugin(&self, written: &str, args: &[CallArg], scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Binding, Stop> {
         let registered = self.registered_plugin(written, scope);
-        let declared = self.plugin_spec(&registered).and_then(|spec| spec.output.clone());
-        // A plugin that declares no output runs as a statement,
-        // for its effects, and binds nothing; the checker refuses its value.
-        let for_effects = declared.is_none() && self.plugin_spec(&registered).is_some();
-        if declared.is_none() && !for_effects {
-            return Err(Stop::Thrown(Failure::engine(
-                "MOVENG_RUNTIME",
-                format!("'{written}' declares no output, so there is nothing a call to it can hand back — the checker should have caught this"),
-            )));
-        }
-        // Its arguments are by position, bound to its
-        // parameters as the checker bound them.
-        let bound = match self.plugin_spec(&registered) {
-            Some(spec) if args.is_empty() || args.iter().any(|arg| arg.name().is_none()) => {
-                let callable = spec.as_called();
-                let bound = callable.bind_args(PluginCallSite::Plain, args);
-                let refused = match (&bound.count, bound.misfits.first()) {
-                    (Some(problem), _) => Some(callable.count_message(written, PluginCallSite::Plain, problem)),
-                    (None, Some(misfit)) => Some(misfit.message(written)),
-                    (None, None) => None,
-                };
-                if let Some(refused) = refused {
-                    return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("{refused} — the checker should have caught this"))));
-                }
-                Some(bound.args)
-            }
-            _ => None,
-        };
-        let args = bound.as_deref().unwrap_or(args);
-        if args.first().is_some_and(|arg| arg.name().is_none()) {
-            return Err(Stop::Thrown(Failure::engine(
-                "MOVENG_RUNTIME",
-                format!("'{written}' is a plugin, and a plugin's arguments are named — the checker should have caught this"),
-            )));
-        }
-        let mut config = JsObject::new();
-        // A plugin fed only by an extraction runs on a record's fields, which a
-        // stage handed it as the extracted context; a call hands it the record as its argument, on the same wire.
-        let fed_record = self.plugin_spec(&registered).is_some_and(|spec| spec.fed_by_extraction == Some(true));
-        let mut extracted_context = JsObject::new();
-        let mut origins: Vec<u32> = Vec::new();
+        let mut values: Vec<(Option<String>, Binding)> = Vec::with_capacity(args.len());
         for (position, arg) in args.iter().enumerate() {
-            let Some(name) = arg.name() else { continue };
-            let (value, trail) = match arg {
+            let binding = match arg {
                 // A plugin's parameters are values: a write is an effect, and
                 // a function or a type is no value yet.
                 CallArg::Write { .. } | CallArg::Closure { .. } | CallArg::Type { .. } => {
@@ -123,30 +82,80 @@ impl Run<'_> {
                 }
                 CallArg::Expr { expr, .. } => {
                     let evaluated = self.evaluate_slot(expr, scope).await?;
-                    (evaluated.value, self.trail_of(&evaluated.prov, scope).unwrap_or_default())
+                    let trail = self.trail_of(&evaluated.prov, scope).unwrap_or_default();
+                    Binding::Value(ValueBinding { value: evaluated.value, trail: Some(trail), many: false })
                 }
                 // `pluginArgValue` over `evaluateCallArg`: a value with its
-                // trail; a record as the binding it is, with none.
-                CallArg::Call { .. } | CallArg::Node { .. } => {
-                    let bound = self.plugin_bound_arg(arg, scope, at, &format!("{path}/args/{position}")).await?;
-                    match bound {
-                        Binding::Value(value) => (value.value, value.trail.unwrap_or_default()),
-                        record => (Js::Record(Rc::new(record)), Trail::default()),
-                    }
-                }
+                // trail; a record as the binding it is.
+                CallArg::Call { .. } | CallArg::Node { .. } => self.plugin_bound_arg(arg, scope, at, &format!("{path}/args/{position}")).await?,
             };
-            // A record reaches only an argument that takes structured data:
-            // what that takes is the record's fields (`recordFields`).
-            let value = match crate::record::binding_of(&value) {
-                Some(record) => Js::object(crate::record::fields_of(&record).map_err(|e| Stop::Thrown(Failure::of_eval(e, "")))?),
-                None => value,
-            };
+            values.push((arg.name().map(str::to_string), binding));
+        }
+        // A call written by name (a construction's spelling) names its own
+        // inputs; every other call hands them by position.
+        match values.iter().all(|(name, _)| name.is_some()) && !values.is_empty() {
+            true => {
+                let named = values.into_iter().filter_map(|(name, binding)| name.map(|name| (name, binding))).collect();
+                self.invoke_plugin_named(&registered, written, named).await
+            }
+            false if values.iter().any(|(name, _)| name.is_some()) => Err(Stop::Thrown(Failure::engine(
+                "MOVENG_RUNTIME",
+                format!("'{written}' is called with some arguments by position and some by name — the checker should have caught this"),
+            ))),
+            false => self.invoke_plugin_with(&registered, written, values.into_iter().map(|(_, binding)| binding).collect()).await,
+        }
+    }
+
+    /// A plugin called with `values` by position (options last): named by its
+    /// declaration read as a function's signature, then invoked. The one path
+    /// a statement call, an expression call and a value call share.
+    pub(crate) async fn invoke_plugin_with(&self, registered: &str, written: &str, values: Vec<Binding>) -> Result<Binding, Stop> {
+        let Some(spec) = self.plugin_spec(registered) else {
+            return self.invoke_plugin_named(registered, written, Vec::new()).await;
+        };
+        let signature = spec.signature();
+        let mut wired = Vec::with_capacity(values.len());
+        for binding in &values {
+            wired.push(wire_value(binding).map_err(Stop::Thrown)?);
+        }
+        let inputs = signature.named(wired, options_members).map_err(|misfit| {
+            Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{written}' takes {} — the checker should have caught this", takes_text(&misfit))))
+        })?;
+        let mut named: Vec<(String, Binding)> = inputs.named.into_iter().map(|(name, (value, trail))| (name, Binding::Value(ValueBinding { value, trail: Some(trail), many: false }))).collect();
+        if let Some((value, trail)) = inputs.extracted_record {
+            named.push((EXTRACTED_RECORD_PARAM.to_string(), Binding::Value(ValueBinding { value, trail: Some(trail), many: false })));
+        }
+        self.invoke_plugin_named(registered, written, named).await
+    }
+
+    /// The invocation itself: `named` are the plugin's inputs by name, in the
+    /// order they are sent.
+    async fn invoke_plugin_named(&self, registered: &str, written: &str, named: Vec<(String, Binding)>) -> Result<Binding, Stop> {
+        let registered = registered.to_string();
+        let declared = self.plugin_spec(&registered).and_then(|spec| spec.output.clone());
+        // A plugin that declares no output runs as a statement,
+        // for its effects, and binds nothing; the checker refuses its value.
+        let for_effects = declared.is_none() && self.plugin_spec(&registered).is_some();
+        if declared.is_none() && !for_effects {
+            return Err(Stop::Thrown(Failure::engine(
+                "MOVENG_RUNTIME",
+                format!("'{written}' declares no output, so there is nothing a call to it can hand back — the checker should have caught this"),
+            )));
+        }
+        let mut config = JsObject::new();
+        // A plugin fed only by an extraction runs on a record's fields, which a
+        // stage handed it as the extracted context; a call hands it the record as its argument, on the same wire.
+        let fed_record = self.plugin_spec(&registered).is_some_and(|spec| spec.fed_by_extraction == Some(true));
+        let mut extracted_context = JsObject::new();
+        let mut origins: Vec<u32> = Vec::new();
+        for (name, binding) in named {
+            let (value, trail) = wire_value(&binding).map_err(Stop::Thrown)?;
             if fed_record && name == EXTRACTED_RECORD_PARAM {
                 if let Js::Object(record) = &value {
                     extracted_context = JsObject::clone_of(record);
                 }
             } else {
-                config.set(name.to_string(), value);
+                config.set(name, value);
             }
             for origin in trail.origins {
                 if !origins.contains(&origin) {
@@ -233,10 +242,65 @@ impl Run<'_> {
     }
 }
 
+/// A bound value as it crosses to a module: a record reaches only an input
+/// that takes structured data, and what that takes is the record's fields
+/// (`recordFields`).
+fn wire_value(binding: &Binding) -> Result<(Js, Trail), Failure> {
+    let (value, trail) = match binding {
+        Binding::Value(value) => (value.value.clone(), value.trail.clone().unwrap_or_default()),
+        record => (Js::Record(Rc::new(record.clone())), Trail::default()),
+    };
+    Ok((fields_if_record(value)?, trail))
+}
+
+fn fields_if_record(value: Js) -> Result<Js, Failure> {
+    match crate::record::binding_of(&value) {
+        Some(record) => Ok(Js::object(crate::record::fields_of(&record).map_err(|e| Failure::of_eval(e, ""))?)),
+        None => Ok(value),
+    }
+}
+
+/// The members of an options value that the signature may declare: an object
+/// is read key by key (each member crossing as a value does), anything else
+/// holds none.
+fn options_members((value, trail): &(Js, Trail)) -> Option<Vec<(String, (Js, Trail))>> {
+    let Js::Object(object) = value else { return None };
+    Some(object.entries().iter().map(|(key, member)| (key.clone(), (fields_if_record(member.clone()).unwrap_or_else(|_| member.clone()), trail.clone()))).collect())
+}
+
+/// The values an expression call hands, record fields for a record, and
+/// the inputs the signature names them (the record an extraction feeds is an
+/// ordinary input here, first).
+fn expression_inputs(spec: &PluginSpec, written: &str, args: Vec<Js>) -> Result<(Vec<Js>, Vec<(String, Js)>), Failure> {
+    let mut values = Vec::with_capacity(args.len());
+    for value in args {
+        values.push(fields_if_record(value)?);
+    }
+    let inputs = spec
+        .signature()
+        .named(values.iter().cloned().map(|value| (value, Trail::default())).collect(), options_members)
+        .map_err(|misfit| Failure::engine("MOVENG_RUNTIME", format!("'{written}' takes {} — the checker should have caught this", takes_text(&misfit))))?;
+    let named = inputs
+        .extracted_record
+        .into_iter()
+        .map(|(value, _)| (EXTRACTED_RECORD_PARAM.to_string(), value))
+        .chain(inputs.named.into_iter().map(|(name, (value, _))| (name, value)))
+        .collect();
+    Ok((values, named))
+}
+
+fn takes_text(misfit: &movement_parser::catalog::plugin_args::ArityMisfit) -> String {
+    let counts = match misfit.required == misfit.total {
+        true => misfit.total.to_string(),
+        false => format!("{} to {}", misfit.required, misfit.total),
+    };
+    format!("{counts} argument(s), got {}", misfit.got)
+}
+
 impl Run<'_> {
     /// A plugin called inside an expression (a pure one, in a wait's WHERE,
-    /// judged once per arrival): `args` by position, bound to its parameters
-    /// in the order it declares them, and its value as it declares it. Timed
+    /// judged once per arrival): `args` by position, options last, named by
+    /// the plugin's signature, and its value as it declares it. Timed
     /// and traced as a plain call is. A plugin whose output is a value or one
     /// record is called so; a list of records is read only off a bound name.
     ///
@@ -255,20 +319,13 @@ impl Run<'_> {
                 return Err(Failure::unsupported(&format!("'{written}' inside an expression"), "a plugin called inside an expression hands back a value or one record; bind the records it answers first"));
             }
         };
-        let params: Vec<String> = spec.as_called().positional_params(PluginCallSite::Plain).into_iter().map(str::to_string).collect();
-        let mut values = Vec::with_capacity(args.len());
-        for value in args {
-            values.push(match crate::record::binding_of(&value) {
-                Some(record) => Js::object(crate::record::fields_of(&record).map_err(|e| Failure::of_eval(e, ""))?),
-                None => value,
-            });
-        }
+        let (values, named) = expression_inputs(spec, written, args)?;
         let started = self.clock_now().await?;
         let (answered, result) = match spec.pure() && self.serves(KEPT_ANSWERS) {
             true => (self.kept_answer(&registered, &values).await?, None),
             false => {
                 let mut config = JsObject::new();
-                for (name, value) in params.iter().zip(values.iter()) {
+                for (name, value) in &named {
                     config.set(name.clone(), value.clone());
                 }
                 let result = self.invoke(&registered, &config, &JsObject::new()).await?;
@@ -288,7 +345,6 @@ impl Run<'_> {
         }
         entry.set("returned", Js::str(if matches!(value, Js::Null) { "absent" } else { "value" }));
         if let Some(recorder) = self.values_here() {
-            let named: Vec<(String, Js)> = params.into_iter().zip(values).collect();
             record_values(recorder, &mut entry, recorded_args(recorder, &named), recorder.plain(&value));
         }
         self.trace(TraceEntry::Plugin(entry));
@@ -514,5 +570,46 @@ fn record_values(recorder: &crate::recording::Recorder, entry: &mut Members, arg
     entry.set("args", crate::trace::recorded_by_name(&args));
     if let Some(result) = result {
         entry.set("result", result.to_js());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spec(json: &str) -> PluginSpec {
+        serde_json::from_str(json).unwrap()
+    }
+
+    fn options(pairs: &[(&str, Js)]) -> Js {
+        Js::object({
+            let mut object = JsObject::new();
+            for (key, value) in pairs {
+                object.set(key.to_string(), value.clone());
+            }
+            object
+        })
+    }
+
+    fn named(spec: &PluginSpec, args: Vec<Js>) -> Vec<(String, Js)> {
+        expression_inputs(spec, "p", args).ok().unwrap().1
+    }
+
+    #[test]
+    fn an_expression_call_names_its_values_by_the_signature_and_sends_only_declared_option_keys() {
+        let pure = spec(r#"{ "args": ["q", "rank", "tag"], "requiredArgs": ["q"], "priced": false, "pure": true }"#);
+        let got = named(&pure, vec![Js::str("Ada"), options(&[("rank", Js::str("master")), ("undeclared", Js::Number(1.0)), ("tag", Js::Null)])]);
+        let keys: Vec<&str> = got.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(keys, ["q", "rank", "tag"]);
+        assert!(matches!(got[2].1, Js::Null), "a key present with null is kept");
+        assert_eq!(named(&pure, vec![Js::str("Ada")]).len(), 1);
+        assert_eq!(named(&pure, vec![Js::str("Ada"), Js::Null]).len(), 1);
+    }
+
+    #[test]
+    fn an_expression_call_with_the_wrong_number_of_values_is_refused() {
+        let pure = spec(r#"{ "args": ["q", "rank"], "requiredArgs": ["q"], "priced": false, "pure": true }"#);
+        let refused = expression_inputs(&pure, "p", vec![]).err().unwrap();
+        assert!(format!("{refused:?}").contains("takes 1 to 2 argument(s), got 0"), "{refused:?}");
     }
 }
