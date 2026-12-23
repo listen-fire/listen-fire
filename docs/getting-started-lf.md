@@ -189,7 +189,7 @@ listen to crm-[c:Company]-> fire report {
 }
 ```
 
-`pdf.render(text, { pageSize: "a4" | "letter", margin, name })` returns a file, A4 with 30 points of margin unless you say otherwise. It draws text in Helvetica, so a character outside Latin-1 (Chinese, an emoji) prints as `?`, and the run gets a warning naming `@lf/pdf`.
+`pdf.render(text)` returns a file, A4 with 30 points of margin unless you pass a second argument, `{ pageSize: "a4" | "letter", margin, name }`. It draws text in Helvetica, so a character outside Latin-1 (Chinese, an emoji) prints as `?`, and the run gets a warning naming `@lf/pdf`.
 
 ### How modules run
 

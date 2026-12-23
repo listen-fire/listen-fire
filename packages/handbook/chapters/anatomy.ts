@@ -30,7 +30,7 @@ import { fetchUrl } from plugins
 import { \`Log Lead\`, Lead as \`Inbound Lead\` } from "lib/intake-routines"
 \`\`\`
 
-- \`plugins\` — functions the platform ships, called as a function is, by position, with any other inputs in one settings record last: \`page = fetchUrl(c.website)\`, \`deck = fetchUrl(o.deck_url, { email: "deals@acme.test" })\`. A plugin that takes several named values may take them as one record by position, \`convert({ amount: 100, base: "PLN", target: "USD" })\`: a member of the wrong type, a member left out and a key the record lacks are each refused by name, as for a function.
+- \`plugins\` — functions the platform ships, called as a function is: required inputs by position, then an optional record of options, written in place or held in a name: \`page = fetchUrl(c.website)\`, \`deck = fetchUrl(o.deck_url, { email: "deals@acme.test" })\`. A plugin that takes several named values may take them as one record by position, \`convert({ amount: 100, base: "PLN", target: "USD" })\`: a member of the wrong type, a member left out and a key the record lacks are each refused by name, as for a function.
 - A quoted path — automations and record structures from another saved file. Only declarations it marks \`export\` are importable, and \`as\` renames locally.
 
 The quoted path is the other file's saved name, matched exactly — no folders, no extension, no case-folding; \`"lib/…"\` is a naming habit, not a directory. Importing from a file changes nothing about that file: its own \`listen\` lines keep firing it, and never fire yours.
@@ -207,15 +207,15 @@ File-scope value bindings (a reusable prompt string, say) are allowed above the 
 Declare a function with \`function\`. A closure bound to a name, a plugin and a built-in are functions too, all called the same way. Write your own to the convention every built-in follows:
 
 \`\`\`
-name(data…, lambda, settings record)
+name(data…, lambda, options?)
 \`\`\`
 
 - **Data first**, in an order that is obvious and that the checker backs up: \`map(xs, f, { onError: "warn" })\`, \`extract(content, Shape, { tier: "careful" })\`.
-- **A lambda next** when the function calls back into your code. **A settings record last** for options. Leave out whatever makes no sense. A collection is one list argument.
+- **A lambda next** when the function calls back into your code. **An optional record of options last**, declared \`options?: <{ … }>\`: a caller may leave it out, and inside it may be absent. Only the last parameter may be optional. Leave out whatever makes no sense. A collection is one list argument.
 
 \`\`\`
-function \`Label\`(name: <text>, tags: <text[]>, cfg: <{ prefix: text, suffix?: text }>) {
-  return "\${cfg.prefix}\${name} (\${Text.join(tags, ", ")})"
+function \`Label\`(name: <text>, tags: <text[]>, cfg?: <{ prefix: text, suffix?: text }>) {
+  return "\${cfg?.prefix ?? ""}\${name} (\${Text.join(tags, ", ")})"
 }
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
@@ -228,7 +228,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 }
 \`\`\`
 
-- **Arguments are positional**, bound to the parameters in declared order, as TypeScript calls a function. Too few or too many is refused, naming what is missing; a type mismatch names the parameter. A plugin's and an adapter's arguments are named.
+- **Arguments are positional**, bound to the parameters in declared order, as TypeScript calls a function. Too few or too many is refused, naming what is missing; a type mismatch names the parameter. A plugin's arguments are positional too, and an adapter's are named.
 - **A parameter can take a value, not only a record**: a scalar (\`<text>\`, \`<number>\`, …), a declared refinement (\`<Tone>\`), a list (\`<text[]>\`, of records \`<crm-[:Company]->[]>\`), a config record written as a TypeScript object type (\`<{ k: T, j?: T }>\`), or a closure (\`<(c: <Company>) => <text>>\`), which the function calls. The argument is checked as TypeScript checks one: no key the parameter does not declare, no required key missing, and no maybe-absent value for a required parameter. Inside the function an optional key reads as possibly absent.
 - **Names are exact in case.** \`Label\` above is called as \`Label(…)\`.
 - **Names are checked when you save.** An unknown function is refused with the closest name suggested (a write field is the exception: its target may offer functions of its own). A name you bind hides a built-in of the same name, with a warning; \`count = 3\` then \`count(xs)\` is refused where it is written.
@@ -636,8 +636,8 @@ function \`Snapshot\`(m: <inbox-[:Emails]->>) {
 inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
-function \`Label\`(name: <text>, tags: <text[]>, cfg: <{ prefix: text, suffix?: text }>) {
-  return "\${cfg.prefix}\${name} (\${Text.join(tags, ", ")})"
+function \`Label\`(name: <text>, tags: <text[]>, cfg?: <{ prefix: text, suffix?: text }>) {
+  return "\${cfg?.prefix ?? ""}\${name} (\${Text.join(tags, ", ")})"
 }
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {

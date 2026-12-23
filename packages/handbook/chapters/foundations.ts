@@ -108,7 +108,7 @@ These hold everywhere, in every chapter, and are not restated per situation:
   type: \`<crm-[:Companies]->.Description>\`).
 - Declare functions with \`function\`. Calls pass arguments by position, in the
   order the callee declares them (\`\`Log Lead\`(msg)\`), as TypeScript calls a
-  function, with an optional settings record last
+  function, with an optional record of options last
   (\`map(xs, (x) => x.Name, { concurrency: 2 })\`). A plugin is called the
   same way (\`fetchUrl(c.website)\`, \`fetchUrl(u, { email: "deals@acme.test" })\`). A function, a plugin, a built-in and a
   closure bound to a name are all called the same way. Names are exact in

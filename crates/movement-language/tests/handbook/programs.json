@@ -52,7 +52,7 @@
   {
     "chapter": "anatomy",
     "construct": "function convention — positional calls, value and record parameters, exact-case names",
-    "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Label`(name: <text>, tags: <text[]>, cfg: <{ prefix: text, suffix?: text }>) {\n  return \"${cfg.prefix}${name} (${Text.join(tags, \", \")})\"\n}\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  title = Label(m.Subject, [\"new\", \"inbound\"], { prefix: \"> \" })\n  write crm-[:Companies]-> {\n    unique by (Name)\n    Name:        m.Subject\n    Description: title\n  }\n}\n\n"
+    "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Label`(name: <text>, tags: <text[]>, cfg?: <{ prefix: text, suffix?: text }>) {\n  return \"${cfg?.prefix ?? \"\"}${name} (${Text.join(tags, \", \")})\"\n}\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  title = Label(m.Subject, [\"new\", \"inbound\"], { prefix: \"> \" })\n  write crm-[:Companies]-> {\n    unique by (Name)\n    Name:        m.Subject\n    Description: title\n  }\n}\n\n"
   },
   {
     "chapter": "expressions",

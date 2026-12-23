@@ -411,7 +411,7 @@ answer: PricedAnswer<{
 
 ### `llm.transforms`
 
-`through` stages and plugin calls. What the engine knows of a plugin comes from the snapshot; invoking it is the host's.
+`through` stages and plugin calls. What the engine knows of a plugin comes from the snapshot; invoking it is the host's. A call's trailing options record is spread by the plugin's declaration into named inputs, and only the keys the plugin declares are sent.
 
 - The bundled plugins are declared as data in the engine package (`movement-engine/public/plugins`: each one's signature and whether it is priced). A host builds the snapshot's `plugins` from those declarations and answers `invoke` for the ones it implements. The hosted product implements all of them, and fails as its plugins load if its implementations and the declarations differ. `listen-fire` does not build its snapshot from those declarations: it serves the plugins that modules provide, lists them in the snapshot, and answers an `invoke` by calling the module that provides the plugin.
 
@@ -442,7 +442,7 @@ answer: PricedAnswer<{
 request: {
   segmentId: string;
   plugin: string;      // its catalog key (`@lf-platform/team/is_member`)
-  args: unknown[];     // plain JSON, by position, as the listen judge asks
+  args: unknown[];     // plain JSON, by position, as the listen judge asks; an options record, if given, is last, and the host spreads it by the plugin's declaration
 }
 answer: { value: unknown } | { unreachable: string }
 ```
