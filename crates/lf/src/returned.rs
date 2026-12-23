@@ -2,8 +2,10 @@
 //! run records it in its history (the `returned` member of the run's
 //! outcome), however the run was started; it is shown to a person who
 //! started or drove the run (`listen-fire run`, `listen-fire resume`), and it never
-//! reaches an external system — no door answers with it, so what a run
-//! returns can never be a side door for an effect.
+//! reaches an external system: no HTTP door answers with it, so what a run
+//! returns is never a side door for an effect. An embedding host is the host:
+//! it reads what its own call returned (`returned` on the Node `runMovement`
+//! result and the embedded host's outcome; the Rust fragment API's value).
 //!
 //! As recorded: `{value}`; `{json}`, its JSON as text, for a value nested past
 //! `HISTORY_NESTING`; `{truncated: true, bytes, preview}` for a value whose

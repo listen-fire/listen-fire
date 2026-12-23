@@ -222,7 +222,7 @@ Hand each delivery to `dispatch` once:
 
 If a run doesn't start within the call, its row stays queued, and `tick` starts it once a minute has passed since the delivery. If the store write fails, `dispatch` throws, naming each run that did not start, and forgets the delivery's `id`, so the provider's retry is kept again.
 
-An outcome is `{ runId, tenant, program, movement, outcome }`, where `movement` is the function the listen fired, and `outcome` is `{ ok: true, writes, spentMicrodollars, parked }` or `{ ok: false, error }`. `parked: true` means the run is waiting.
+An outcome is `{ runId, tenant, program, movement, outcome }`, where `movement` is the function the listen fired, and `outcome` is `{ ok: true, writes, spentMicrodollars, parked, returned?, returnedUnwritable? }` or `{ ok: false, error }`. `parked: true` means the run is waiting. `returned` and `returnedUnwritable` are the ones `runMovement` answers with (see "Run a program"); a run that is waiting has neither.
 
 `notJudged` lists each arrival a listen couldn't decide on: its `WHERE` reads a field your module couldn't read, or a record the arrival doesn't carry, or the arrival states no record type. That listen ran nothing for it. Each entry is `{ program, movement, pipeline, arrival, edge, adapterType, identity, recordId?, landing, reason, deliveryId }`, the fact `listen-fire` reports as `Arrival Not Judged`. Alert on it, or report the arrival again once the cause is fixed.
 
@@ -353,6 +353,10 @@ If `createEmbeddedHost` doesn't fit your product, build your host from the parts
 
 **Run a program** with `runMovement({ source, languageVersion, movementName, event, teamId, catalog, credentialIds, limits, costCapMicrodollars, host })`, over `inProcessHost`.
 
+- The result carries what the function returned, in `returned`. A boolean, a number, text or null is itself. A date or a time is its ISO text, as the language holds it. A record is an object of its fields, in the order written, read down to plain data. A list is an array. A file is the file your host made, as in `writes`. A function that returned nothing, parked or was cancelled has no `returned` member, so `'returned' in result` tells a function that returned `null` from one that returned nothing. A function that returned a value with no plain form (a function, or one nested past the engine's limit) has `returnedUnwritable`, the engine's text saying why, and no `returned`; the run still completed.
+- A function that waits (`sleep`, an `ask`) parks and returns nothing yet. It needs a `park` slot on the host, as any run that waits does.
+- A run through `runMovement` keeps no run row and wakes nothing; what your host keeps of it is what its own slots were handed.
+- To start a function with arguments, pass `args` and make each with `argumentOf(value)` (from `public/movement-engine`): `args: [argumentOf(100), argumentOf('PLN')]`. Nothing checks them against the function's parameter types before the run.
 - When a delivery starts the run, pass the arrival log's mark from before the delivery as `triggerMark`, so the run's waits read what arrived after it.
 - `recording` sets what the run's trace keeps of each step ([run-trace.md](contracts/run-trace.md)). `{ level: 'places' }` adds each step's file and line. `{ level: 'values' }` also adds what each step set or saw, capped. Below `values`, the trace holds no data from the event or your systems. Without `recording`, the trace is as it was before this option existed.
 
