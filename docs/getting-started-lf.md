@@ -312,7 +312,7 @@ listen-fire keeps a receipt of each delivery, from a webhook or a poll: the even
 - `listen-fire deliveries show <id>` prints one, with its events and the runs they started. Add `--request` to print the request, which may hold personal data.
 - `listen-fire runs show` names the delivery a run came from.
 
-If a provider sends a delivery id, a repeat delivery gets a 200 with `duplicate: true` and runs nothing. For a module you added yourself, name the header in its `lf-external.yaml`: `webhook: { deliveryIdHeader: x-github-delivery }`.
+If a provider sends a delivery id, a repeat delivery is answered 202, as the first was, with `duplicate: true` and no runs, and runs nothing. For a module you added yourself, name the header in its `lf-external.yaml`: `webhook: { deliveryIdHeader: x-github-delivery }`.
 
 Sometimes a listen can't judge a new record, because its filter reads a field the module couldn't fetch (for example, when Slack's `conversations.info` fails). That listen runs nothing, and the unit `system` reports `Arrival Not Judged`, naming the listen and the delivery. Once the provider answers again, put the delivery through that listen:
 

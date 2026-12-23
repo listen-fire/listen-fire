@@ -9,8 +9,8 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { companies, project, served } from './example';
 import { lf, ok } from './interactive';
 import { stripeSignature } from '../../../../modules/webhook/signing';
@@ -182,7 +182,7 @@ test('a function over one of several payload nodes is fired by a listen stating 
   }
 });
 
-test('the same signed Stripe delivery posted twice runs once; the repeat is answered 2xx as a duplicate', async () => {
+test('the same signed Stripe delivery posted twice runs once; the repeat is answered 202 as a duplicate', async () => {
   const dir = await webhookProject();
   const serving = await served(dir);
   try {
@@ -192,9 +192,18 @@ test('the same signed Stripe delivery posted twice runs once; the repeat is answ
     const first = await post(url, body, sign());
     assert.equal(first.status, 202, first.body);
     const again = await post(url, body, sign());
-    assert.ok(again.status >= 200 && again.status < 300, again.body);
+    // Answered as the first delivery was: 202, with the runs it started (none).
+    assert.equal(again.status, 202, again.body);
     assert.match(again.body, /"duplicate":\s*true/);
     assert.deepEqual(companies(dir), ['evt_1 failed: 1200'], 'the retry ran nothing');
+    // The pages that tell a sender what a repeat gets name the status the door answers.
+    for (const page of ['docs/getting-started-lf.md', 'modules/webhook/README.md']) {
+      const told = readFileSync(resolve(__dirname, '../../../..', page), 'utf8')
+        .split('\n')
+        .filter((line) => line.includes('`duplicate: true`'));
+      assert.ok(told.length > 0, `${page} says what a repeat delivery gets`);
+      for (const line of told) assert.match(line, new RegExp(`\\b${again.status}\\b`), `${page}: ${line}`);
+    }
     const other = '{"id":"evt_2","amount":5}';
     assert.equal((await post(url, other, { 'stripe-signature': stripeSignature(SECRET, other, now()) })).status, 202);
     assert.deepEqual(companies(dir), ['evt_1 failed: 1200', 'evt_2 failed: 5']);
