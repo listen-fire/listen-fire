@@ -241,14 +241,15 @@ impl Checker<'_> {
     /// The options record handed to a plugin, held member by member to what
     /// can cross to a module (`settled_at_the_wire`): a record written in
     /// place by each member as written, any other value by the members of
-    /// its type. Whether one was refused.
-    pub(crate) fn refuse_options_at_the_wire(&mut self, fit: &ArgFit, handed: &Handed, written: Option<Writing<'_>>, span: Span) -> bool {
-        let Some(Ty::Dict { shape: Some(declared), .. }) = fit.param.and_then(|param| param.plane.field.as_ref()).map(strip_absent) else { return false };
+    /// its type. Whether one was refused, and the keys of the members the
+    /// wire took whole, which the function's fit then does not judge.
+    pub(crate) fn refuse_options_at_the_wire(&mut self, fit: &ArgFit, handed: &Handed, written: Option<Writing<'_>>, span: Span) -> (bool, Vec<String>) {
+        let Some(Ty::Dict { shape: Some(declared), .. }) = fit.param.and_then(|param| param.plane.field.as_ref()).map(strip_absent) else { return (false, Vec::new()) };
         let member_of = |key: &str| declared.0.get(key).map(|ty| ty.as_ref().map(|ty| strip_absent(ty).clone()));
         let members = match written.and_then(|written| self.written_members(written, &|key| member_of(key).map(|ty| held_takes(ty.as_ref())))) {
             Some(members) => members,
             None => {
-                let Some(Ty::Dict { shape: Some(given), .. }) = handed.value.as_ref().map(strip_absent) else { return false };
+                let Some(Ty::Dict { shape: Some(given), .. }) = handed.value.as_ref().map(strip_absent) else { return (false, Vec::new()) };
                 given
                     .0
                     .iter()
@@ -261,7 +262,7 @@ impl Checker<'_> {
                     .collect()
             }
         };
-        let mut refused = false;
+        let (mut refused, mut taken) = (false, Vec::new());
         for member in members {
             let Some(member_ty) = member_of(&member.key) else { continue };
             let record = crate::types::field::record_in(member.value.as_ref()).flatten();
@@ -275,9 +276,48 @@ impl Checker<'_> {
                 may_hold: member.may_hold.as_ref(),
                 span: member.span.unwrap_or(span),
             };
-            refused |= self.settled_at_the_wire(input) == AtTheWire::Refused;
+            match self.settled_at_the_wire(input) {
+                AtTheWire::Refused => refused = true,
+                AtTheWire::Taken if record.is_some() => taken.push(member.key),
+                AtTheWire::Taken | AtTheWire::Fit => {}
+            }
         }
-        refused
+        (refused, taken)
+    }
+
+    /// The options record as the function's fit is handed it once the wire
+    /// has judged the members `keys`: each of them stands as left out, which
+    /// every key of the options record may be, in its type and where it is
+    /// written in place. `None` for the writing where nothing is written in
+    /// place to change.
+    pub(crate) fn options_without(&self, handed: &Handed, written: Option<Writing<'_>>, keys: &[String]) -> (Handed, Option<crate::families::plain_text::ParsedValue>) {
+        let absent = |key: &String, member: &Option<Ty>| if keys.contains(key) { Some(Ty::Absent) } else { member.clone() };
+        let value = handed.value.as_ref().map(|value| match strip_absent(value) {
+            Ty::Dict { of, shape: Some(shape) } => {
+                let members = shape.0.iter().map(|(key, member)| (key.clone(), absent(key, member))).collect();
+                let dict = Ty::Dict { of: of.clone(), shape: Some(std::rc::Rc::new(members)) };
+                if matches!(value, Ty::MaybeAbsent(_)) { crate::types::field::maybe_absent(dict) } else { dict }
+            }
+            _ => value.clone(),
+        });
+        let handed = Handed { value, ..handed.clone() };
+        let written = written.and_then(|written| {
+            let (e, raw, scope, at, seed) = match written {
+                Writing::Slot(slot, scope) => (self.slot_expression(slot, scope)?, slot.raw.clone(), scope, slot.span, None),
+                Writing::Parsed(parsed) => (parsed.e.clone(), parsed.raw.clone(), parsed.scope, parsed.at, parsed.seed.clone()),
+            };
+            let Expression::Object { entries } = e else { return None };
+            let null = Expression::Static { value: movement_parser::lowering::expression::StaticValue::Null };
+            let entries = entries
+                .into_iter()
+                .map(|entry| match entry {
+                    ObjectMember::Entry { key, .. } if keys.contains(&key) => ObjectMember::Entry { key, value: null.clone() },
+                    other => other,
+                })
+                .collect();
+            Some(crate::families::plain_text::ParsedValue { e: Expression::Object { entries }, raw, scope, at, seed })
+        });
+        (handed, written)
     }
 
     /// Each member of a record literal as written, typed where it is

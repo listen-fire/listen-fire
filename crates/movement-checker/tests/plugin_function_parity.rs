@@ -20,7 +20,9 @@ const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
     "output":{"kind":"value","type":"number"}},
   "@lf/pdf/render":{"args":["text","pageSize","margin","name"],"priced":false,"argTypes":{"text":"text","pageSize":{"kind":"enum","options":["a4","letter"]},"margin":"number","name":"text"},
     "requiredArgs":["text"],"effects":{},"output":{"kind":"value","type":"file"},"package":"@lf/pdf","name":"render"},
-  "research":{"args":["name","context","questions"],"priced":false,"requiredArgs":["name"],"argTypes":{"name":"text","context":"text","questions":"text"},"effects":{},"output":{"kind":"record","fields":{"summary":"text"}}}
+  "research":{"args":["name","context","questions"],"priced":false,"requiredArgs":["name"],"argTypes":{"name":"text","context":"text","questions":"text"},"effects":{},"output":{"kind":"record","fields":{"summary":"text"}}},
+  "luminance/post":{"args":["q","data"],"priced":false,"effects":{},"requiredArgs":["q"],"argTypes":{"q":"text","data":"json"},"output":{"kind":"value","type":"text"}},
+  "luminance/postd":{"args":["data"],"priced":false,"effects":{},"requiredArgs":["data"],"argTypes":{"data":"json"},"output":{"kind":"value","type":"number"}}
 }}"#;
 
 /// The plugin, and its twin: each on one line, so every place below it is
@@ -232,4 +234,16 @@ fn a_call_that_hands_back_nothing_is_no_argument_for_either() {
     let (plugin, function) = both(itself);
     assert!(codes(&function).contains(&"MOV_CALL_RETURNS_NOTHING"), "{function:?}");
     assert_eq!(plugin, function);
+}
+
+/// A record whose fields the program holds, handed to structured data, is
+/// taken and sent as its fields (a wire rule): by position, and as a key of
+/// the options record, written in place or held in a name.
+#[test]
+fn a_record_in_hand_is_taken_by_structured_data_by_position_and_in_the_options() {
+    let head = "import { `luminance/post` as post, `luminance/postd` as postd } from plugins\nnode Entry {\n  name: <text>\n}\nfunction go(r: <Entry>): <text> {\n";
+    for body in ["  a = postd(r)\n", "  a = post(\"a\", { data: r })\n", "  o = { data: r }\n  a = post(\"a\", o)\n"] {
+        let found = said(&format!("{head}{body}  return \"x\"\n}}\n"));
+        assert_eq!(codes(&found), Vec::<&str>::new(), "{body}");
+    }
 }

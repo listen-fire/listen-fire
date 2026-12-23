@@ -336,9 +336,13 @@ impl Checker<'_> {
     pub(crate) fn hold_to_param(&mut self, fit: &ArgFit, handed: &Handed, held: Option<crate::types::field::HeldHandle>, written: Option<Writing<'_>>, (raw, span): (&str, Span)) -> Option<Handed> {
         if let (true, Some(param)) = (fit.wire, fit.param) {
             if param.optional {
-                if self.refuse_options_at_the_wire(fit, handed, written, span) {
+                let (refused, taken) = self.refuse_options_at_the_wire(fit, handed, written, span);
+                if refused {
                     return self.noting_handed(|| handed.clone());
                 }
+                let (left, parsed) = self.options_without(handed, written, &taken);
+                self.fit_handed(fit, &left, parsed.as_ref().map(Writing::Parsed).or(written), (raw, span));
+                return self.noting_handed(|| handed.clone());
             } else {
                 let record = handed.record.clone().or_else(|| crate::types::field::record_in(handed.value.as_ref()).flatten());
                 let input = WireInput {
