@@ -210,3 +210,12 @@ fn a_listen_handler_whose_only_parameter_is_optional_is_given_the_arrival() {
     assert!(ran.completed(), "{}", ran.done);
     assert_eq!(ran.calls.iter().filter(|(m, _)| m == "updateRecord").count(), 1, "{}", ran.done);
 }
+
+#[test]
+fn a_fire_that_gives_the_optional_argument_as_an_explicit_null_sends_both_arguments() {
+    let source = format!("{F}function Go() {{\n  fire f(\"a\", null)\n}}\n");
+    let ran = run(&source, "Go", vec![]);
+    assert!(ran.done.get("result").is_some(), "{}", ran.done);
+    assert_eq!(ran.fired.len(), 1, "{:?}", ran.fired);
+    assert_eq!(ran.fired[0]["args"].as_array().map(Vec::len), Some(2), "{}", ran.fired[0]["args"]);
+}
