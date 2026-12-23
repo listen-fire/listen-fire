@@ -335,3 +335,16 @@ fn a_built_in_called_as_a_statement_is_refused_and_bound_counts() {
     let bound = "function look(p: <file>) {\n  x = File.read(p)\n}\n";
     assert_eq!(effects(bound, CURRENCY_CATALOG, "look")["reads"], json!(["files"]));
 }
+
+#[test]
+fn the_list_is_the_same_text_every_time() {
+    let source = crm(&format!(
+        "{WRITER}\n{LINKER}\nimport {{ fetchUrl }} from plugins\n\nfunction fa(t: <text>) {{\n  p = fetchUrl(t)\n  fire note(t)\n}}\n\nfunction fb(t: <text>) {{\n  note(t)\n  fire fa(t)\n}}\n\nfunction fc(t: <text>, x: <crm-[:People]->>, y: <crm-[:Companies]->>) {{\n  fb(t)\n  fa(t)\n  wire(x, y)\n}}\n"
+    ));
+    let first = answer(&source, STORY_CATALOG, true)["functions"].to_string();
+    for _ in 0..20 {
+        assert_eq!(answer(&source, STORY_CATALOG, true)["functions"].to_string(), first);
+    }
+    let c = effects(&source, STORY_CATALOG, "fc");
+    assert_eq!(c["fires"], json!(["fa", "note"]), "each array is sorted: {c}");
+}

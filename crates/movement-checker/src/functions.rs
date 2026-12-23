@@ -63,15 +63,21 @@ pub struct FunctionEffects {
 }
 
 impl FunctionEffects {
+    /// Each list sorted: the rows are closed in no fixed order.
     fn of(row: &Row) -> FunctionEffects {
+        let sorted = |names: &Vec<String>| {
+            let mut names = names.clone();
+            names.sort();
+            names
+        };
         FunctionEffects {
             suspends: row.suspend,
-            writes: row.changes.clone(),
-            links: row.links.clone(),
-            reads: row.reads.clone(),
+            writes: sorted(&row.changes),
+            links: sorted(&row.links),
+            reads: sorted(&row.reads),
             ai: row.ai,
             now: row.now,
-            fires: row.fires.clone(),
+            fires: sorted(&row.fires),
             complete: !row.partial,
         }
     }
