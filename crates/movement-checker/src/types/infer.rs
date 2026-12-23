@@ -1230,7 +1230,7 @@ impl<'a> Typing<'a> {
             crate::families::walks::report_read_through_absent(self, &held.subject, field);
         }
         let read = self.read_on_held(held, past);
-        if through.maybe_absent && through.optional { maybe_absent_opt(read) } else { read }
+        through.short_circuit(read)
     }
 
     fn read_on_held(&mut self, held: &HeldRead, past: &Expression) -> Option<Ty> {
@@ -1274,8 +1274,7 @@ impl<'a> Typing<'a> {
                 let member = Expression::Property { property_type_id: field.to_string(), field_only: false };
                 // A value no name or call stands for has no subject to show.
                 let subject = if spelled == "this value" { "" } else { spelled.as_str() };
-                let read = self.read_dict_member(ty, &member, subject, DictRead { within: false, optional })?;
-                return if optional && is_maybe_absent(Some(ty)) { maybe_absent_opt(read) } else { read };
+                return self.read_dict_member(ty, &member, subject, DictRead { within: false, optional })?;
             }
             // Nothing says what json holds: a read off it is typed by nothing, as off a name.
             Ty::Json => return None,
@@ -1302,8 +1301,8 @@ impl<'a> Typing<'a> {
             };
             self.report(codes::ABSENT_REQUIRED, message);
         }
-        let read = self.read_property(Some(&fields), field)?;
-        Some(if may_be_none { maybe_absent(read) } else { read })
+        let read = self.read_property(Some(&fields), field);
+        Through { maybe_absent: may_be_none, optional }.short_circuit(read)
     }
 
     /// A name holding what a `record` field holds (`r = c.Current`).
@@ -1363,6 +1362,11 @@ impl<'a> Typing<'a> {
     /// `read`: whether `d` is read inside a map already read, and whether
     /// through it with `?.`.
     fn read_dict_member(&mut self, held: &Ty, member: &Expression, subject: &str, read: DictRead) -> Option<Option<Ty>> {
+        let through = Through { maybe_absent: is_maybe_absent(Some(held)), optional: read.optional };
+        self.read_dict_key(held, member, subject, read).map(|ty| through.short_circuit(ty))
+    }
+
+    fn read_dict_key(&mut self, held: &Ty, member: &Expression, subject: &str, read: DictRead) -> Option<Option<Ty>> {
         let DictRead { within, optional } = read;
         let dicts = dict_members(held)?;
         let (key, member_steps, member_expression, member_optional) = match member {
@@ -1431,6 +1435,7 @@ impl<'a> Typing<'a> {
             return Some(None);
         }
         let mut ty = ty;
+        let mut through = Through { maybe_absent: false, optional: member_optional };
         if steps.is_empty()
             && is_maybe_absent(ty.as_ref())
             && let Some(field) = field_read_name(expression)
@@ -1438,11 +1443,13 @@ impl<'a> Typing<'a> {
             if !member_optional {
                 crate::families::walks::report_read_through_absent(self, &format!("{subject}.{}", crate::families::values::quote_name(&key)), field);
             }
+            through.maybe_absent = true;
             ty = ty.map(|t| strip_absent(&t).clone());
         }
         let record = record_head_position(ty.as_ref());
         let destination = self.walk_steps(record, steps, false);
-        Some(self.read_member_off(expression, destination.as_ref()))
+        let read = self.read_member_off(expression, destination.as_ref());
+        Some(through.short_circuit(read))
     }
 
     /// A member of a read (`.x` of `j.x`, of `d.a.x`, of `-[:_resources]->.x`)
@@ -2506,10 +2513,21 @@ pub(crate) fn absent_record_position(held: &Ty) -> Option<Position> {
     })
 }
 
-/// How a read reaches the record a field holds: whether that record may be
-/// absent, and whether it is read with `?.`.
+/// How a read reaches what it reads off: whether that may be absent, and
+/// whether it is read with `?.`.
 #[derive(Clone, Copy)]
 struct Through {
     maybe_absent: bool,
     optional: bool,
+}
+
+impl Through {
+    /// The one rule for `e?.k` (TypeScript's): the read's type, or absent
+    /// whenever `e` may be absent, the whole chain past it short circuiting.
+    /// A `.` through a value that may be absent is refused where it is
+    /// written, and read on as the value once there: one mistake, one
+    /// diagnostic.
+    fn short_circuit(self, read: Option<Ty>) -> Option<Ty> {
+        if self.maybe_absent && self.optional { maybe_absent_opt(read) } else { read }
+    }
 }

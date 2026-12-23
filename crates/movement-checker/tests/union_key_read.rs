@@ -80,3 +80,47 @@ fn a_key_read_off_a_list_of_two_shapes_may_be_absent() {
     assert_eq!(errors(&format!("{two}  y: <number[]> = map(xs, (x) => x.a)")), Vec::<String>::new());
 }
 
+
+/// `e?.k` is the read's type, or absent whenever `e` may be absent, as
+/// TypeScript types it, whatever `e` is: a name, a read, a call's answer, a
+/// list's member. A chain short circuits whole (`x?.a.b`). The result is
+/// then narrowed the ordinary way.
+#[test]
+fn a_read_with_question_dot_off_a_value_that_may_be_absent_may_be_absent() {
+    let maybe_a = "  x = n > 1 ? { a: { b: 1 } } : { c: 2 }\n";
+    let maybe_x = "  x = n > 1 ? { b: 1 } : null\n";
+    let maybe_xa = "  x = n > 1 ? { a: { b: 1 } } : null\n";
+    let answers = "function h(n: <number>) {\n  return n > 1 ? { b: 1 } : null\n}\n";
+    for body in [
+        format!("{maybe_a}  y: <number> = x.a?.b"),
+        format!("{maybe_x}  y: <number> = x?.b"),
+        format!("{maybe_xa}  y: <number> = x?.a?.b"),
+        format!("{maybe_xa}  y: <number> = x?.a.b"),
+        "  xs = [{ a: 1 }, null, { a: 2, b: 3 }]\n  y: <number[]> = map(xs, (x) => x?.a)".to_string(),
+        "  xs = [{ b: 1 }, null]\n  y: <number> = xs[n]?.b".to_string(),
+    ] {
+        let told = one(errors(&body), "MOV_BINDING_TYPE");
+        assert!(told.contains("may be absent"), "{body}\n{told}");
+    }
+    let told = one(answered(answers, "  y: <number> = h(n)?.b"), "MOV_BINDING_TYPE");
+    assert!(told.contains("may be absent"), "{told}");
+    for body in [
+        format!("{maybe_a}  y: <number> = x.a?.b ?? 0"),
+        format!("{maybe_x}  y: <number> = x?.b ?? 0"),
+        format!("{maybe_xa}  y: <number> = x?.a?.b ?? 0"),
+        format!("{maybe_xa}  y: <number> = x?.a.b ?? 0"),
+        format!("{maybe_x}  b = x?.b\n  if (b == null) {{\n    return 0\n  }}\n  y: <number> = b"),
+        format!("{maybe_x}  y: <number | null> = x?.b"),
+    ] {
+        assert_eq!(errors(&body), Vec::<String>::new(), "{body}");
+    }
+    assert_eq!(answered(answers, "  y: <number> = h(n)?.b ?? 0"), Vec::<String>::new());
+}
+
+/// `errors`, with `functions` declared before the function the body is in.
+fn answered(functions: &str, body: &str) -> Vec<String> {
+    let source = format!("{functions}function g(n: <number>): <number> {{\n{body}\n  return 1\n}}\n");
+    let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    sides::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| format!("{} {}", d.code, d.message)).collect()
+}
