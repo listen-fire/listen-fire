@@ -28,7 +28,7 @@ When an agent drives `listen-fire`, it adds `--json` to a command and reads one 
 ```
 
 - The lines are for a person to read; a program reads `--json`. A type or a name can hold a comma or a space, so a line does not split back into its parts.
-- A parameter is `name: type`. A list is joined with `, `, and an empty list is `-`. A function with no return type leaves out ` -> …`, and one that is not exported leaves out `exported`.
+- A parameter is `name: type`, and one a caller may leave out is `name?: type`, as a plugin's signature prints it. A list is joined with `, `, and an empty list is `-`. A function with no return type leaves out ` -> …`, and one that is not exported leaves out `exported`.
 - Each `functions` entry is `{ "file", "name", "parameters", "returns"?, "exported", "effects" }`. Each parameter is `{ "name", "type"?, "optional"? }`; `optional` is `true` only on a last parameter a caller may leave out. `effects` is `{ "suspends", "writes", "links", "reads", "ai", "now", "fires", "complete" }`. `complete: no` means the check could not follow every call, so the function may do more than the line says. A call into an imported function is followed into its file; a connection or a function that file declares is listed as `path:name` (`lib/a:crm`). The prefix is the library's key as the import writes it, the same key `runs.fire` takes; it is not a path on the machine and is not relative to the importing file. What each member means is in [embedding](embedding.md#what-a-function-may-do).
 - `file` is written as a diagnostic's `file` is: the file's absolute path on the machine that ran the check. Key a function on its `name` and your own name for the file.
 

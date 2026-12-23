@@ -739,9 +739,12 @@ pub fn functions_lines(path: &std::path::Path, list: &[movement_checker::functio
     let yes_no = |on: bool| if on { "yes" } else { "no" };
     list.iter()
         .map(|f| {
-            let parameters = f.parameters.iter().map(|p| match &p.type_ {
-                Some(type_) => format!("{}: {type_}", p.name),
-                None => p.name.clone(),
+            let parameters = f.parameters.iter().map(|p| {
+                let name = if p.optional { format!("{}?", p.name) } else { p.name.clone() };
+                match &p.type_ {
+                    Some(type_) => format!("{name}: {type_}"),
+                    None => name,
+                }
             });
             let returns = f.returns.as_ref().map(|r| format!(" -> {r}")).unwrap_or_default();
             let exported = if f.exported { "  exported" } else { "" };
@@ -898,5 +901,16 @@ mod tests {
         );
         assert!(unread_entries(&credentials, "models=@lf/openai").is_empty());
         assert!(unread_entries(&credentials, "judge=@lf/model").is_empty());
+    }
+
+    /// A parameter a caller may leave out is printed `name?`, as a plugin's
+    /// signature prints one.
+    #[test]
+    fn a_parameter_a_caller_may_leave_out_is_printed_with_its_question_mark() {
+        let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+        let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &NativeZones };
+        let (_, list) = movement_checker::functions_of("export function f(a: <text>, o?: <number>): <text> {\n  return a\n}\n", &catalog, options).unwrap();
+        let lines = functions_lines(std::path::Path::new("f.mvt"), &list);
+        assert!(lines[0].starts_with("f.mvt: f(a: text, o?: number) -> text  exported"), "{}", lines[0]);
     }
 }
