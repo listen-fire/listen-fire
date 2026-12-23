@@ -15,11 +15,6 @@ const CHAT: &str = r#"{"adapters":{"chat":{"canFire":false,"constructionArgs":[]
 
 const F: &str = "function f(a: <text>, o?: <{ k?: text }>) {\n  return a\n}\n";
 
-// A closure written in place spells a typed optional parameter `o? : <T>`:
-// the expression scanner refuses `?:` written together (the write body's
-// marker) before the parameter list is read. The parser's to fix; this file
-// proves the checker.
-
 fn found(source: &str) -> Vec<(String, String)> {
     let catalog = CatalogSnapshot::load(CHAT).unwrap();
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
@@ -67,7 +62,7 @@ fn a_declared_function_is_called_with_or_without_its_optional_argument() {
 
 #[test]
 fn a_closure_value_is_called_with_or_without_its_optional_argument() {
-    counted("g = (a: <text>, o? : <number>) => a\n", "g", "2");
+    counted("g = (a: <text>, o?: <number>) => a\n", "g", "2");
 }
 
 #[test]
@@ -118,10 +113,10 @@ fn a_declared_function_s_optional_parameter_may_be_absent_inside() {
 #[test]
 fn a_closure_s_optional_parameter_may_be_absent_inside() {
     let head = "import { chat } from adapters\nc = connect chat\n";
-    let record = (&*format!("{head}g = (ch? : <c-[:Channels]->>) => "), &*format!("{head}g = (ch: <c-[:Channels]-> | null>) => "));
+    let record = (&*format!("{head}g = (ch?: <c-[:Channels]->>) => "), &*format!("{head}g = (ch: <c-[:Channels]-> | null>) => "));
     assert_ne!(as_nullable(record, "ch.Name\n"), CLEAN);
     assert_eq!(as_nullable(record, "ch?.Name\n"), CLEAN);
-    let number = ("g = (n? : <number>) => ", "g = (n: <number | null>) => ");
+    let number = ("g = (n?: <number>) => ", "g = (n: <number | null>) => ");
     assert_ne!(as_nullable(number, "n + 1\n"), CLEAN);
     assert_eq!(as_nullable(number, "(n ?? 0) + 1\n"), CLEAN);
 }
@@ -152,9 +147,9 @@ fn an_optional_parameter_already_nullable_or_a_record_is_absent_once() {
 #[test]
 fn a_function_with_an_optional_parameter_fits_where_its_required_ones_are_expected() {
     let takes_one = "function use(g: <(a: <text>) => <text>>) {\n  return g(\"x\")\n}\n";
-    assert_eq!(inside(takes_one, "  x = use((a: <text>, b? : <number>) => a)"), CLEAN);
+    assert_eq!(inside(takes_one, "  x = use((a: <text>, b?: <number>) => a)"), CLEAN);
     let takes_optional = "function use(g: <(a: <text>, b?: <number>) => <text>>) {\n  return g(\"x\")\n}\n";
-    assert_eq!(inside(takes_optional, "  x = use((a: <text>, b? : <number>) => a)"), CLEAN);
+    assert_eq!(inside(takes_optional, "  x = use((a: <text>, b?: <number>) => a)"), CLEAN);
     assert_eq!(inside(takes_optional, "  x = use((a: <text>) => a)"), CLEAN);
     let refused = inside(takes_optional, "  x = use((a: <text>, b: <number>) => a)");
     assert_eq!(codes(&refused), ["MOV_CALL_ARG_TYPE"], "{refused:#?}");
@@ -173,9 +168,9 @@ fn a_named_function_with_an_optional_parameter_fits_where_its_required_ones_are_
 /// parameter absent; it never shifts a member into it.
 #[test]
 fn a_list_operation_hands_its_count_and_leaves_the_optional_parameter_absent() {
-    assert_eq!(inside("", "  ys = map(xs, (x: <text>, y? : <number>) => x)"), CLEAN);
-    assert_eq!(inside("", "  ys: <(number | null)[]> = map(xs, (x: <text>, y? : <number>) => y)"), CLEAN);
-    let shifted = inside("", "  ys: <text[]> = map(xs, (x: <text>, y? : <number>) => y)");
+    assert_eq!(inside("", "  ys = map(xs, (x: <text>, y?: <number>) => x)"), CLEAN);
+    assert_eq!(inside("", "  ys: <(number | null)[]> = map(xs, (x: <text>, y?: <number>) => y)"), CLEAN);
+    let shifted = inside("", "  ys: <text[]> = map(xs, (x: <text>, y?: <number>) => y)");
     assert_ne!(shifted, CLEAN);
     assert_eq!(inside("", "  n = reduce(xs, (acc, x, extra?) => acc, 0)"), CLEAN);
     assert_eq!(inside("", "  n: <number> = reduce(xs, (acc, x, extra?) => extra ?? acc, 0)"), CLEAN);
@@ -221,7 +216,7 @@ fn a_function_with_an_optional_parameter_is_spelled_with_its_question_mark() {
 /// types: a count every one of them takes.
 #[test]
 fn one_of_several_closures_takes_a_count_every_one_takes() {
-    let choose = "function choose(flag: <boolean>) {\n  if (flag) {\n    return (a: <text>) => a\n  }\n  return (a: <text>, o? : <number>) => a\n}\n";
+    let choose = "function choose(flag: <boolean>) {\n  if (flag) {\n    return (a: <text>) => a\n  }\n  return (a: <text>, o?: <number>) => a\n}\n";
     let head = &*format!("{choose}function pick(flag: <boolean>, t: <text>) {{\n  g = choose(flag)\n");
     let call = |args: &str| found(&format!("{head}  x = g({args})\n  return x\n}}\n"));
     assert_eq!(call("t"), CLEAN);
