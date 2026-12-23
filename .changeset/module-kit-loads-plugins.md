@@ -1,0 +1,4 @@
+---
+"@listen-fire/module-kit": patch
+---
+`loadModuleBytes` (from `module-kit/component_host`) loads a component of either kind: an adapter's definition as `loadComponentBytes` builds it, or, for a component that offers functions, a plugin definition. The plugin definition is named by the install (`name`), says the package its functions are imported from (`package`), and carries each function's spec exactly as the component's manifest holds it (`declared`), so a host files what the `listen-fire` tool files. A component that keeps state or moves files is lent them as an adapter's is (`PluginModuleDefinition` gains `statePackage` and `movesFiles`, and `pluginsInProcess` hands a plugin that sets them the host's stores). `loadComponentModule` and `loadComponentBytes` keep their types and refuse a plugin component by name.

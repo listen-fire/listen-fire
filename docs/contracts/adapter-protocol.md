@@ -66,6 +66,11 @@ in the body, not the path.
   set up or tear down, a plugin's answer to the host, a probe by `check`. A
   module that asks the host's models passes it on, and the module kit does
   (the next sections). A module that does not know it ignores it.
+  A module's answer does not say whether it read `budget`, and its manifest does
+  not carry its kit's version, so a Node host cannot tell at run time a module
+  built on a kit before 0.18.1 (which ignores `budget`) from one that obeys it:
+  `@listen-fire/engine` declares `@listen-fire/module-kit` `>=0.18.1` as an
+  optional peer, and that range is the check.
 - `hostRelease` (on a slot request only, from 2.8) is the release of the
   `listen-fire` that sent it, its core version (`"0.15.2"`). A runner sends it on
   its requests to the slots it fills (store, movements, secrets). A module
@@ -2308,14 +2313,24 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   `budget` on the calls it makes for a step and refuse an ask past what the ask
   carries; one that does neither answers every ask, as 0.18.0 did.
 
-  A Node host answers the same refusals in the same words. Its door
-  (`answerModels` in `@listen-fire/engine`) and the door a component loaded
-  by `@listen-fire/embed` asks through (`moduleHost.models`) answer an ask
+  A Node host puts `budget` on each call a step makes to a module, a
+  component's or a process's, as listen-fire does, and answers the same
+  refusals in the same words. Its door (`answerModels` in
+  `@listen-fire/engine`) and the door a component loaded by
+  `@listen-fire/embed` asks through (`moduleHost.models`) answer an ask
   whose `budget` is zero or less with the refusal above, without asking the
-  host's models; neither prices the prompt first, since a Node host holds no
-  price table. The host's models may answer the same refusal themselves, with
-  what they spent. A host whose models throw `HostModelNotLent(module)` is
-  answered the 403 above, in its words.
+  host's models. The door holds no price table, so the price checks are the
+  host's models' to make: the models `@listen-fire/embed` lends over a models
+  role module (`hostModelsOverRole`) refuse an ask whose prompt alone costs
+  more than is left, and an answer that spent tokens and reports no cost, in
+  listen-fire's order and words. Models a product writes itself make neither
+  check unless it adds them. The host's models answer the ask and its `cost`
+  and charge no run themselves: the cost rides the module's answer to the
+  step's call, which charges the run once. They may answer the budget's
+  refusal themselves, with what they spent. A host whose models throw
+  `HostModelNotLent(module)` is answered the 403 above, in its words. In both
+  hosts an ask billed during a step's call that then times out or crashes is
+  charged to no run, since no answer carries its cost.
 - **The host's OCR.** Any module the host started may ask its ocr slot for
   the text of a scanned PDF or an image ([ocr-slot.md](ocr-slot.md)):
 
@@ -2520,11 +2535,11 @@ A module built with the module kit may be compiled to a WebAssembly component an
 - **The world.** The component is built from `packages/module-kit/wit/module.wit`. It exports `adapter.handle(tenant, envelope) -> string`, async: one envelope in, the protocol's answer out, and calls may overlap on one instance. It imports `host.log`, `host.base-url-override` (the API root the user pointed the module at, if any) and WASI 0.3 `http`, `clocks` and `random` (`wasi:random/random`, the bytes behind the component's `crypto.getRandomValues`, `crypto.randomUUID` and `Math.random`). It reaches nothing else: no sockets, no environment, and no files unless its package declares `files` ([module-files.md](module-files.md)).
 - **The call's id.** Every envelope `listen-fire` sends to a component (an adapter's, a plugin's and a role module's) carries the member `lfHost`: `{ "call": "<the call's id>", "baseUrlOverride": "<the user's base URL, when there is one>" }`. The module kit takes it out before the module sees the envelope, and writes the id in an `lf-call` header on each request the module makes. The host charges the request to the call the header names, and takes the header off before the request leaves, whatever a module wrote. A request that names no live call is charged to every call live on that copy. [module-files.md](module-files.md#one-copy-of-a-module-serves-every-tenant-that-connects-it) has the rest.
 - **Allowed hosts.** The module reaches its `lf.reaches` hosts over https on the default port, and the host of every base URL a user gave it (a connection's override, or a credential's `baseUrl` as the user wrote it), on any scheme and port, for as long as the instance lives. One instance serves every tenant, so that list is the union over them. A module whose package declares `lf.reachesAnyHost` (a sentence of why it cannot name its hosts) may send a request to any host over https on port 443; plain http and other ports stay refused for a host it does not name, and the address a name resolves to is not checked, for any host. A request elsewhere is refused with `LF_POLICY_REFUSAL` and never retried. A redirect is handed back to the module, never followed. A URL the module hands its host to fetch, such as a file's from `resolveFileRef`, obeys the same hosts, over http or https only. A credential update or refresh from the module that carries a field its host reads as the user's configuration is refused by name, and nothing is stored. In listen-fire those are `baseUrl`, `base_url_override`, `oauth_authorize_url`, `oauth_token_url`, `token_url`, `client_id`, `client_secret`, `redirect_port`, `external`, `module` and `credential`; in Node, `baseUrl`, `client_id` and `client_secret`.
-- **Failure.** A module that traps answers the retryable transport fault, and the next call gets a fresh instance. In `listen-fire`, a call that runs past its deadline fails as timed out and its copy takes no new call; the next call gets a fresh instance, and the old copy is stopped when its other calls have ended. An I/O timeout drops only the call that waited.
+- **Failure.** A module that traps answers the retryable transport fault, and the next call gets a fresh instance. In `listen-fire`, a call that runs past its deadline fails as timed out and its copy takes no new call; the next call gets a fresh instance, and the old copy is stopped when its other calls have ended. A Node host that loads the component does the same: the copy a call was let go on takes no new call, the next call gets a fresh copy, and the old one is stopped (`_util.stop()` of the runtime jco generated) once the last call running on it has ended. An I/O timeout drops only the call that waited.
 - **Logs.** A component's own log lines go to the host process's console, once per instance, not to a connection's log.
 - **In `listen-fire`.** Compiled code is kept under `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere; a cache that cannot be used is compiled past. The light build (no WebAssembly) refuses a component with "this build of listen-fire has no WebAssembly support".
-- **In Node.** Loading a component needs Node 24.20 or later (older Node is refused by name) and two optional peers of `module-kit`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`; without them the load is refused with that command. Requests go out through the embedder's own `ctx.fetch` on its main thread. That `ctx.fetch` must honour `redirect: 'manual'`: an answer it reached by following a redirect is refused by name. There is no per-call deadline: a component that loops forever freezes the embedder, as an in-process TypeScript module would.
-- **Not lent yet.** `listen-fire` refuses, by name, an `lf-external.yaml` that gives a `component:` an `env:` or `auth:`. Either host refuses the calls for linked identities and plugin answers when the module makes them ("is not available to a WebAssembly module yet"). In Node, a module's `hostLimits` is passed on to the embedder, which counts them as it does for any module, and a write of an attachment through a component is refused, since the Node host exposes no stored file at a URL.
+- **In Node.** Loading a component needs Node 24.20 or later (older Node is refused by name) and two optional peers of `module-kit`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`; without them the load is refused with that command. Requests go out through the embedder's own `ctx.fetch` on its main thread. That `ctx.fetch` must honour `redirect: 'manual'`: an answer it reached by following a redirect is refused by name. A call has a deadline, the loader's `callDeadlineMs` (default 300000 ms). A component that offers functions (a plugin module) loads with `module-kit/component_host`'s `loadModuleBytes`, which answers a plugin definition named by the install, with the package beside it, holding each function's spec exactly as the component's manifest sends it (a host files that spec in its catalog as `listen-fire` does), and lending the component state and files as an adapter component is lent them; `loadComponentModule` and `loadComponentBytes` answer adapters only and refuse a plugin component by name.
+- **Not lent yet.** `listen-fire` refuses, by name, an `lf-external.yaml` that gives a `component:` an `env:` or `auth:`. Either host refuses the calls for linked identities and plugin answers when the module makes them ("is not available to a WebAssembly module yet"). In Node, a module's `hostLimits` is passed on to the embedder, which counts them as it does for any module. A component that declares `files` is lent `call-files` over the embedder's `fileStore` (see [module-files.md](module-files.md#a-node-host)); `createEmbeddedHost` refuses one when it is given no store: `{package} declares files, and this host was given no file store (fileStore)`.
 
 ## Paging
 
@@ -2699,7 +2714,7 @@ Inside the envelope (HTTP 200, `ok: false`):
 | `adapter_error` | true | Your code failed (the flag is not yet acted on: [Limits](#limits-and-timeouts)) |
 | `write_not_applied` | false | A write the vendor refused or never received: nothing changed there, so the host may send the same write again |
 | `write_may_have_applied` | false | A write that may have reached the vendor (its answer was lost, or it failed in a way that does not say): sending it again may apply it twice |
-| `budget_spent` | false | A model ask the call made was refused past the run's budget ([the host's models](#kinds-settings-spend-and-the-hosts-models)). The host parks the run at its cap, as it does for a judge's refused ask. A write that sent its vendor a request before the refusal answers `write_may_have_applied` instead. A call that catches the refusal and answers anyway keeps its answer: a judge's answer is replaced by the refusal, a module's is not, since a write that landed must not be lost |
+| `budget_spent` | false | A model ask the call made was refused past the run's budget ([the host's models](#kinds-settings-spend-and-the-hosts-models)). The host parks the run at its cap, as it does for a judge's refused ask. A write that sent its vendor a request before the refusal answers `write_may_have_applied` instead, whether the module is served or loaded in a Node host's own process (the kit counts the requests the call sent through its context's `fetch`, and one rule reads the count). A write refused before it sent any request keeps `budget_spent`. A call that catches the refusal and answers anyway keeps its answer: a judge's answer is replaced by the refusal, a module's is not, since a write that landed must not be lost |
 | `bad_request` | false | `params` did not match the method's schema (the message is `<method>: <path>: <problem>`), or you refused the request (a cursor you never minted) |
 | `protocol_version` | false | The request's `protocolVersion` is not `"2"` |
 

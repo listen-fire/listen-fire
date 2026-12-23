@@ -124,8 +124,6 @@ Use the same names in the handbook and guidance your customers' agents read.
 
 ### Modules from a registry
 
-No module is published to a registry yet, so the commands below work once the Airtable module is published ([the commands](getting-started-lf.md#modules-from-a-registry)).
-
 You want Airtable in your product. You want your customers to run the version you tested. `listen-fire add` writes that version into a file called `lf.lock`. `listen-fire install` then fetches the module `lf.lock` names.
 
 Loading a module needs two more packages, `@bytecodealliance/jco-transpile` and `@bytecodealliance/preview3-shim`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`.
@@ -153,6 +151,8 @@ await host.connect('acme', { name: 'crm_key', module: airtable.module, credentia
 
 A program then connects the module by its package name: ``crm = connect `@lf/airtable` using crm_key``.
 
+A product that keeps the entries of `lf.lock` and the module files in its own storage checks one entry with `verifyLockEntry({ name, entry, bytes })`, where `entry` is the JSON text of `modules[name]` (`lockEntryText(lockText, name)` takes it from the text of `lf.lock`). It answers `{ ready }` or `{ refused }` as the folder path does, and `loadVerifiedModules` loads the ready ones. `verifyLockEntry` copies the bytes once, hashes the copy and loads the copy, so a buffer your product changes or reuses afterwards changes nothing that loads; `loadVerifiedModules` refuses a verdict that those two functions did not make. Each live verdict holds one copy of its module's bytes, so let a verdict go once its module is loaded or no longer wanted. Two mistakes throw a `TypeError` instead of answering a verdict: `bytes` that is not a `Uint8Array` or a `Buffer` (a `DataView` or a typed array of another kind is refused), and a verdict that no check made (the message names the element of the list and its module).
+
 Loading checks every file against `lf.lock`. When a file has changed, loading fails and names the file. Run `listen-fire install` to fetch that file again. Only WebAssembly modules load this way in this release. The formats of `lf.lock` and the module files are in the lock contract, the document every reader of them follows ([module-lock.md](contracts/module-lock.md)).
 
 ### Connecting
@@ -174,6 +174,51 @@ The store does the counting. Its `write` checks a key's change against the limit
 [The store](contracts/module-state.md#the-store) says what each call must answer, what each Postgres error becomes, and how many statements a call makes.
 
 Every call to a module has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; a module is trusted with every tenant that connects it, and the host does not check which call a module's request names; if you need more, load your own copy of the module per tenant.
+
+### Files
+
+A module that moves files (`lf.capabilities: ["files"]`, such as Slack uploading a file) keeps them in the store you give as `fileStore`. `createEmbeddedHost` refuses a module that declares `files` when it is given none: `@lf/slack declares files, and this host was given no file store (fileStore)`.
+
+- A store has three functions, and each call names the customer whose file it is: `store`, `read` and `remove`. [module-files.md](contracts/module-files.md#a-node-host) has what each must do and when the kit calls `remove`.
+- A store with no `remove` is refused when the instance of a module that moves files is made (its first catalog or connect), not when the host is made, and a host given no such module never checks it.
+- `memoryFileStore()` keeps every file in memory until `remove` or the end of the process, for tests and trials.
+- `fileLimits` changes any limit on a call's files, such as `{ fileBytes: 10_000_000 }`. Each one not given is the number `listen-fire` itself holds. A limit that is not a whole number above zero, or a name that is not a limit, refuses the host when it is made, by name.
+- A file a vendor owns, such as a Slack attachment a program read, never reaches your store: the kit refuses a module's read of it before the store is asked, whatever the store could read. `listen-fire` fetches such a file and stores it in the run before a write; the embedded host does not, so a write that carries one fails and its error names the file.
+
+### Plugins
+
+A module that offers functions (a plugin module, such as `@lf/pdf`) is passed in `modules` as a module is. `loadInstalledModules` answers it as `{ plugin, package }`, beside the `{ module, package }` of an adapter module. A program imports it as it does in `listen-fire` (``import { `@lf/pdf` as pdf } from plugins``) and calls `pdf.render("text")` with no `connect`, and the catalog lists each function under its package (`@lf/pdf/render`) with the spec the module's manifest holds.
+
+- A file a function makes goes to your `fileStore`, held to `fileLimits`, and the program receives the stored file. A function that answers a file when no store was given fails the run: `@lf/pdf answered a file, and this host was given no file store (fileStore)`.
+- A function that costs money reports it, and the run's cost shows it under `plugin:<function>`.
+- Plugin modules and `engine.llm.transforms` are two ways to fill one slot, so `createEmbeddedHost` refuses both: `createEmbeddedHost was given plugin modules (@lf/pdf) and engine.llm.transforms: pass one of them`.
+- Two modules that offer the same function are refused when the host is made, by name. A module that declares a credential is refused too: `@x declares a credential, and this host runs plugin modules that declare none`.
+- A plugin module has no kept state in this host: the state of a module belongs to a credential, and a plugin module that declares one is refused, so a plugin is handed none. The kit lends a plugin state as it lends an adapter's, and `listen-fire` does.
+- `moduleHost` is asked for a plugin module with `connection` set to the package's name.
+
+### Role modules
+
+A module that fills the models, judge, files or ocr role (`models=@lf/anthropic`, `judge=@lf/model`, `files=@lf/s3`, `ocr=@lf/gemini`) is installed as any module is, and `loadInstalledModules` answers it beside the others, ready for `modules`. It fills the engine's part for its role, so a program written for `listen-fire` runs here unchanged. Name the module for each role as `lf.yaml`'s `core:` names it, with the settings `listen-fire connect` would store for it:
+
+```ts
+const modules = await loadInstalledModules('./lf-modules', {
+  roles: {
+    models: { module: '@lf/anthropic', settings: { api_key: process.env.ANTHROPIC_API_KEY ?? '' } },
+    files: { module: '@lf/s3', settings: { bucket, region, access_key_id, secret_access_key } },
+  },
+});
+const host = createEmbeddedHost({ modules });
+```
+
+- `roles` names one module for each role (`module`, written without its role, as the modules list and `core:` write it). It gives that module `settings`, `baseUrlOverride` (your own address for the vendor) and `callDeadlineMs`.
+- An installed role module that `roles` does not name fills nothing and is not started, as `listen-fire` runs only the module `lf.yaml` names. Its file is still read and checked against `lf.lock` with every other module's, so one that fails the check refuses the whole load. So two installed modules in one role load the one named.
+- A named module that is not installed in that role is refused in `listen-fire`'s words: `roles.files.module: "@lf/s3" is not installed as files=@lf/s3. To install it: listen-fire add files=@lf/s3, then listen-fire connect files=@lf/s3 (MODULE_NOT_INSTALLED)`. A name with its role written in is refused: `roles.models.module: write "@lf/anthropic": the key gives the role. (MODULE_NAME_INVALID)`. A role other than these four is refused (`MODULE_ROLE_NOT_SUPPORTED`). A role entry keyed with its module written in (`'models=@lf/anthropic'`), or with no `module`, is refused saying what a role entry is: `roles.models.module is required: a role entry names its module, as roles: { models: { module: "@lf/anthropic" } }. (MODULE_NAME_INVALID)`.
+- No role is filled unless `roles` names its module. A run that asks a model with no models role fails in `listen-fire`'s words: `nothing fills the models role, so no model can be asked: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, and write core: { models: "@lf/anthropic" } (MODELS_ROLE_EMPTY)`. `listen-fire` refuses such a program before it runs; this host refuses it at the call.
+- The models role is lent to the judge and to every installed adapter and plugin module that declares `models`. A module you load in process is lent it through `createEmbeddedHost`'s `moduleHost`, as the models of a step's call: `models: (spend, call) => modelsAsking((request) => role.hostModels(request, { module: name }))(spend, call.budget)`, where `role` is the models element `loadInstalledModules` answered and `modelsAsking` is the module kit's. Each ask then carries what the step's call may still spend, and is held to the role's price checks. Giving `loadInstalledModules` its own `moduleHost.models` beside a named models role is refused: pass one of them. A judge that declares `models` with no models role named is refused (`MODELS_ROLE_EMPTY`).
+- A role module and your own object for the same part are refused, by name: `createEmbeddedHost was given models=@lf/anthropic and engine.llm.extractCall: pass one of them` (the judge with `engine.llm.arbitrateEntities`, the files role with `fileStore`). Two modules of one role in `modules` are refused too. An OCR role is lent to your in process modules as `ctx.ocr`, unless `moduleHost` gives one.
+- A call to a role module is metered and checked against the run's cost cap as `listen-fire` checks it: the price floor before a model call, and the refusal of an answer that spent tokens at no cost. What a failed call was billed is charged to the run once.
+- One check differs: the price floor before an OCR read counts one page, since this host has no PDF reader. `listen-fire` counts the PDF's pages, so it refuses a read of a long PDF near the cap that this host lets start.
+- To wire a role by hand, load its bytes with `loadRoleBytes` and pass `packagedRole(component)` in `modules`. `modelsOverRole`, `judgeOverRole`, `fileStoreOverRole`, `ocrOverRole` and `hostModelsOverRole` give the object for one role alone, for `engine.llm`, `fileStore` or `moduleHost.models`. All are exported by `@listen-fire/embed`. The extraction client `modelsOverRole` gives goes in `engine.llm` through the engine's meter: `pricedModels({ extractCall: modelsOverRole(role).extractCall }).extractCall` (`@listen-fire/engine/public/embed`); given raw, it does not type check.
 
 ### A credential that signs in with a private key
 
@@ -461,10 +506,10 @@ A run needs four more things from its host besides your modules: AI models, a ju
 
 | what | a run uses it for | how you provide it |
 |---|---|---|
-| AI models | `extract(…)` | `llm: pricedModels({ extractCall })`. The client answers `{ parsedJson }`, and may say what the call cost. For Claude, use `makeAnthropicExtractCallClient` over `anthropicClient`, all from `@listen-fire/anthropic`, which also holds Claude's prices. |
-| A judge | deciding whether a record a program writes is one already there, when the rules alone can't tell | `llm.arbitrateEntities`. Without it, such a write fails and says so. |
+| AI models | `extract(…)` | An installed models module, such as `models=@lf/anthropic`, through `loadInstalledModules` (`roles`, section 2). Or your own: `llm: pricedModels({ extractCall })`, whose client answers `{ parsedJson }` and may say what the call cost; for Claude, `makeAnthropicExtractCallClient` over `anthropicClient`, from `@listen-fire/anthropic`. |
+| A judge | deciding whether a record a program writes is one already there, when the rules alone can't tell | An installed judge module, such as `judge=@lf/model`, which asks the models role. Or your own `llm.arbitrateEntities`. Without either, such a write fails and says so. |
 | Storage | runs that wait (`await`, `sleep`) | The embedded host's `store` (below). |
-| Files | reading a file's text, and making a file | `files.resolveFileText` (`@listen-fire/file-text` reads PDFs, decks and spreadsheets) and `files.render`. |
+| Files | reading a file's text, and making a file | `files.resolveFileText` (`@listen-fire/file-text` reads PDFs, decks and spreadsheets) and `files.render`. The files a module moves go to an installed files module, such as `files=@lf/s3`, or to your own `fileStore` (section 2). The OCR role does not read a file's text for the engine here: a program's read of a scan gets the text your `resolveFileText` gives, where `listen-fire` asks its OCR role. So the same program can read different text, at a different cost. The OCR role is lent only to your in process modules, as `ctx.ocr`. |
 
 ### Storage
 

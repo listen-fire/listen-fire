@@ -5,7 +5,7 @@ A program takes a PDF that arrived on WhatsApp and attaches it to a record in At
 This page carries no version number of its own. It describes `listen-fire` from the release that ships it, for a module built with a module kit from the same release. [Writing a module](../writing-a-module.md#move-files) is the author's side. The adapter protocol describes [`resolveFileRef`](adapter-protocol.md#files) and the files slot is in [files-slot.md](files-slot.md).
 
 - **Who reads this:** an operator running `listen-fire`, and anyone building another host for components.
-- **Only a module built as a WebAssembly component moves files.** It declares `"files"` in `lf.capabilities`. A module served as a Node process cannot read or store files in this release.
+- **Only a module built as a WebAssembly component moves files.** It declares `"files"` in `lf.capabilities`. `listen-fire` runs it, and so does a Node product that loads it with `@listen-fire/module-kit` and passes a file store (see [A Node host](#a-node-host)). A module served as a Node process cannot read or store files in this release.
 - **A failure of the file store tells the module no host path and no database address.** It reaches the module as `the file store failed while storing a file`, `the file store failed while opening a file` or `the file store failed while taking back a file`, or, for a file that is not there, as `the file store failed: no stored document {handle}`. The full text, with the path, goes to the operator's standard error.
 
 ## Which calls can read and store files
@@ -56,6 +56,31 @@ Every limit is a constant of `listen-fire`; no setting changes one. A limit that
 - A stream reserves 131,072 of those bytes for as long as it is open, whether or not it moves.
 - The host's budget is shared by every tenant: one tenant's large transfers can make another tenant's streams wait for them to end, up to the call's time limit. A tenant's own half is only a ceiling on what one tenant holds; it reserves nothing for the others.
 - A file is declared to be `{declared}` bytes and the bytes that arrive are counted. Fewer than declared: `the file "{name}" was declared to be {declared} bytes, but {arrived} arrived`, with the count that arrived. More than declared: `the file "{name}" was declared to be {declared} bytes, but more arrived`, with no count.
+
+## A Node host
+
+A product that loads a component with `@listen-fire/module-kit` lends it the same `call-files` when it passes a file store. The product passes `fileStore` to `adapterInProcess`, or to `createEmbeddedHost` of `@listen-fire/embed`, which passes it on with `fileLimits`. A component that declares `files` is refused when it is created without one: `{package} declares files, and this host was given no file store (fileStore)`. `createEmbeddedHost` says it when the host is made, with the same text, for the first module it was given that declares files; the kit's own refusal is the one for a host built straight on `adapterInProcess`.
+
+- **The store is the product's.** `ModuleFileStore` has three functions, and each call names the tenant: `store({ tenant, name, contentType, size?, body })` answers the stored file's value, `read({ tenant, file })` answers the bytes in chunks of at most 65,536 bytes, and `remove({ tenant, file })` takes back a file that `store` answered. A store that throws tells the module `the file store failed: {message}`. The kit's `memoryFileStore()` keeps files in memory, for a test.
+- **`remove` is required.** A store that could not remove would keep, without a word, every file a put left half written. A store given without one is refused when the adapter is made.
+- **A body that throws means nothing is stored.** The kit ends the body with an error when the module's stream breaks a limit, is not the size the module declared, or its call ended. The store must not keep a file whose body threw.
+- **What the kit removes.** The kit calls `remove` for a file whose put did not end whole, as `listen-fire` does: one the kit refused after the store answered (a limit, a size not as declared, a store that stopped reading), and one the store answers after its call ended. A file put whole is kept, whether or not the call's answer names it, and whether or not the call then fails. A read stream the store answers after its call ended is closed.
+- **A `remove` that fails changes nothing for the call.** The kit says it in the host's log: `the file "{name}" this call stored could not be removed: {message}`.
+- **An answer of the wrong kind is the store failing.** The kit checks every answer where it arrives. A `store` that answers something other than a file value, a `read` that answers something other than an async iterable, and a chunk that is not bytes each end with `the file store failed: …`, which names what was answered and what was expected. A chunk of the wrong kind cuts the read short, as below. Whatever the store does, the call gives back its place among the call's streams and its bytes of the budget.
+- **The calls, the readable files and the texts are those above.** The same methods are lent files, a call may read a file value in its own arguments or one it stored, and the refusal texts are the ones in the table. A file value another tenant owns reaches the store with this call's tenant, and the store refuses it.
+- **Each limit is a default and an override.** The defaults are the numbers in the table above. `fileLimits` changes any of them: `fileBytes`, `filesPerCall`, `bytesPerCall`, `streamsPerCall`, `inFlightBytes`, `nameBytes` and `contentTypeBytes`, each a whole number above zero. A value that is not, or a name that is not one of these, is refused by name when the host is made. The budget of bytes in flight is one for the process for each value of `inFlightBytes`, so every call of every host in the process that names the same number reserves from the same budget.
+- **A read the store cuts short fails the call.** The module's stream looks to it like the end of the file. A success the module then answers is not given: the call fails with `the file "{name}" was cut short while "{module}" read it: {why}`. A failure the module answers is treated as the table below says, with that same text after the module's own.
+- **A vendor's file is not stored for the call.** `listen-fire` fetches a file a vendor owns and stores it in the run before a write. A Node host does not. The kit refuses a component's read of such a file before the store is asked: `this file is held by "{adapterType}", not by this host's file store, so a call cannot read it here`. In the embedded host the write that carries such a file fails, and its error names the file.
+- **A module served as a process still gets a link,** as above.
+
+Where a Node host differs from `listen-fire`, one line each:
+
+- A guessed file the kit refuses is written with its keys in the order the module sent them; `listen-fire` sorts them.
+- A `put` still waiting when the call's time limit passes is answered `this call has ended`, not the text with the number of seconds.
+- A store's refusal reaches the module as `the file store failed: {message}`; `listen-fire` says a store's refusal as it is, and any other failure by its kind only.
+- A store that stops reading at the declared size is let finish; one that answers having read none of the body is refused: `the file store stopped reading "{name}" before its end`.
+- The text after a cut names "the module", where `listen-fire` names the module by its package.
+- A store that rejects after keeping part of a file leaves it. `listen-fire` removes the file; a Node host cannot, because a store that rejects answers no file value, so the kit has no name to give `remove`. Such a store removes what it started.
 
 ## When listen-fire cuts a read or an upload short
 
