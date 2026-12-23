@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
 # Proves the modules here against an engine checkout on this machine, with no
 # network: the engine's packages as npm would receive them (packed from the
-# checkout), every module's checks (scripts/check-module.sh), its tested npm
-# tarball loaded in Node, the push of its component from a version tag
-# (scripts/push-component.sh) to the engine's fake registry from a copy that
-# holds only the files the check tested, as publish.yml's push-component job
-# does, then the npm step (scripts/publish-module.sh --checked, npm left out)
-# with no listen-fire to resolve, as publish.yml's publish job runs it, the
-# same tag again, and `listen-fire add` of the published address and `check` in
-# a new project. The push goes to the fake registry because the script sets
-# LF_PUBLISH_TO, which scripts/push-component.sh uses in place of the module's
-# publishTo.
+# checkout), every module's checks (scripts/check-module.sh), the push of its
+# component from a version tag (scripts/push-component.sh) to the engine's fake
+# registry from a copy that holds only the files the check tested, as
+# publish.yml's push-component job does, the same tag again, and `listen-fire
+# add` of the published address and `check` in a new project. The push goes to
+# the fake registry because the script sets LF_PUBLISH_TO, which
+# scripts/push-component.sh uses in place of the module's publishTo.
 #
 #   LF_PROGRAMS=<listen-fire built from the engine checkout> scripts/against-local-engine.sh <engine checkout> <tarball folder>
 #
-# A module that fills a host role (package.json gives lf.role, and says "private": true) has no npm package: the steps
-# that load or repack an npm tarball are skipped by name, and its add is followed by naming it under core: in lf.yaml for its
-# role. Whether a module is one is read from its own package.json, never from its folder's name.
+# A module with a component releases the component alone and has no npm package. A module that fills a host role
+# (package.json gives lf.role) is added and then named under core: in lf.yaml for its role. Whether a module is one is read
+# from its own package.json, never from its folder's name.
 # A process module (no lf block, an lf-external*.yaml beside its package.json) has no component: its npm tarball is put in the
 # externals/ folder of a new project as each install entry it ships says, the project names it under core:, and
 # `listen-fire connect` starts it and reads its answer. Every step it has no part in is skipped by name.
@@ -291,37 +288,10 @@ for module in "${modules[@]}"; do
   (cd "$scratch/repo" && scripts/check-module.sh "modules/$module")
   [ -f "$scratch/repo/.checked/$module.skipped" ] || { echo "Expected scripts/check-module.sh to leave .checked/$module.skipped, the list of what it skipped (empty when nothing); found no such file." >&2; exit 1; }
   while IFS= read -r line; do [ -z "$line" ] || skip "$module: $line"; done <"$scratch/repo/.checked/$module.skipped"
-  # An assignment, so a refusal of the module (an adapter that says private) stops the proof; in a condition it would not.
-  npm_package="$(read_module "$module" npm-package)"
   if [ "$kind" = process ]; then
     step "5. $module: a process module: its npm tarball in a new project's externals/, as its install entries say"
     prove_process "$module"
-    continue
   fi
-  if [ "$npm_package" = false ]; then
-    step "5. $module: it fills a role, so it has no npm package: step skipped"
-    skip "$module: the npm build, pack, load in Node and repack (it fills a role, so it has no npm package)"
-    continue
-  fi
-  step "5. $module: the npm tarball the check tested loads in Node"
-  mkdir "$scratch/npm-$module"
-  tar -xzf "$scratch/repo/.checked/$module.tgz" -C "$scratch/npm-$module"
-  # Each dependency and peer dependency, linked from the module's own install, as an installer would provide them.
-  node -e '
-    const fs = require("node:fs");
-    const path = require("node:path");
-    const [unpacked, installed] = process.argv.slice(1);
-    const packed = JSON.parse(fs.readFileSync(path.join(unpacked, "package.json"), "utf8"));
-    for (const name of Object.keys({ ...packed.dependencies, ...packed.peerDependencies })) {
-      const link = path.join(unpacked, "..", "node_modules", name);
-      fs.mkdirSync(path.dirname(link), { recursive: true });
-      fs.symlinkSync(fs.realpathSync(path.join(installed, "node_modules", name)), link);
-    }
-    const loaded = require(unpacked);
-    const entry = loaded.default;
-    if (entry === undefined || typeof entry !== "object") throw new Error(`${packed.name} loaded, and exports no default module`);
-    console.log(`${packed.name} ${packed.version} loads from ${packed.main}: ${Object.keys(loaded).length} exports`);
-  ' "$scratch/npm-$module/package" "$scratch/repo/modules/$module"
 done
 
 step "6. start the engine's fake registry"
@@ -376,7 +346,6 @@ for module in "${modules[@]}"; do
   own_address="$(unset LF_PUBLISH_TO; read_module "$module" publish-to)"
   export LF_PUBLISH_TO="$address/listen-fire/modules/$module"
   read -r tested _ <"$scratch/repo/.checked/$module.sha256"
-  npm_package="$(read_module "$module" npm-package)"
   role="$(read_module "$module" role)"
   # The name a lock and a command give a module: a module that fills a role is written role=@scope/name.
   written="${role:+$role=}$name"
@@ -384,40 +353,29 @@ for module in "${modules[@]}"; do
   for case in "$module-v0.0.0-wrong|Expected the tag $module-v$version" "not-$module-v$version|Expected a tag for modules/$module"; do
     wrong="${case%%|*}"
     said="${case#*|}"
-    if (cd "$scratch/repo" && GITHUB_REF_NAME="$wrong" LF_SKIP_NPM=1 scripts/publish-module.sh "modules/$module") 2>"$scratch/wrong-tag.err"; then
+    if (cd "$scratch/repo" && GITHUB_REF_NAME="$wrong" scripts/publish-module.sh "modules/$module") 2>"$scratch/wrong-tag.err"; then
       echo "Expected scripts/publish-module.sh to refuse the tag $wrong; it published." >&2
       exit 1
     fi
     grep -qF "$said" "$scratch/wrong-tag.err" || { cat "$scratch/wrong-tag.err" >&2; echo "Expected the refusal of the tag $wrong to say \"$said\"; it did not." >&2; exit 1; }
     cat "$scratch/wrong-tag.err"
   done
-  # publish.yml's publish job: a fresh checkout, nothing installed, and only the files its check job uploaded.
+  # publish.yml's push-component job: a fresh checkout, nothing installed, and only the files its verify job uploaded.
   job="$scratch/publish-job-$module"
   mkdir "$job"
   (cd "$here" && tar -c --exclude node_modules --exclude dist --exclude kit-report.json --exclude .programs --exclude .checked .) | tar -x -C "$job"
   cp -R "$scratch/repo/.checked" "$job/.checked"
   mkdir "$job/modules/$module/dist"
   cp "$scratch/repo/$component" "$job/$component"
-  [ ! -e "$job/node_modules" ] || { echo "Expected no node_modules in $job, as in the publish job; found one." >&2; exit 1; }
+  [ ! -e "$job/node_modules" ] || { echo "Expected no node_modules in $job, as in the push-component job; found one." >&2; exit 1; }
   step "6. $module: push the checked component from the tag $module-v$version to the fake registry, as the push-component job does"
   (cd "$job" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") | tee "$scratch/published.out"
-  step "6. $module: the npm step as the publish job runs it, npm left out, with no listen-fire to resolve"
-  # A program that does not exist: the npm step must never resolve listen-fire, so naming none it could run makes any attempt fail.
-  (cd "$job" && GITHUB_REF_NAME="$module-v$version" LF_SKIP_NPM=1 LF_PROGRAMS="$scratch/no-listen-fire-here" scripts/publish-module.sh --checked "modules/$module") | tee -a "$scratch/published.out"
   listed="$(sed -n "s/^\"$version\": \"\(sha256:[0-9a-f]\{64\}\)\"\$/\1/p" "$scratch/published.out" | sort -u)"
-  [ -n "$listed" ] || { echo "Expected the publish to end with the line to add to the modules list, \"$version\": \"sha256:…\"; found none." >&2; exit 1; }
-  # LF_SKIP_NPM ends the run at "Nothing is staged on npm", so that line stands for the npm step's start: the line for the list must come before it, or a failing npm step would leave the person without it.
-  listed_at="$(grep -n "^\"$version\": \"sha256:" "$scratch/published.out" | head -1 | cut -d: -f1)"
-  npm_at="$(grep -n "^Nothing is staged on npm" "$scratch/published.out" | head -1 | cut -d: -f1)"
-  { [ -n "$listed_at" ] && [ -n "$npm_at" ] && [ "$listed_at" -lt "$npm_at" ]; } || { cat "$scratch/published.out" >&2; echo "Expected the line for the modules list before the npm step's first line, at output line $npm_at; found it first at line \"$listed_at\"." >&2; exit 1; }
-  if [ "$npm_package" = true ]; then
-    echo "the line for the modules list comes before the npm step, at output line $listed_at"
-  else
-    echo "the line for the modules list comes before the line that says nothing is staged on npm (there is no npm step for a role module), at output line $listed_at"
-  fi
+  [ -n "$listed" ] || { echo "Expected the push to end with the line to add to the modules list, \"$version\": \"sha256:…\"; found none." >&2; exit 1; }
+  echo "the push prints the line for the modules list, $listed"
   grep -qF "Until it is listed, a project adds it by its address: listen-fire add $LF_PUBLISH_TO@$version" "$scratch/published.out" || { echo "Expected the publish to say that until it is listed, the module is added by its address; it did not." >&2; exit 1; }
-  step "6. $module: the same tag again, as a rerun of the same run, finds the tested file in the registry and goes on to npm"
-  (cd "$job" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") >"$scratch/again.out" 2>&1 || { cat "$scratch/again.out" >&2; echo "Expected the same tag again, with the same checked files, to go on to npm; it stopped." >&2; exit 1; }
+  step "6. $module: the same tag again, as a rerun of the same run, finds the tested file in the registry and passes"
+  (cd "$job" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") >"$scratch/again.out" 2>&1 || { cat "$scratch/again.out" >&2; echo "Expected the same tag again, with the same checked files, to pass; it stopped." >&2; exit 1; }
   grep -qF "the file this run's check tested. An earlier attempt of this run published it" "$scratch/again.out" || { cat "$scratch/again.out" >&2; echo "Expected the same tag again to say the registry holds the file this run's check tested; it did not." >&2; exit 1; }
   tail -3 "$scratch/again.out"
   listed_again="$(sed -n "s/^\"$version\": \"\(sha256:[0-9a-f]\{64\}\)\"\$/\1/p" "$scratch/again.out" | sort -u)"
@@ -440,13 +398,8 @@ for module in "${modules[@]}"; do
   # end is not a component, and publish refuses that before it asks the registry.
   printf '\000\006\005other' >>"$other/$component"
   rebuilt="$(node "$here/scripts/sha256.mjs" "$other/$component")"
-  # The push reads the component and the first line of the record; a role module's record holds that line alone.
-  if [ "$npm_package" = false ]; then
-    printf '%s  %s\n' "$rebuilt" "$component" >"$other/.checked/$module.sha256"
-  else
-    printf '%s  %s\n%s\n' "$rebuilt" "$component" "$(sed -n 2p "$other/.checked/$module.sha256")" >"$other/.checked/$module.sha256.new"
-    mv "$other/.checked/$module.sha256.new" "$other/.checked/$module.sha256"
-  fi
+  # The push reads the component and the record, which holds that one line.
+  printf '%s  %s\n' "$rebuilt" "$component" >"$other/.checked/$module.sha256"
   if (cd "$other" && GITHUB_REF_NAME="$module-v$version" scripts/push-component.sh "modules/$module") >"$scratch/other.out" 2>&1; then
     echo "Expected a publish of another build of $name $version to stop; it went through." >&2
     exit 1

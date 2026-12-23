@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Pushes one module's component, the file scripts/check-module.sh tested, to
 # its registry address with `listen-fire modules publish`, and prints the line
-# a maintainer adds to the modules list. It stages nothing on npm and holds no
-# npm command: scripts/publish-module.sh stages the npm tarball.
+# a maintainer adds to the modules list. The component is the release's one
+# file: it runs no npm command.
 #
 #   GITHUB_REF_NAME=<tag> scripts/push-component.sh [--listing-to <file>] <module folder>
 #
@@ -24,8 +24,8 @@
 # If the registry already has the version, the script reads the registry's
 # file back (listen-fire add in a scratch project) and compares it with the
 # tested one: the same file means an earlier attempt pushed it, and the run
-# goes on; any other file stops it. A rerun after a release that pushed the
-# component and then failed on npm therefore passes here.
+# passes; any other file stops it. A rerun of a release that pushed the
+# component and then failed therefore passes here.
 # Once the registry is known to hold this release, it prints the line for the
 # modules list; --listing-to <file> also writes that line to the file, so that
 # scripts/publish-module.sh can say it again as its last lines.
@@ -86,8 +86,7 @@ echo "$component: $tested, the file the check tested"
 
 ways_on() {
   cat >&2 <<EOF
-- If an earlier run for $tag pushed the component and then failed, re-run that run's failed jobs on GitHub. The rerun keeps the files that run's verify job made, finds them in the registry, and goes on to npm.
-- If that run's files have expired, run the publish workflow by hand from the tag with npm_only checked (by hand: GITHUB_REF_NAME=$tag scripts/publish-module.sh --npm-only modules/$name). npm then gets a second build of the same source, a different file from the registry's.
+- If an earlier run for $tag pushed the component and then failed, re-run that run's failed jobs on GitHub. The rerun keeps the files that run's verify job made, and finds them in the registry.
 - Otherwise, raise version in modules/$name/package.json and push a new tag.
 EOF
 }
@@ -161,6 +160,6 @@ if [ "$held" != "$tested" ]; then
   ways_on
   exit 1
 fi
-echo "The registry already has $module $version, and its file is $held, the file this run's check tested. An earlier attempt of this run published it, so this run goes on to npm."
+echo "The registry already has $module $version, and its file is $held, the file this run's check tested. An earlier attempt of this run published it, so this run passes."
 listing_line="\"$version\": \"$held_digest\""
 say_listing

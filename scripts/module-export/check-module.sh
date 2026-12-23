@@ -3,19 +3,20 @@
 #   1. installs the repository's packages from pnpm-lock.yaml, checks that every installed package an engine audit override names is inside
 #      that override (audit-overrides.json, scripts/audit-overrides.mjs), and checks that NOTICE equals what scripts/write-notice.mjs makes from them;
 #   2. type-checks the module and runs its unit tests;
-#   3. builds its component and, unless it fills a role (lf.role), its npm package, packs that package and checks it as npm would receive it
-#      (a process module's package carries the list of what listen-fire add installs, made from the lock file the install and tests ran on);
+#   3. builds its component; a process module, the one kind that is an npm package, has none: its npm package is built instead, packed
+#      and checked as npm would receive it (carrying the list of what listen-fire add installs, made from the lock file the install and
+#      tests ran on);
 #   4. checks that the newest listen-fire would publish it (--dry-run);
 #   5. runs listen-fire's module tests with each release scripts/programs.mjs names; a module whose manifest marks a setting as a
 #      database's address (a limiter) is run against the database LF_KIT_DATABASE_URL gives, and the check fails without one.
 # A process module (no lf block, an lf-external*.yaml beside its package.json: an npm package listen-fire starts as a
 # process) has no component, so its NOTICE, its component build, the dry run and the module tests are skipped, by name.
-# The component and the npm tarball are fingerprinted before step 5 runs the
-# module's fake, and again after it. When every check passes, it records the
-# sha256 of each in .checked/<folder name>.sha256 and keeps the tarball as
-# .checked/<folder name>.tgz. scripts/publish-module.sh publishes those files
-# and no other build; for a process module's release the verify job judges the
-# packed file again (scripts/verify-module.sh) and publishes its own copy.
+# The component is fingerprinted before step 5 runs the module's fake, and
+# again after it. When every check passes, it records its sha256 in
+# .checked/<folder name>.sha256; scripts/push-component.sh pushes that file and
+# no other build. A process module's record names its npm tarball instead, kept
+# as .checked/<folder name>.tgz; its release's verify job judges the packed
+# file again (scripts/verify-module.sh) and publishes its own copy.
 #
 #   scripts/check-module.sh <module folder>       for example: scripts/check-module.sh modules/airtable
 #   corepack pnpm check <module folder>
@@ -72,8 +73,11 @@ else
   fi
   component="modules/$name/$(read_module component)"
 fi
-# A module that fills a role is not an npm package; an adapter that says "private": true is refused here, by name.
-npm_package="$(read_module npm-package)"
+# A process module is published as an npm package and nothing else, so it may not say "private": true.
+if [ "$kind" = process ] && [ "$(read_module private)" = true ]; then
+  echo "Expected modules/$name/package.json not to say \"private\": true: a process module is published as an npm package and nothing else. Remove \"private\" from it." >&2
+  exit 1
+fi
 record="$root/.checked/$name.sha256"
 kept_tarball="$root/.checked/$name.tgz"
 skipped_record="$root/.checked/$name.skipped"
@@ -141,11 +145,9 @@ else
   echo "Expected modules/$name/package.json to have a test script, as $a_kind does; it has none, and the unit tests of $a_kind are never skipped." >&2
   exit 1
 fi
-if [ "$npm_package" = true ]; then
+if [ "$kind" = process ]; then
   step "build the npm package"
   corepack pnpm build:npm
-fi
-if [ "$kind" = process ]; then
   step "build the component: skipped, a process module has no component"
   skip "the component build (a process module has no component: listen-fire starts it from its lf-external.yaml)"
 else
@@ -154,16 +156,13 @@ else
   tested="$(node "$root/scripts/sha256.mjs" "$root/$component")"
   echo "$component: $tested"
 fi
-if [ "$npm_package" = true ]; then
-  # Packed now, before modules test runs the module's fake, so the tarball holds the JavaScript the tests ran.
+if [ "$kind" = process ]; then
   step "pack the npm package and check it"
-  if [ "$kind" = process ]; then
-    # The list of what listen-fire add installs, fixed by this version, packed with the package, and removed again so the folder is as it was.
-    # It is made from the repository's own lock file, the one the install and the tests above ran on, so a release publishes the tree its tests
-    # ran on and npm chooses no version on the day. The release's gate then installs the packed file the way listen-fire add does and compares.
-    node "$root/scripts/make-shrinkwrap.mjs" "$folder" --lock "$root/pnpm-lock.yaml"
-    trap 'rm -rf "$scratch"; rm -f "$folder/npm-shrinkwrap.json"' EXIT
-  fi
+  # The list of what listen-fire add installs, fixed by this version, packed with the package, and removed again so the folder is as it was.
+  # It is made from the repository's own lock file, the one the install and the tests above ran on, so a release publishes the tree its tests
+  # ran on and npm chooses no version on the day. The release's gate then installs the packed file the way listen-fire add does and compares.
+  node "$root/scripts/make-shrinkwrap.mjs" "$folder" --lock "$root/pnpm-lock.yaml"
+  trap 'rm -rf "$scratch"; rm -f "$folder/npm-shrinkwrap.json"' EXIT
   tarball="$(node "$root/scripts/pack-module.mjs" "$folder" "$scratch/packed")"
   npm_tested="$(node "$root/scripts/sha256.mjs" "$tarball")"
   echo "$(basename "$tarball"): $npm_tested"
@@ -223,15 +222,6 @@ done 3<<<"$releases"
 now="$(node scripts/sha256.mjs "$component")"
 [ "$now" = "$tested" ] || { echo "Expected $component to be the file the checks tested, $tested; found $now. Something built it again." >&2; exit 1; }
 mkdir -p "$root/.checked"
-if [ "$npm_package" = true ]; then
-  cp "$tarball" "$kept_tarball"
-  now="$(node scripts/sha256.mjs "$kept_tarball")"
-  [ "$now" = "$npm_tested" ] || { echo "Expected the npm tarball to be the one packed before the module tests ran, $npm_tested; found $now. Something changed it while the tests ran." >&2; exit 1; }
-  printf '%s  %s\n%s  %s\n' "$tested" "$component" "$npm_tested" ".checked/$name.tgz" >"$record"
-  printf '%s' "$skipped" >"$skipped_record"
-  step "every check passed${skipped:+, with skips (see .checked/$name.skipped)}; $component is $tested and .checked/$name.tgz is $npm_tested, recorded in .checked/$name.sha256"
-else
-  printf '%s  %s\n' "$tested" "$component" >"$record"
-  printf '%s' "$skipped" >"$skipped_record"
-  step "every check passed${skipped:+, with skips (see .checked/$name.skipped)}; $component is $tested, recorded in .checked/$name.sha256"
-fi
+printf '%s  %s\n' "$tested" "$component" >"$record"
+printf '%s' "$skipped" >"$skipped_record"
+step "every check passed${skipped:+, with skips (see .checked/$name.skipped)}; $component is $tested, recorded in .checked/$name.sha256"
