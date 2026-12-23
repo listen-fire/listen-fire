@@ -68,6 +68,8 @@ mod field_function_values;
 mod written_list;
 #[cfg(test)]
 mod function_list;
+#[cfg(test)]
+mod plugin_values;
 
 pub use data::{Data, FileDescriptor, FileRef, RecordRef};
 pub use hosts::*;

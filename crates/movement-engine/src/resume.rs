@@ -310,6 +310,8 @@ impl Run<'_> {
                     initial: crate::collection::width(initial),
                     // This member entered when it started.
                     entries: crate::waits::ParamEntries::default(),
+                    // A member that parked ran code: a plugin's never parks.
+                    member_calls: None,
                 };
                 let boundary = Boundary::Member { site: site.clone(), index: descent_index, next, member, op: run.op.clone() };
                 spine.push(Spine::Member { caller, boundary, site, index: descent_index, next, member, run, scope: member_scope.clone() });
@@ -1103,6 +1105,19 @@ impl Run<'_> {
                 // Code refs, re-resolved by name from the re-parsed program —
                 // in the library a shape or movement was declared in, which
                 // the root program need not import or may shadow.
+                // A plugin: the registered name when the park carries it, else
+                // (0.18.0's form) the import holding it, found again by that
+                // name in the re-parsed program.
+                Some("opaque") if text(at(descriptor, "what")) == Some("a plugin") && text(at(descriptor, "plugin")).is_some() => {
+                    self.held_plugin(text(at(descriptor, "plugin")).unwrap_or(""))?
+                }
+                Some("opaque") if text(at(descriptor, "what")) == Some("a plugin") => match self.code_ref(descriptor).await? {
+                    Binding::Plugin(registered) => self.held_plugin(&registered)?,
+                    other => {
+                        let name = text(at(descriptor, "name")).unwrap_or("");
+                        return Err(runtime(format!("resume: '{name}' parked as a plugin, and the re-parsed program binds it to {}", crate::record::describe(&other))));
+                    }
+                },
                 Some("shape" | "movement" | "opaque") => self.code_ref(descriptor).await?,
                 // A closure bound at a file's top level, found again by its
                 // name in that file.
@@ -1205,6 +1220,16 @@ impl Run<'_> {
         match scope.and_then(|file| file.resolve(name)) {
             Some(binding) => Ok(binding),
             None => Err(runtime(format!("resume: cannot re-resolve code ref '{name}' from the re-parsed {}", parked_file(descriptor)))),
+        }
+    }
+
+    /// A plugin a parked run held, by its registered name: the catalog's
+    /// plugin of that name, or the resume fails naming it (never another
+    /// plugin in its place).
+    fn held_plugin(&self, registered: &str) -> Result<Binding, Stop> {
+        match self.plugin_spec(registered) {
+            Some(_) => Ok(Binding::Plugin(registered.to_string())),
+            None => Err(runtime(format!("resume: the parked run holds the plugin '{registered}', which the catalog no longer has"))),
         }
     }
 

@@ -585,6 +585,17 @@ impl<'a> Evaluator<'a> {
             let value = crate::filter::read_on(held.value, &members);
             return Ok(Evaluated { value: if value.is_nullish() { Js::Null } else { value }, prov: held.prov });
         }
+        // `web.fetchUrl` read as a value, `web` naming nothing of the
+        // program's own: the package's member, by the one name its import binds.
+        if steps.is_empty()
+            && self.env.binding(root).is_none()
+            && let Expression::Property { property_type_id: member, field_only: false } = expression.as_ref()
+        {
+            let local = movement_parser::catalog::packages::member_local(root, member);
+            if matches!(self.env.binding(&local), Some(Binding::Plugin(_))) {
+                return self.ask_run(Ask::Bare { name: local, member: false }).await;
+            }
+        }
         match self.env.binding(root) {
             None => Err(EvalError::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this"))),
             Some(Binding::Value(value)) => {
