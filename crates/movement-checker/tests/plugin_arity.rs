@@ -254,16 +254,16 @@ fn a_call_in_a_where_takes_its_options_as_a_statement_does() {
 }
 
 /// Its options add nothing to what a pure plugin's call in a listen's
-/// filter is told. In a wait's WHERE the call draws nothing of its own; the
-/// WHERE is refused as a wait's, because a record written in place is not of
-/// the shape a wait judges against each candidate.
+/// filter is told. In a wait's WHERE nothing is said of its count or its
+/// arguments' types; the WHERE is refused as a wait's, because a record
+/// written in place is not of the shape a wait judges against each candidate.
 #[test]
 fn a_pure_plugins_options_in_a_where_are_accepted() {
     let errors = |source: &str| checked(source).said.into_iter().filter(|(_, error, _)| *error).collect::<Said>();
     let in_place = |call: &str, at: &str| places(call).into_iter().find(|(place, _)| *place == at).unwrap().1;
     assert_eq!(errors(&in_place("rounded(1.5, { places: 1 })", "filter")), errors(&in_place("rounded(1.5)", "filter")));
-    // Unfiltered: nothing of the call's count or types, only the WHERE's own
-    // rules. They refuse the record written in place, as they refuse it in
+    // Unfiltered: nothing of the call's count or types, only the rules of a
+    // call in a walk's WHERE. They refuse the record written in place, as they refuse it in
     // the twin function's call (whose WHERE is refused besides for calling a
     // function: its own words).
     let nested = |callee: &str| said("MOV_CALL_NESTED", &format!("'{callee}(…)' runs once where it is written, and a walk's WHERE, ORDER BY and settings are read once per landing — bind it first, then use the name: `answer = {callee}(…)`"));
