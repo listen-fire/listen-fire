@@ -289,16 +289,15 @@ impl Checker<'_> {
                 }
                 _ => {
                     let value = self.check_call(call, scope);
-                    // Nothing handed back is no value to send a module: a
-                    // call that hands back nothing is refused as a bound one is.
-                    if fit.wire {
-                        self.note_bound_self_call(&call.callee, call.span, scope);
-                    }
+                    // A call that hands back nothing is no argument, as
+                    // TypeScript refuses a `void` for a typed parameter: it
+                    // is refused as a bound one is, whatever it is handed to.
+                    self.note_bound_self_call(&call.callee, call.span, scope);
                     if self.plugin_without_output(&call.callee, scope) {
                         self.report_plugin_hands_back_nothing(&call.callee, call.span);
                         return self.noting_handed(Handed::default);
                     }
-                    if fit.wire && self.callee_returns(&call.callee, scope) == Some(false) {
+                    if self.callee_returns(&call.callee, scope) == Some(false) {
                         self.report_call_returns_nothing(&call.callee, call.span);
                         return self.noting_handed(Handed::default);
                     }

@@ -59,7 +59,7 @@ fn places(setup: &str, call: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Each case, written once: what is set up before it, and the call.
-const CASES: [(&str, &str, &str); 18] = [
+const CASES: [(&str, &str, &str); 19] = [
     ("options left out", "", "twin(n, t)"),
     ("options as a literal", "", "twin(n, t, { note: t, round: 2 })"),
     ("options held in a name", "", "twin(n, t, o)"),
@@ -78,6 +78,7 @@ const CASES: [(&str, &str, &str); 18] = [
     ("one record for the arguments by position", "", "twin({ amount: n, base: t })"),
     ("a record that shares no key with the options", "  z = { zz: 1 }\n", "twin(n, t, z)"),
     ("an options key naming a parameter by position", "", "twin(n, t, { amount: n })"),
+    ("a call that hands back nothing", "  none = (k: <number>) => {\n    y = k\n  }\n", "twin(none(1), t)"),
 ];
 
 /// What a case is told, for the plugin and for its twin, at one place. A
@@ -214,4 +215,21 @@ fn what_crosses_to_a_module_through_a_value_is_held_as_a_direct_call_is() {
         assert!(!direct.is_empty(), "{call}");
         assert_eq!(through, direct, "{call}");
     }
+}
+
+/// Where a function of the program hands back nothing, its call handed as an
+/// argument is no value, for a plugin and for a function alike (TypeScript
+/// refuses a `void` for a typed parameter).
+#[test]
+fn a_call_that_hands_back_nothing_is_no_argument_for_either() {
+    let none = "function none(k: <number>) {\n  y = k\n}\n";
+    for (place, source) in places("", "twin(none(1), t)") {
+        let (plugin, function) = both(&format!("{none}{source}"));
+        assert!(codes(&function).contains(&"MOV_CALL_RETURNS_NOTHING"), "{place}: {function:?}");
+        assert_eq!(plugin, function, "{place}");
+    }
+    let itself = "function go(t: <text>) {\n  h = (k: <number>) => {\n    y = twin(h(k), t)\n  }\n  h(1)\n}\n";
+    let (plugin, function) = both(itself);
+    assert!(codes(&function).contains(&"MOV_CALL_RETURNS_NOTHING"), "{function:?}");
+    assert_eq!(plugin, function);
 }
