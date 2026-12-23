@@ -5,7 +5,23 @@
 import { PROTOCOL_VERSION, protocolMinorOf } from 'engine-contracts';
 import { SlotRequestEnvelope, type WireSlotManifestShape } from 'engine-contracts/slots';
 
-export type SlotAnswer = (method: string, params: Record<string, unknown>, settings: Record<string, unknown>) => Promise<unknown>;
+/** What one slot request is lent, by the names an adapter's `ctx` has: the
+ *  `fetch` its requests go through, and where the host has it reach its vendor
+ *  instead of the vendor's own URL (`config.baseUrlOverride`, the dev loop's
+ *  fakes). A component's instance serves overlapping calls, so a module reads
+ *  both here on every call and keeps neither: in a component, every request
+ *  this `fetch` sends names the call it belongs to. */
+export interface SlotContext {
+  fetch: typeof fetch;
+  config: { readonly baseUrlOverride?: string };
+}
+
+export type SlotAnswer = (method: string, params: Record<string, unknown>, settings: Record<string, unknown>, ctx: SlotContext) => Promise<unknown>;
+
+/** A served module's context: its process's own `fetch`, and no base URL lent. */
+function processContext(): SlotContext {
+  return { fetch: (input, init) => fetch(input, init), config: {} };
+}
 
 /** Throw from an answer to refuse with a code of the module's own. */
 export class SlotRefusal extends Error {
@@ -29,8 +45,9 @@ function stamped(manifest: WireSlotManifestShape): WireSlotManifestShape {
  *  without a server: the manifest answer, the protocol version refusal, an
  *  unknown method and a module's `SlotRefusal` codes, a malformed body.
  *  `serveSlot` answers every request through it, and a host router (the
- *  platform's routes) applies the same rules by calling it. */
-export async function answerSlotRequest(manifest: WireSlotManifestShape, answer: SlotAnswer, body: unknown): Promise<{ status: number; body: unknown }> {
+ *  platform's routes) applies the same rules by calling it. `ctx` is what the
+ *  answer is lent for this request; by default the process's own `fetch`. */
+export async function answerSlotRequest(manifest: WireSlotManifestShape, answer: SlotAnswer, body: unknown, ctx: SlotContext = processContext()): Promise<{ status: number; body: unknown }> {
   const envelope = SlotRequestEnvelope.safeParse(body);
   if (!envelope.success) {
     const version = body !== null && typeof body === 'object' ? Reflect.get(body, 'protocolVersion') : undefined;
@@ -41,7 +58,7 @@ export async function answerSlotRequest(manifest: WireSlotManifestShape, answer:
   }
   const { method, params, settings } = envelope.data;
   try {
-    const result = method === 'manifest' ? stamped(manifest) : await answer(method, params, settings ?? {});
+    const result = method === 'manifest' ? stamped(manifest) : await answer(method, params, settings ?? {}, ctx);
     return { status: 200, body: { ok: true, result: result ?? null } };
   } catch (error) {
     const refusal = error instanceof SlotRefusal ? error : undefined;

@@ -63,6 +63,11 @@ export async function openSegment(input: Omit<SegmentOpening, 'hostFamiliesVersi
   return { segmentId };
 }
 
+/** The run an open segment belongs to, when it has one: what a models module is told a call is for. */
+export function runIdOfSegment(segmentId: string): string | undefined {
+  return openSegments.get(segmentId)?.runId;
+}
+
 /** Close a segment, answering what its adapter calls spent. Closing one that
  *  is not open answers nothing: the close in a `finally` must not mask the
  *  failure it is cleaning up after. */

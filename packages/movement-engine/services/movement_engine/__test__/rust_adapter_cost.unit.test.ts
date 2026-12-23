@@ -6,7 +6,8 @@
 
 import { mockCatalogSnapshot, type InstanceSchema } from 'movement-lang';
 
-import { BUDGET_SPENT_MESSAGE, tenantIdOf } from 'engine-contracts';
+import { BUDGET_SPENT_MESSAGE, tenantIdOf, type WireBudgetShape } from 'engine-contracts';
+import { stepCallBudget } from 'module-runtime/step_call';
 import { RunCostCapExceeded } from '../../../lib/run_cost';
 import { containerAssociation, type Adapter } from '../../translation_graph/adapter';
 import { reportRunCost } from '../../../lib/run_spend';
@@ -52,7 +53,7 @@ class ModelBudgetSpentError extends Error {
   override readonly name = 'ModelBudgetSpentError';
 }
 
-type Failing = { fails: false } | { fails: true; with?: Error };
+type Failing = ({ fails: false } | { fails: true; with?: Error }) & { carried?: Array<WireBudgetShape | undefined> };
 
 function crm(options: Failing): Adapter {
   return {
@@ -65,6 +66,7 @@ function crm(options: Failing): Adapter {
     getFieldValue: async () => undefined,
     getRelated: async () => [],
     createRecord: async () => {
+      options.carried?.push(stepCallBudget());
       reportRunCost({ source: { kind: 'adapter', name: 'fake/model' }, microdollars: 7 });
       if (options.fails) throw options.with ?? new Error('the vendor refused');
       return { adapterType: 'attio', externalId: 'd1', data: {} };
@@ -138,5 +140,14 @@ describe("a Node host's adapter call answers what it spent", () => {
     if (!(error instanceof MovementRunFailed)) throw new Error('the run fails');
     expect(runFailureCause(error)).toBeInstanceOf(RunCostCapExceeded);
     expect(ran.answers).toEqual([{ error: { kind: 'budget', message: BUDGET_SPENT_MESSAGE }, cost: [{ source: 'adapter:fake/model', microdollars: 7 }] }]);
+  });
+
+  it("a step's call carries what the run may still spend to the module, as listen-fire's host sends it on the module's envelope", async () => {
+    const capped: Array<WireBudgetShape | undefined> = [];
+    await run(hostFor({ fails: false, carried: capped }).host, { costCapMicrodollars: 1000 });
+    expect(capped).toEqual([{ remainingMicrodollars: 1000 }]);
+    const uncapped: Array<WireBudgetShape | undefined> = [];
+    await run(hostFor({ fails: false, carried: uncapped }).host);
+    expect(uncapped).toEqual([{ remainingMicrodollars: null }]);
   });
 });

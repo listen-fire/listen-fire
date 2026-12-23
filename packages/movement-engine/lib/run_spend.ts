@@ -38,6 +38,7 @@ import {
   BudgetExhausted,
   costSourceKey,
   isBudgetExhausted,
+  PricedCallFailed,
   RUN_COST_CAP_ENV_VAR,
   type Budget,
   type CostLine,
@@ -85,14 +86,24 @@ export class SpendMeter {
   constructor(private readonly budget: Budget) {}
 
   charge(report: RunCostReport): void {
-    const key = costSourceKey(report.source);
-    this.spent += report.microdollars;
-    this.bySource.set(key, (this.bySource.get(key) ?? 0) + report.microdollars);
+    this.chargeLine({ source: costSourceKey(report.source), microdollars: report.microdollars });
+  }
+
+  /** Charge a line whose source is already named as the run's breakdown keys it (`model:claude-sonnet-5`, `ocr:file_text`). */
+  chargeLine({ source, microdollars }: CostLine): void {
+    this.spent += microdollars;
+    this.bySource.set(source, (this.bySource.get(source) ?? 0) + microdollars);
   }
 
   check(): void {
     const remaining = this.budget.remainingMicrodollars;
     if (remaining !== null && this.spent >= remaining) throw new BudgetExhausted(this.cost());
+  }
+
+  /** What this call may still spend, or null when the run has no cap. */
+  remaining(): number | null {
+    const remaining = this.budget.remainingMicrodollars;
+    return remaining === null ? null : remaining - this.spent;
   }
 
   cost(): CostLine[] {
@@ -114,7 +125,9 @@ export function underSpendMeter<T>(meter: SpendMeter, fn: () => T): T {
  * refused once the call has spent what the budget allows, and what it spent
  * comes back as cost lines. A call refused partway throws `BudgetExhausted`
  * carrying everything it spent up to then — however deep the refusal was
- * caught and rethrown, the lines are the meter's.
+ * caught and rethrown, the lines are the meter's. A call that fails otherwise
+ * after it spent throws `PricedCallFailed`, its failure with the meter's lines;
+ * one that spent nothing throws its failure as it is.
  */
 export async function withSpendMeter<T>(
   budget: Budget,
@@ -126,7 +139,8 @@ export async function withSpendMeter<T>(
     return { value, cost: meter.cost() };
   } catch (err) {
     if (isBudgetExhausted(err)) throw new BudgetExhausted(meter.cost());
-    throw err;
+    const cost = meter.cost();
+    throw cost.length > 0 ? new PricedCallFailed(err, cost) : err;
   }
 }
 
@@ -140,11 +154,24 @@ export function reportRunCost(report: RunCostReport): void {
   asyncLocalStorage.getStore()?.charge({ ...report, microdollars: Math.round(report.microdollars) });
 }
 
+/** Charge a line of priced work, whose source is already named as the run's breakdown keys it, to the call being served. A module's own label is such a source. No-op outside a metered call. */
+export function reportRunCostLine(line: CostLine): void {
+  if (!Number.isFinite(line.microdollars) || line.microdollars < 0) {
+    throw new Error(`${line.source} reported a cost of ${line.microdollars} microdollars; a cost is a non-negative number`);
+  }
+  asyncLocalStorage.getStore()?.chargeLine({ ...line, microdollars: Math.round(line.microdollars) });
+}
+
 /** Refuse priced work once the call has spent its budget. Call it BEFORE
  *  starting the work. No-op outside a metered call, and when the run has no
  *  cap. */
 export function assertRunBudget(): void {
   asyncLocalStorage.getStore()?.check();
+}
+
+/** What the call being served may still spend, in microdollars: null outside a metered call and when the run has no cap. For work whose least cost is known before it starts, so a read that cannot fit is refused before it is sent. */
+export function remainingRunBudget(): number | null {
+  return asyncLocalStorage.getStore()?.remaining() ?? null;
 }
 
 /** Whether priced work done here is done on a run's behalf. */

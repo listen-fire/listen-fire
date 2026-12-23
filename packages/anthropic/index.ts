@@ -33,6 +33,6 @@ export {
 export type { AnthropicSystemBlock, AnthropicUserBlock } from './client';
 export type { ChatCall, ChatCallFor, ChatProvider } from './chat';
 export { anthropicKeyedChatProvider, type AnthropicKey } from './keyed_provider';
-export { parseJson, parseJsonReply } from './parse_json';
+export { parseJson, parseJsonReply } from 'movement-engine/public/models';
 export { costMicrodollars, priceFor, type Price, type TokenCounts } from './pricing';
 export { makeAnthropicExtractCallClient, type ModelClientOptions } from './llm_clients';

@@ -19,17 +19,18 @@ import { SlotAnswerEnvelope, type WireSlotManifestShape } from 'engine-contracts
 
 import { answerSlotRequest, type SlotAnswer } from './slot_answer';
 
-export { SlotRefusal, answerSlotRequest, type SlotAnswer } from './slot_answer';
+export { SlotRefusal, answerSlotRequest, type SlotAnswer, type SlotContext } from './slot_answer';
 
 /** A module answered `ok: false`. */
 export class SlotRefused extends Error {
   constructor(
     readonly method: string,
     readonly code: string,
-    message: string,
+    /** The module's own sentence, without the method and code the error's message puts before it. */
+    readonly reason: string,
     readonly data?: unknown,
   ) {
-    super(`${method}: ${code} — ${message}`);
+    super(`${method}: ${code} — ${reason}`);
     this.name = 'SlotRefused';
   }
 }

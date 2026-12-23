@@ -27,10 +27,20 @@
     "@listen-fire/engine-contracts": "workspace:^",
     "@listen-fire/module-runtime": "workspace:^",
     "@listen-fire/movement-lang": "workspace:^",
+    "jsonrepair": "3.8.0",
     "safe-stable-stringify": "2.5.0",
     "zod": "4.6.7"
   },
+  "peerDependencies": {
+    "@listen-fire/module-kit": ">=0.18.1 <1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@listen-fire/module-kit": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@listen-fire/module-kit": "workspace:^",
     "@types/jest": "29.5.14",
     "@types/node": "20.16.5",
     "engine-contracts": "workspace:@listen-fire/engine-contracts@*",

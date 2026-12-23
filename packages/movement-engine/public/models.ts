@@ -11,6 +11,7 @@ export * from '../lib/models/map';
 export * from '../lib/models/google_account';
 export * from '../lib/run_cost';
 export * from '../lib/run_spend';
+export { parseJson, parseJsonReply } from '../lib/reply_json';
 export {
   aiExpressionSettings,
   claudeModelId,

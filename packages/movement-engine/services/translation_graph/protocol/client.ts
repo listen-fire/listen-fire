@@ -8,6 +8,7 @@
 
 import { z } from 'zod';
 import { ADAPTER_TEAM_HEADER, PROTOCOL_VERSION, RpcResponse, writeRefusalOf } from 'engine-contracts';
+import { stepCallBudget } from 'module-runtime/step_call';
 import { namedWaitOrLeastMs } from 'module-runtime/vendor_wait';
 import { reportRunCost } from '../../../lib/run_spend';
 
@@ -129,6 +130,8 @@ export async function postRpc(opts: {
    *  no call for that long. */
   onThrottle?: (waitMs: number) => Promise<void>;
 }): Promise<unknown> {
+  // A step's call carries what the run may still spend, as listen-fire's host sends it: the module hands it on with its model asks.
+  const budget = stepCallBudget();
   const res = await fetch(opts.baseUrl, {
     method: 'POST',
     headers: { 'content-type': 'application/json', [ADAPTER_TEAM_HEADER]: opts.teamId, ...opts.auth },
@@ -138,6 +141,7 @@ export async function postRpc(opts: {
       cacheScopeId: opts.cacheScopeId,
       params: opts.params,
       ...(opts.credential !== undefined ? { credential: opts.credential } : {}),
+      ...(budget !== undefined ? { budget } : {}),
     }),
   });
 

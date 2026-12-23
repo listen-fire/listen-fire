@@ -78,14 +78,35 @@ export const NO_BUDGET_LIMIT: Budget = { remainingMicrodollars: null };
  * the run's own figures; outside a run it never arises (no budget, no meter).
  */
 export class BudgetExhausted extends Error {
-  constructor(readonly cost: CostLine[]) {
-    super(BUDGET_SPENT_MESSAGE);
+  constructor(
+    readonly cost: CostLine[],
+    what?: string,
+  ) {
+    super(what === undefined ? BUDGET_SPENT_MESSAGE : `this run's cost budget is spent: the ${what} was refused before it started`);
     this.name = 'BudgetExhausted';
   }
 }
 
 export function isBudgetExhausted(err: unknown): err is BudgetExhausted {
   return err instanceof BudgetExhausted;
+}
+
+/**
+ * A priced call that failed after it was billed (a model's reply cut short, a
+ * plugin that failed after its model ask was answered): the call's own failure,
+ * and what the call spent before it failed. The host answers the engine
+ * `{ error, cost }` for it (docs/contracts/host-families.md): the engine charges
+ * the cost to its ledger, then fails the call with the failure, as it fails a
+ * failed adapter call.
+ */
+export class PricedCallFailed extends Error {
+  constructor(
+    readonly failure: unknown,
+    readonly cost: CostLine[],
+  ) {
+    super(failure instanceof Error ? failure.message : String(failure), { cause: failure });
+    this.name = 'PricedCallFailed';
+  }
 }
 
 /** Raised by the engine at the priced call AFTER the one that took the run to

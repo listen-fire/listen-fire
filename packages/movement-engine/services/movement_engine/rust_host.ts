@@ -29,6 +29,7 @@ import type { Resource } from '../translation_graph/adapter';
 import { withResourceFile } from '../translation_graph/engine/files/resources';
 import { z } from 'zod';
 
+import { PricedCallFailed } from '../../lib/run_cost';
 import { getErrorMessage } from '../../lib/utils/error';
 import { isPlainRecord } from '../../lib/utils/object';
 import { logger } from '../logger';
@@ -820,6 +821,14 @@ export async function serve(request: HostRequest, context: RouteContext): Promis
   } catch (error) {
     if (error instanceof RustShimError) throw error;
     if (error instanceof RunAborted) throw error.abortedWith;
+    if (error instanceof PricedCallFailed) {
+      // A priced call that failed after it was billed answers its failure and its cost, as an adapter call's does: charged
+      // to the run's account here, and by the engine to its ledger, which then fails the call with this very failure.
+      context.context.ledger.charge(error.cost);
+      context.hostErrors.push(error.failure);
+      const failed = { error: { ...errorAnswer(error.failure), ref: context.hostErrors.length - 1 }, cost: error.cost };
+      return { value: args.wire === true ? wired(context.wire, failed, label) : plainJson(failed, label) };
+    }
     // The host's own failure: the engine decides what it means for the run.
     // The error itself stays here, under the `ref` its answer carries, so a
     // run that fails with it fails with this very object.

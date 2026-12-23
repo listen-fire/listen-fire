@@ -6,6 +6,7 @@
 
 export { inProcessHost, type InProcessHostOptions } from '../services/embed/in_process_host';
 export { CredentialNotTenants, type CredentialOwnership } from '../services/translation_graph/engine/adapter_table';
+export { runIdOfSegment } from '../services/translation_graph/segment_scope';
 export { introspectAdapter } from '../services/embed/introspect';
 export { memoryRunHostStore } from '../services/run_host/memory_store';
 export { InMemoryWriteLocks, type WriteLocks } from '../services/write_locks/write_locks';

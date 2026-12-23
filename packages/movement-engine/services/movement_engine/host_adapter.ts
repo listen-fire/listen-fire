@@ -15,6 +15,7 @@ import type { RunInput } from 'engine-contracts';
 
 import type { AdapterCallError, AdapterCallMap, AdapterMethod, EngineHost, HostErrorDetail, ResolvedAdapter } from './host';
 import { neverAsAny } from '../../lib/utils/types';
+import type { RunLedger } from './segment_context';
 import { iterateRelatedPages, type Adapter } from '../translation_graph/adapter';
 
 /** Where a stand-in's calls go: the instance's id within its segment. */
@@ -155,15 +156,21 @@ const DECLARED_METHODS = [
   'deleteRecord',
 ] as const;
 
-export function hostAdapter(input: { host: EngineHost; segmentId: string; resolved: ResolvedAdapter }): Adapter {
-  const { host, segmentId, resolved } = input;
+/**
+ * The stand-in for one resolved instance, calling the host for the run whose account is `ledger`. Each call carries
+ * what the run may still spend (`ledger.budget()`), as the engine's own calls do, and what it spent rides its answer
+ * (`cost`), failed or not: charged to `ledger` as the answer arrives, once.
+ */
+export function hostAdapter(input: { host: EngineHost; segmentId: string; resolved: ResolvedAdapter; ledger: Pick<RunLedger, 'budget' | 'charge'> }): Adapter {
+  const { host, segmentId, resolved, ledger } = input;
   const target: HostInstance = { segmentId, instance: resolved.instance };
   const has = new Set(resolved.methods);
   const call = async <M extends AdapterMethod>(
     method: M,
     args: AdapterCallMap[M]['args'],
   ): Promise<AdapterCallMap[M]['result']> => {
-    const answer = await host.adapters.call({ ...target, method, args });
+    const answer = await host.adapters.call({ ...target, method, args, budget: ledger.budget() });
+    ledger.charge(answer.cost);
     if ('error' in answer) throw hostCallFailure(answer.error);
     return isoDates(answer.result);
   };

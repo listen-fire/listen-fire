@@ -1182,9 +1182,6 @@ importers:
       exponential-backoff:
         specifier: 3.1.1
         version: 3.1.1
-      jsonrepair:
-        specifier: 3.8.0
-        version: 3.8.0
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -1542,6 +1539,9 @@ importers:
       '@listen-fire/movement-lang':
         specifier: workspace:^
         version: link:../movement-lang
+      jsonrepair:
+        specifier: 3.8.0
+        version: 3.8.0
       safe-stable-stringify:
         specifier: 2.5.0
         version: 2.5.0
@@ -1549,6 +1549,9 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@listen-fire/module-kit':
+        specifier: workspace:^
+        version: link:../module-kit
       '@types/jest':
         specifier: 29.5.14
         version: 29.5.14

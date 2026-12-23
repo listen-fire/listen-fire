@@ -7,6 +7,7 @@
 import type { Costed, EngineHost } from '../movement_engine/host';
 import type { ExtractCallLlmInput, ExtractCallLlmResult } from '../translation_graph/engine/batched_extraction/llm_call';
 import { metered } from '../translation_graph/movement/metered';
+import { runIdOfSegment } from '../translation_graph/segment_scope';
 
 /** A model client whose answer may say what it cost, beyond what it charged
  *  to the spend meter (a fake, a provider billed by the call). */
@@ -20,6 +21,15 @@ export function pricedModels(clients: {
 }): Pick<Partial<EngineHost['llm']>, 'extractCall'> {
   const { extractCall } = clients;
   return {
-    ...(extractCall !== undefined ? { extractCall: { call: (request) => metered(request, (input) => extractCall.call(input)) } } : {}),
+    ...(extractCall !== undefined
+      ? {
+          extractCall: {
+            call: (request) => {
+              const runId = runIdOfSegment(request.segmentId);
+              return metered(request, (input) => extractCall.call(runId !== undefined ? { ...input, runId } : input));
+            },
+          },
+        }
+      : {}),
   };
 }

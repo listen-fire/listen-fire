@@ -5,6 +5,9 @@
 // test holds the fixture to the module, and a cargo test
 // (crates/lf/src/llm_calls.rs) holds listen-fire to the fixture.
 //
+// The fixture stays under @listen-fire/anthropic, beside where this reader began,
+// because the tool's cargo test includes it by that path (crates/lf/src/llm_calls.rs).
+//
 // Adding a case: append `{ "reply": "…" }` to the fixture and run this test
 // with LF_UPDATE_FIXTURES=1, which writes every case's reading.
 
@@ -13,9 +16,9 @@ import { join } from 'node:path';
 
 import { z } from 'zod';
 
-import { parseJsonReply } from '../parse_json';
+import { parseJsonReply } from '../reply_json';
 
-const FIXTURE = join(__dirname, '../fixtures/json_replies.json');
+const FIXTURE = join(__dirname, '../../../anthropic/fixtures/json_replies.json');
 
 const cases = z
   .array(z.object({ reply: z.string(), parsed: z.string().optional() }))

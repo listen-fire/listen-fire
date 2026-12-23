@@ -9,7 +9,9 @@ import { withSpendMeter } from '../../../lib/run_spend';
 
 /** Serve one priced call under its request's budget; the answer comes back
  *  with every line spent — the meter's, and any the call reported of its own
- *  (a plugin's cost envelope). */
+ *  (a plugin's cost envelope). A call that fails after it spent throws
+ *  `PricedCallFailed` with the meter's lines (`withSpendMeter`), which the
+ *  Rust engine's host answers the engine as `{ error, cost }` (rust_host.ts). */
 export async function metered<Request extends { budget: Budget }, Output extends object>(
   request: Request,
   call: (request: Request) => Promise<Costed<Output>>,

@@ -44,6 +44,8 @@ export interface ExtractCallLlmInput {
   model: TierModel;
   effort?: Effort;
   maxTokens?: number;
+  /** The run the call is made for, when the host serving it knows it: a models module is told it. */
+  runId?: string;
 }
 
 /** Tokens one call spent, as the provider counts them. */

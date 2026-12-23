@@ -7,9 +7,8 @@ import type { CancelGate } from 'movement-engine/public/movement-engine';
 import type { AnthropicClient } from './client';
 
 import { MAX_CHAT_CONTINUATIONS, type ChatReply } from './client';
-import { parseJsonReply } from './parse_json';
 import { logger } from 'movement-engine/public/log';
-import { claudeModelId } from 'movement-engine/public/models';
+import { claudeModelId, parseJsonReply } from 'movement-engine/public/models';
 import { RunCancelledSignal } from 'movement-engine/public/movement-engine';
 
 export interface ModelClientOptions {

@@ -15,6 +15,7 @@
 // adapter's.
 
 import { BUDGET_SPENT_CODE, BUDGET_SPENT_MESSAGE, WRITE_NOT_APPLIED_CODE, writeFailureUnder, writeRefusalOf, type TenantId } from 'engine-contracts';
+import { inStepCall } from 'module-runtime/step_call';
 import { RemoteProtocolError } from '../protocol/client';
 import type { Adapter } from '../adapter';
 
@@ -338,9 +339,12 @@ export function adapterTable(options: {
 
   const call = async <M extends AdapterMethod>(input: AdapterCall<M>): Promise<AdapterCallAnswer<M>> => {
     // What this call spent rides its own answer, as listen-fire's host answers it: charged to the run as
-    // the answer arrives, not with the segment's close. Unbudgeted: the budget the call carries is the
-    // module's to pass on with its model asks, and the door it asks holds them to it.
+    // the answer arrives, not with the segment's close. Unbudgeted: the budget the call carries goes on the
+    // module's envelope (`inStepCall`), for the module to pass on with its model asks, and the door it asks
+    // holds them to it. A call the engine made with no budget is no step's, and its envelope carries none.
     const meter = new SpendMeter(NO_BUDGET_LIMIT);
+    const { budget } = input;
+    const carrying = <T>(call: () => T): T => (budget === undefined ? call() : inStepCall(budget, call));
     const spent = <A extends object>(answer: A): A & { cost?: ReturnType<SpendMeter['cost']> } => {
       const cost = meter.cost();
       return cost.length > 0 ? { ...answer, cost } : answer;
@@ -355,7 +359,7 @@ export function adapterTable(options: {
       // A file the call redeems (a target's upload) is owned by an instance
       // this segment holds, or it is not read.
       const result = await around(input.segmentId, () =>
-        underSpendMeter(meter, () => withFileOwners((owner) => segment.fileOwner(owner), () => dispatch(adapter, input.args))),
+        underSpendMeter(meter, () => carrying(() => withFileOwners((owner) => segment.fileOwner(owner), () => dispatch(adapter, input.args)))),
       );
       return spent({ result });
     } catch (error) {
