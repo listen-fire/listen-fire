@@ -1,7 +1,7 @@
 //! A plugin called plainly (run.ts `executePluginCall`): `page =
-//! fetch_url(url: c.website)`, `x = p()`, or `p(…)` as a statement. Its named
-//! arguments are evaluated in the order written and handed to the plugin as
-//! its config; the invocation is timed (`clock.now` either side), refused
+//! fetch_url(c.website)`, `x = p()`, or `p(…)` as a statement. Its arguments
+//! are evaluated in the order written, named by the plugin's signature and
+//! handed to the plugin as its config; the invocation is timed (`clock.now` either side), refused
 //! before the host is asked when the plugin is priced and the cap is spent,
 //! and traced; what comes back is bound as the plugin's DECLARED output
 //! (`PluginSpec.output`): a `value` output its value, in the type it
@@ -91,23 +91,12 @@ impl Run<'_> {
             };
             values.push((arg.name().map(str::to_string), binding));
         }
-        // A call written by name (a construction's spelling) names its own
-        // inputs; every other call hands them by position.
-        match values.iter().all(|(name, _)| name.is_some()) && !values.is_empty() {
-            true => {
-                let mut named = Vec::with_capacity(values.len());
-                for (name, binding) in values {
-                    let Some(name) = name else { continue };
-                    named.push((name, wire_value(&binding).map_err(Stop::Thrown)?));
-                }
-                self.invoke_plugin_named(&registered, written, named).await
-            }
-            false if values.iter().any(|(name, _)| name.is_some()) => Err(Stop::Thrown(Failure::engine(
-                "MOVENG_RUNTIME",
-                format!("'{written}' is called with some arguments by position and some by name — the checker should have caught this"),
-            ))),
-            false => self.invoke_plugin_with(&registered, written, values.into_iter().map(|(_, binding)| binding).collect()).await,
+        // A plugin is called by position, as a function is: the checker
+        // refuses an argument written by name (MOV_V5_SPELLING).
+        if values.iter().any(|(name, _)| name.is_some()) {
+            return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{written}' is called with arguments by name — the checker should have caught this"))));
         }
+        self.invoke_plugin_with(&registered, written, values.into_iter().map(|(_, binding)| binding).collect()).await
     }
 
     /// A plugin handed where a function runs (a list operation's member, a

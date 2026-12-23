@@ -377,6 +377,12 @@ fn resumed_past_a_clean_check(source: &str, state: &ParkedState, catalog: Json) 
         "now": NOW, "event": null, "movementName": "m", "args": [], "recording": { "level": "none" },
         "resume": { "state": state.0 }, "catalog": catalog,
     });
+    past_a_clean_check(&input)
+}
+
+/// The segment `input` begins run to its end, its host answering its check
+/// clean: what it ended with, and each plugin it asked.
+fn past_a_clean_check(input: &Json) -> (Json, Vec<String>) {
     let mut segment = crate::begin(&input.to_string()).unwrap();
     let mut asked = Vec::new();
     let mut step = segment.start().unwrap();
@@ -1209,4 +1215,20 @@ fn a_run_parked_inside_a_plugin_before_its_function_took_the_options_resumes() {
         ended.push((matches!(outcome, Outcome::Finished(_)), words.configs("pricey"), words.said()));
     }
     assert_eq!(ended, vec![(true, vec![json!({})], vec![json!(["p", "p"])]), (true, vec![json!({})], vec![json!(["p", "p"])])]);
+}
+
+/// A call written by name reaches the engine only past a host that answers
+/// the check clean, which refuses it (MOV_V5_SPELLING): the engine fails it
+/// in its own words and asks the module nothing.
+#[test]
+fn a_plugin_call_written_by_name_past_a_clean_check_fails_and_asks_nothing() {
+    let source = program("", "  r = words.initials(name: \"Vireo Robotics\")\n");
+    assert!(errors(&source).iter().any(|e| e.starts_with("MOV_V5_SPELLING")), "{:?}", errors(&source));
+    let input = json!({
+        "entry": "segment", "source": source, "languageVersion": LANGUAGE_VERSION, "segmentId": "g1", "serves": ["llm.transforms.invoke"],
+        "now": NOW, "event": null, "movementName": "m", "args": [], "recording": { "level": "none" }, "catalog": serde_json::from_str::<Json>(CATALOG).unwrap(),
+    });
+    let (done, asked) = past_a_clean_check(&input);
+    assert!(done.to_string().contains("'words.initials' is called with arguments by name — the checker should have caught this"), "{done}");
+    assert!(asked.is_empty(), "{asked:?}");
 }
