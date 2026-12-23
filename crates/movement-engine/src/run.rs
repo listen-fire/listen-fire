@@ -4382,6 +4382,30 @@ mod tests {
         assert!(done.get("failed").is_none(), "both failures were forgiven: {done}");
     }
 
+    /// The Rust tool answers every failed plugin call with its cost lines, none when nothing was billed:
+    /// `{error, cost: []}` fails the call with the host's error, once, and charges nothing.
+    #[test]
+    fn a_failed_plugin_call_answered_with_no_cost_lines_fails_with_the_hosts_error_and_charges_nothing() {
+        let source = "import { email } from adapters\nimport { fetchUrl } from plugins\ninbox = connect email\nfunction m(msg: <inbox-[:message]->>) {\n  s = msg.`subject`\n  page = fetchUrl(s)\n}";
+        let mut catalog = serde_json::from_str::<Json>(CATALOG).unwrap();
+        catalog["plugins"] = json!({ "fetch_url": { "args": ["url"], "requiredArgs": ["url"], "priced": true, "output": { "kind": "value", "type": "text" } } });
+        let mut input = segment_input(source, json!(["o", []]), &[]);
+        input["catalog"] = catalog;
+        let invoked = RefCell::new(0);
+        let (done, _) = drive_input(input, |request| match (request.family, request.method.as_str()) {
+            ("adapters", "call") => json!({ "value": { "result": "Acme" } }),
+            ("llm.transforms", "invoke") => {
+                *invoked.borrow_mut() += 1;
+                json!({ "value": wire(json!({ "error": { "message": "the page could not be read", "ref": 0 }, "cost": [] })) })
+            }
+            ("clock", "now") => json!({ "value": { "nowIso": "2026-10-07T12:00:00.000Z" } }),
+            _ => plain_host(json!({}))(request),
+        });
+        assert_eq!(invoked.into_inner(), 1, "{done}");
+        assert_eq!(done["failed"]["error"], json!({ "hostError": 0 }), "{done}");
+        assert!(done.get("cost").is_none_or(|cost| cost == &json!([])), "nothing was charged: {done}");
+    }
+
     /// A segment that reads a Company's name and writes a Company, its host
     /// answering the write's `createRecord` with `created` and serving the
     /// pauses a cap makes; the done, and the `adapters.call` requests it saw.
