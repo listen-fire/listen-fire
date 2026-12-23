@@ -481,29 +481,68 @@ pub fn plain_value_of(value: &Js) -> Result<Js, EvalError> {
         let thrown = js::stack_overflow();
         return Err(EvalError::Thrown { class: ErrorClass::RangeError, message: thrown.message });
     }
-    plain_value(value, &mut Reading { path: Vec::new(), levels: usize::MAX }, 0).map_err(|unread| match unread {
+    plain_value(value, &mut Reading::within(Within { levels: usize::MAX, bytes: usize::MAX }), 0).map_err(|unread| match unread {
         Unread::Failed(error) => error,
         Unread::TooDeep => unreachable!("no value nests usize::MAX levels deep"),
+        Unread::TooLarge => unreachable!("no value is usize::MAX bytes"),
     })
 }
 
-/// `plain_value_of`, or `None` where its plain data would nest past `levels`
-/// (where anything in it sits more than that many levels under it, as
-/// `env::nests_too_deep` counts). The reading counts as it goes down and
-/// stops there, so what it costs follows `levels`, never the value's depth: a
-/// value that holds itself is as deep as it is read, and so too deep.
-pub fn plain_value_within(value: &Js, levels: usize) -> Result<Option<Js>, EvalError> {
-    match plain_value(value, &mut Reading { path: Vec::new(), levels }, 0) {
-        Ok(plain) => Ok(Some(plain)),
-        Err(Unread::TooDeep) => Ok(None),
+/// How far a reading of a value for its host may go.
+#[derive(Clone, Copy)]
+pub struct Within {
+    /// How deep its plain data may nest (where anything in it sits more than
+    /// that many levels under it, as `env::nests_too_deep` counts).
+    pub levels: usize,
+    /// How many bytes its JSON may take, counted as the reading goes: a
+    /// lower bound of what writing it takes, never more.
+    pub bytes: usize,
+}
+
+/// A value as read for its host, or where the reading stopped.
+pub enum Plain {
+    Value(Js),
+    /// Its plain data nests past `Within::levels`.
+    TooDeep,
+    /// Its JSON would take more than `Within::bytes`.
+    TooLarge,
+}
+
+/// `plain_value_of`, held to `within`. The reading counts as it goes and
+/// stops at the first bound it passes, so what it costs follows the bounds,
+/// never the value: a value that holds itself is as deep as it is read, and
+/// one that holds the same list many times over is as large as it is read.
+pub fn plain_value_within(value: &Js, within: Within) -> Result<Plain, EvalError> {
+    match plain_value(value, &mut Reading::within(within), 0) {
+        Ok(plain) => Ok(Plain::Value(plain)),
+        Err(Unread::TooDeep) => Ok(Plain::TooDeep),
+        Err(Unread::TooLarge) => Ok(Plain::TooLarge),
         Err(Unread::Failed(error)) => Err(error),
     }
 }
 
-/// A reading down a value: the records it is inside, and how deep it may go.
+/// A reading down a value: the records it is inside, how deep it may go,
+/// and how many bytes of JSON it has counted.
 struct Reading {
     path: Vec<Binding>,
     levels: usize,
+    bytes: usize,
+    counted: usize,
+}
+
+impl Reading {
+    fn within(within: Within) -> Reading {
+        Reading { path: Vec::new(), levels: within.levels, bytes: within.bytes, counted: 0 }
+    }
+
+    /// Counts `bytes` more of the JSON being read; past the bound, stops.
+    fn count(&mut self, bytes: usize) -> Result<(), Unread> {
+        self.counted = self.counted.saturating_add(bytes);
+        if self.counted > self.bytes {
+            return Err(Unread::TooLarge);
+        }
+        Ok(())
+    }
 }
 
 /// Why a reading stopped.
@@ -511,6 +550,8 @@ enum Unread {
     Failed(EvalError),
     /// It went past its levels.
     TooDeep,
+    /// It counted past its bytes.
+    TooLarge,
 }
 
 impl From<EvalError> for Unread {
@@ -531,18 +572,39 @@ fn plain_value_step(value: &Js, reading: &mut Reading, depth: usize) -> Result<J
     if let Some(record) = binding_of(value) {
         return plain_record(&record, reading, depth);
     }
+    // At most what JSON writes of it, so the count never refuses a value
+    // that fits: `[]` or `{}` and a comma between members, `"key":` for a
+    // member of a map, a text and its quotes, one byte for any other value.
+    // A record is counted the same way (`plain_record_within`).
     match value {
-        Js::Array(list) => Ok(Js::array(list.items().iter().map(|item| plain_value(item, reading, depth + 1)).collect::<Result<_, _>>()?)),
+        Js::Array(list) => {
+            reading.count(2 + list.items().len().saturating_sub(1))?;
+            Ok(Js::array(list.items().iter().map(|item| plain_value(item, reading, depth + 1)).collect::<Result<_, _>>()?))
+        }
         // `isDictValue`: an object a prototype was assigned to is handed on
         // as it is.
         Js::Object(dict) if js::is_dict(value) => {
+            // A member holding `undefined` is not written (crate::env).
+            let written = dict.entries().iter().filter(|(_, item)| !matches!(item, Js::Undefined)).count();
+            reading.count(2 + written.saturating_sub(1))?;
             let mut out = JsObject::new();
             for (key, item) in dict.entries() {
+                if !matches!(item, Js::Undefined) {
+                    reading.count(key.len() + 3)?;
+                }
                 out.set(key.clone(), plain_value(item, reading, depth + 1)?);
             }
             Ok(Js::object(out))
         }
-        other => Ok(other.clone()),
+        Js::String(text) => {
+            reading.count(text.as_str().len() + 2)?;
+            Ok(value.clone())
+        }
+        Js::Undefined => Ok(Js::Undefined),
+        other => {
+            reading.count(1)?;
+            Ok(other.clone())
+        }
     }
 }
 
@@ -561,13 +623,20 @@ fn plain_record(binding: &Binding, reading: &mut Reading, depth: usize) -> Resul
 
 fn plain_record_within(binding: &Binding, reading: &mut Reading, depth: usize) -> Result<Js, Unread> {
     match binding {
-        Binding::Positions(landings) => return Ok(Js::array(landings.iter().map(|l| plain_record(l, reading, depth + 1)).collect::<Result<_, _>>()?)),
+        Binding::Positions(landings) => {
+            reading.count(2 + landings.len().saturating_sub(1))?;
+            return Ok(Js::array(landings.iter().map(|l| plain_record(l, reading, depth + 1)).collect::<Result<_, _>>()?));
+        }
         Binding::Value(value) => return plain_value(&value.value, reading, depth),
         _ => {}
     }
     // `plain[field] = …`: assigned, as `plainRecordOf` does.
+    reading.count(2)?;
     let mut plain = JsObject::new();
     for (field, member) in fields_of(binding)?.entries() {
+        if !matches!(member, Js::Undefined) {
+            reading.count(field.len() + 3)?;
+        }
         plain.set(field.clone(), plain_value(member, reading, depth + 1)?);
     }
     // What landed on an edge is a list under the record's key for it.
@@ -577,12 +646,14 @@ fn plain_record_within(binding: &Binding, reading: &mut Reading, depth: usize) -
         Binding::Node(node) => {
             let held: Vec<(String, crate::bindings::Edge)> = node.borrow().edges.clone();
             for (name, edge) in held {
+                reading.count(name.len() + 5 + edge.landings.len().saturating_sub(1))?;
                 let landed = edge.landings.iter().map(|l| plain_record(l, reading, landed_depth)).collect::<Result<Vec<_>, _>>()?;
                 edges.push((name, Js::array(landed)));
             }
         }
         Binding::Extracted { emission, .. } => {
             for (name, children) in &emission.children {
+                reading.count(name.len() + 5 + children.len().saturating_sub(1))?;
                 let landed = children
                     .iter()
                     .map(|child| plain_record(&Binding::Extracted { emission: child.clone(), root: false, id: crate::bindings::Identity::new() }, reading, landed_depth))
@@ -653,16 +724,40 @@ mod tests {
         let lists = |levels: usize| (0..levels).fold(leaf.clone(), |inside, _| Js::array(vec![inside]));
         for (shape, build, per) in [("records", &in_records as &dyn Fn(usize) -> Js, 2), ("mixed", &mixed, 2), ("lists", &lists, 1)] {
             let levels = 60;
-            let whole = plain_value_within(&build(levels), levels).unwrap().unwrap_or_else(|| panic!("{shape}: at the limit"));
+            let within = Within { levels, bytes: usize::MAX };
+            let Plain::Value(whole) = plain_value_within(&build(levels), within).unwrap() else { panic!("{shape}: at the limit") };
             assert_eq!(levels_under(&whole), levels, "{shape}");
-            assert!(plain_value_within(&build(levels + per), levels).unwrap().is_none(), "{shape}: past the limit");
+            assert!(matches!(plain_value_within(&build(levels + per), within).unwrap(), Plain::TooDeep), "{shape}: past the limit");
         }
         // A list that holds itself is as deep as it is read.
         let circle = Js::array(vec![]);
         if let Js::Array(list) = &circle {
             list.push(circle.clone());
         }
-        assert!(plain_value_within(&circle, 100).unwrap().is_none());
+        assert!(matches!(plain_value_within(&circle, Within { levels: 100, bytes: usize::MAX }).unwrap(), Plain::TooDeep));
+    }
+
+    /// The count is never more than what JSON writes, so a value exactly as
+    /// large as the bound is read whole and one byte less refuses it.
+    #[test]
+    fn a_reading_counts_no_more_than_the_json_of_what_it_read() {
+        use crate::env::object_of;
+        let value = Js::array(vec![object_of(vec![("a", Js::str("xy")), ("bc", Js::Number(1.0)), ("gone", Js::Undefined)]), Js::Null, Js::array(vec![])]);
+        // `[{"a":"xy","bc":1},null,[]]`, counting a number and null as one byte each.
+        let at_least = r#"[{"a":"xy","bc":1},n,[]]"#.len();
+        assert!(matches!(plain_value_within(&value, Within { levels: 10, bytes: at_least }).unwrap(), Plain::Value(_)));
+        assert!(matches!(plain_value_within(&value, Within { levels: 10, bytes: at_least - 1 }).unwrap(), Plain::TooLarge));
+    }
+
+    /// A value holding the same list twice at each of 60 levels is 2^60
+    /// members written out, and a handful in memory: the reading stops at
+    /// its bound, having read about that many bytes' worth.
+    #[test]
+    fn a_value_that_shares_its_members_is_read_no_further_than_its_bound() {
+        let shared = (0..60).fold(Js::array(vec![Js::Number(1.0)]), |inside, _| Js::array(vec![inside.clone(), inside]));
+        let started = std::time::Instant::now();
+        assert!(matches!(plain_value_within(&shared, Within { levels: 100, bytes: 100_000 }).unwrap(), Plain::TooLarge));
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{:?}", started.elapsed());
     }
 
     /// An instance held as a value hands out its name and its adapter, never

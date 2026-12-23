@@ -225,6 +225,10 @@ fn too_deep_message(levels: usize) -> String {
     format!("a value nested more than {levels} levels deep can not be handed to the host")
 }
 
+fn too_large_message(max_result_bytes: usize) -> String {
+    format!("a value that makes the result larger than its limit of {max_result_bytes} bytes can not be handed to the host")
+}
+
 /// The segment entry: the run, and its `done`.
 pub async fn segment(host: Host, input: SegmentInput) -> Json {
     let ledger = crate::ledger::Ledger::new(&input.spend);
@@ -245,7 +249,17 @@ pub async fn segment(host: Host, input: SegmentInput) -> Json {
     };
     // Measured with its result, before its cost lines: those are the
     // host's account, which a refused result still owes.
-    let bytes = done.to_string().len();
+    let mut bytes = done.to_string().len();
+    // A run never fails by what it returned: past the limit with it, the
+    // value is left out and the result says why, measured again without it.
+    if bytes > input.limits.max_result_bytes {
+        if let Some(result) = done.get_mut("result").and_then(Json::as_object_mut) {
+            if result.remove("returned").is_some() {
+                result.insert("returnedUnwritable".into(), json!(too_large_message(input.limits.max_result_bytes)));
+                bytes = done.to_string().len();
+            }
+        }
+    }
     if bytes > input.limits.max_result_bytes {
         done = json!({ "thrown": crate::limits::LimitExceeded::result(bytes, input.limits.max_result_bytes).to_json() });
     }
@@ -1152,17 +1166,22 @@ impl Run<'_> {
 
     /// What the movement's body returned into `scope`, as the host records
     /// it: every record in it read down to plain data, a file kept as the
-    /// file. A value with no plain form (a function, or one nested deeper
-    /// than the host can be handed) says why instead: the run has completed,
-    /// and what it returned is only ever recorded.
+    /// file. A value with no plain form (a function, one nested deeper than
+    /// the host can be handed, or one larger than the result may be) says why
+    /// instead: the run has completed, and what it returned is only ever
+    /// recorded.
     fn add_returned(&self, result: &mut Json, scope: &Rc<Scope>) {
         let value = scope.resolve_own(RETURN_SLOT).unwrap_or_else(crate::combinator::null_slot);
         // Read no deeper than the asker takes it, so a value of any depth is
         // found too deep before any stack runs out under it.
         let levels = self.input.max_returned_depth.unwrap_or(crate::env::MAX_WIRE_NESTING).min(crate::env::MAX_WIRE_NESTING);
-        match crate::record::plain_value_within(&crate::record::held(value), levels) {
-            Ok(None) => result["returnedUnwritable"] = json!(too_deep_message(levels)),
-            Ok(Some(plain)) => result["returned"] = self.wire.encode_result(&plain),
+        // Nor past the result size limit, so a value that holds the same list
+        // many times over is read no further than the limit's worth.
+        let bytes = self.input.limits.max_result_bytes;
+        match crate::record::plain_value_within(&crate::record::held(value), crate::record::Within { levels, bytes }) {
+            Ok(crate::record::Plain::TooDeep) => result["returnedUnwritable"] = json!(too_deep_message(levels)),
+            Ok(crate::record::Plain::TooLarge) => result["returnedUnwritable"] = json!(too_large_message(bytes)),
+            Ok(crate::record::Plain::Value(plain)) => result["returned"] = self.wire.encode_result(&plain),
             Err(EvalError::Thrown { message, .. } | EvalError::Fallback(message)) => result["returnedUnwritable"] = json!(message),
             Err(_) => result["returnedUnwritable"] = json!("it has no plain form"),
         }
@@ -3612,6 +3631,64 @@ mod tests {
                 assert_eq!(past["result"]["returnedUnwritable"], json!("a value nested more than 128 levels deep can not be handed to the host"), "{wrap}");
             }
         });
+    }
+
+    /// A function's run that asks for what it returned, under `limits`.
+    fn returning_within(body: &str, limits: Json) -> Json {
+        let mut input = segment_input(&format!("function Go() {{\n{body}\n}}"), json!(null), &[]);
+        input["event"] = Json::Null;
+        input["movementName"] = json!("Go");
+        input["recordsReturned"] = json!(true);
+        input["args"] = json!([]);
+        input["limits"] = limits;
+        drive_input(input, plain_host(json!({}))).0
+    }
+
+    /// A returned value is handed back whole while the result with it stays
+    /// within the result size limit; past it, the run completes without it
+    /// and says why, naming the limit, its other members as they were.
+    #[test]
+    fn a_returned_value_past_the_result_size_limit_is_unwritable_and_the_run_completes() {
+        let members: Vec<String> = (0..20).map(|n| format!("\"{}\"", n.to_string().repeat(30))).collect();
+        let body = format!("  return [{}]", members.join(", "));
+        let within = |bytes: usize| returning_within(&body, json!({ "maxResultBytes": bytes }));
+        let whole = returning_within(&body, json!({}));
+        assert_eq!(whole["result"]["returned"][1].as_array().map(Vec::len), Some(20), "{whole}");
+        // The smallest limit the result with its value fits in.
+        let (mut low, mut high) = (1, 100_000);
+        while low < high {
+            let mid = (low + high) / 2;
+            if within(mid)["result"].get("returned").is_some() { high = mid } else { low = mid + 1 }
+        }
+        let fits = low;
+        assert_eq!(within(fits)["result"], whole["result"]);
+        // One byte less: the value alone is under it, the result with it is not.
+        let past = within(fits - 1);
+        assert!(past["result"].get("returned").is_none(), "{past}");
+        assert_eq!(past["result"]["returnedUnwritable"], json!(too_large_message(fits - 1)), "{past}");
+        let mut rest = past["result"].clone();
+        rest.as_object_mut().unwrap().remove("returnedUnwritable");
+        let mut before = whole["result"].clone();
+        before.as_object_mut().unwrap().remove("returned");
+        assert_eq!(rest, before, "the run's other members are as they were");
+        // Too large on its own: the reading stops there.
+        let alone = within(400);
+        assert_eq!(alone["result"]["returnedUnwritable"], json!(too_large_message(400)), "{alone}");
+        assert_eq!(alone["result"]["movementName"], json!("Go"));
+    }
+
+    /// A value holding the same list twice at each of 40 levels is 2^40
+    /// members written out: the reading stops at the result size limit, so
+    /// the run completes at once with the reason.
+    #[test]
+    fn a_returned_value_that_shares_its_members_is_not_expanded() {
+        let items = vec!["1"; 40].join(",");
+        let body = format!("  x = reduce([{items}], (acc, i) => {{ return [acc, acc] }}, [1])\n  return x");
+        let started = std::time::Instant::now();
+        let done = returning_within(&body, json!({ "maxResultBytes": 100_000 }));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(done["result"].get("returned").is_none(), "{done}");
+        assert_eq!(done["result"]["returnedUnwritable"], json!(too_large_message(100_000)), "{done}");
     }
 
     /// The event's position crosses once, registered by handle on its first
