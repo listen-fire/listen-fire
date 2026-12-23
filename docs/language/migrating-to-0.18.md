@@ -502,7 +502,7 @@ movements/named.mvt:15:10: this program asks a model (extractOne), and nothing f
 
 A judge module that asks a model, such as `judge=@lf/model`, is refused the same way, at `lf.yaml`. A project that asks no model needs nothing.
 
-listen-fire cannot tell whether a plugin that it runs as its own process asks a model. So with the module added and no key given, the start of a run refuses each such plugin your programs import, whether or not it ever asks a model. Connect the module, or remove it. The refusal reads `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (or set LF_SECRET__<ENTRY>__API_KEY on an entry whose module is models=@lf/anthropic) (ROLE_MODULE_NOT_READY)`.
+From 0.18.1, listen-fire cannot tell whether a module that declares `models` (`capabilities: [models]` in its `lf-external.yaml`, or a component whose manifest lists it) asks a model. So with the module added and no key given, the start of a run refuses each such module your programs use, whether or not it ever asks a model. A process plugin that declares nothing does not hold a project to it. Connect the module, or remove it. The refusal reads `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (or set LF_SECRET__<ENTRY>__API_KEY on an entry whose module is models=@lf/anthropic) (ROLE_MODULE_NOT_READY)`.
 
 1. `listen-fire add models=@lf/anthropic`.
 2. `listen-fire connect models=@lf/anthropic`. It asks for `api_key` and writes the entry `models_anthropic`. To point it at a proxy or a fake, give `--setting base_url_override=<url>`: the setting `base_url` is now `base_url_override`.

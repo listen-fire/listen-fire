@@ -2233,10 +2233,12 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   ```
 
   Each process the host starts holds a token of its own in `LF_HOST_TOKEN`,
-  sent as `Authorization: Bearer <token>`. The OCR, records, plugins and
-  limits doors take it as the models door does. A token this host never made
-  is answered 401 at every door. The models door answers 403 to a holder that
-  does not declare `models`:
+  sent as `Authorization: Bearer <token>`. The OCR, records and plugins doors
+  take it as the models door does. A token this listen-fire process never made
+  (one an earlier run made, or any other string) is answered 401
+  `{"error": "unauthorized"}` at every one of those doors. The limits door
+  takes the ticket of the call it serves, not this token. The models door
+  answers 403 to a holder that does not declare `models`:
 
   ```json
   { "error": "capability_not_lent", "message": "acme_crm asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)" }
@@ -2245,7 +2247,18 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   Modules the host runs in one shared Node process hold one token between
   them, so the door tells the holders apart by the module name in the path: a
   mount that does not declare `models` is refused though its neighbour in the
-  same process declares it. A module that fills the models role is not
+  same process declares it. The name is the one the host filed the mount
+  under, the external's name, which the module kit writes from the mount's
+  path. A token held by one module is not compared with the path's name, so a
+  process that is its token's only holder is answered by what it declared,
+  whatever name its path carries.
+
+  A token belongs to the process it was made for, and the door does not check
+  who presents it: whoever presents a token is answered as its holder, by what
+  the holder declared. A token is made when its process is first started and
+  kept until the listen-fire process that made it exits, so a process the host
+  stops and starts again holds the same token, and a token of a process that
+  has stopped is still answered. A module that fills the models role is not
   answered, since it is what answers.
 
   A `schema` (a JSON schema, with `toolName` and `toolDescription`) asks for

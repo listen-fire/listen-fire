@@ -133,7 +133,7 @@ core:
 - A module you add and do not connect is refused before any run. The message starts with what is missing and gives the command to run: `the models role's module models=@lf/anthropic has no value for its setting api_key (Anthropic API key): run listen-fire connect models=@lf/anthropic (or set LF_SECRET__<ENTRY>__API_KEY on an entry whose module is models=@lf/anthropic) (ROLE_MODULE_NOT_READY)`. It is refused only when the project asks a model, which is when one of these holds:
   - a program has an `extract` or `extractOne`;
   - the judge declares `models`;
-  - a program imports a plugin that listen-fire runs as its own process.
+  - a program uses a module that declares `models` (an `lf-external.yaml` with `capabilities: [models]`, or a component whose manifest lists it).
 - A program that asks a model while nothing fills the slot is refused by `check` and before any run, at the line that asks: `named.mvt:15:10: this program asks a model (extractOne), and nothing fills the models role: listen-fire add models=@lf/anthropic, then listen-fire connect models=@lf/anthropic, and write core: { models: "@lf/anthropic" } (MODELS_ROLE_EMPTY)`. A program that asks no model runs without one.
 - A model call that passes its time limit (600 seconds) is failed with `the module did not answer within 600s`. The module's copy takes no new call, and the next call starts in a fresh copy. The request already sent goes on until the copy's other calls end, so a retry can run beside it for that long.
 - When a vendor reports no token counts for a call, its usage and cost read zero, and its answer is kept.
