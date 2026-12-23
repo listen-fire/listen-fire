@@ -160,7 +160,9 @@ impl Checker<'_> {
                 );
             }
             Resolution::Unknown => {
-                if self.catalog.adapter(name).is_some() {
+                if let Some(message) = self.unknown_package_member(name) {
+                    self.report(codes::V5_UNKNOWN_MEMBER, message, span);
+                } else if self.catalog.adapter(name).is_some() {
                     let message = format!(
                         "'{name}' is an adapter, not a connection — connect it and name the connection first: {}{}",
                         self.connect_lines(name),
@@ -447,6 +449,9 @@ impl Checker<'_> {
         let (head, member) = written.split_once('.')?;
         let members = self.packages.get(head)?;
         let names: Vec<String> = members.iter().map(|m| m.name.clone()).collect();
+        if names.iter().any(|name| name == member) {
+            return None;
+        }
         let hint = crate::families::calls::closest_by_edit_distance(member, &names).map(|n| format!(" — did you mean `{n}`?")).unwrap_or_default();
         let listed = names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ");
         Some(format!("`{head}` has no member `{member}` (its members: {listed}){hint}"))

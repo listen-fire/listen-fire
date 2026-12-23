@@ -747,6 +747,75 @@ impl Checker<'_> {
         Some(movement_parser::catalog::packages::member_local(&name.text, &property.text))
     }
 
+    /// `web.fetchUrl` read, not called: the package's member as the one
+    /// dotted name its import binds it to, so it is read as a name is (a
+    /// function's value, `function_as_value`). As for a call, the head is a
+    /// package only when no local binding has its name.
+    pub fn package_member_named(&self, head: &str, member: &str, scope: ScopeId) -> Option<String> {
+        (self.packages.contains_key(head) && matches!(self.scopes.resolve(scope, head), Resolution::Unknown))
+            .then(|| movement_parser::catalog::packages::member_local(head, member))
+    }
+
+    /// A function named where one is handed (`map(xs, f)`, `all(f)`): a
+    /// dotted name is a package's member only where its head is a package
+    /// (`package_member_named`).
+    pub fn resolve_named_function(&self, written: &str, scope: ScopeId) -> Resolution {
+        match written.split_once('.') {
+            Some((head, member)) if self.package_member_named(head, member, scope).is_none() => Resolution::Unknown,
+            _ => self.scopes.resolve(scope, written),
+        }
+    }
+
+    /// The slot's expression, each package member it reads as a value read
+    /// as the name it is bound to (`read_package_members`).
+    pub fn scoped_expression(&self, slot: &ExprSlot, scope: ScopeId) -> Result<Expression, SlotError> {
+        let mut expr = crate::slots::expression_of_slot(slot)?;
+        self.read_package_members(&mut expr, scope);
+        Ok(expr)
+    }
+
+    /// `expr` with each package member it reads as a value written as the
+    /// name the member is bound to (`package_member_named`).
+    pub fn read_package_members(&self, expr: &mut Expression, scope: ScopeId) {
+        use movement_parser::lowering::expression::{ListElement, ObjectMember};
+        if let Expression::Traverse { alias_root: Some(head), steps, expression, optional: false } = &*expr
+            && steps.is_empty()
+            && let Expression::Property { property_type_id, field_only: false } = expression.as_ref()
+            && let Some(name) = self.package_member_named(head, property_type_id, scope)
+        {
+            *expr = Expression::Property { property_type_id: name, field_only: false };
+            return;
+        }
+        let each = |e: &mut Expression| self.read_package_members(e, scope);
+        match expr {
+            Expression::List { elements } => elements.iter_mut().for_each(|element| match element {
+                ListElement::Expression(e) => each(e),
+                ListElement::Spread(spread) => each(&mut spread.expression),
+            }),
+            Expression::Object { entries } => entries.iter_mut().for_each(|entry| match entry {
+                ObjectMember::Entry { value, .. } => each(value),
+                ObjectMember::Spread(spread) => each(&mut spread.expression),
+            }),
+            Expression::Arithmetic { left, right, .. } | Expression::Compare { left, right, .. } => {
+                each(left);
+                each(right);
+            }
+            Expression::Logical { operands: parts, .. } | Expression::Concat { parts } | Expression::Function { args: parts, .. } => parts.iter_mut().for_each(each),
+            Expression::Not { expression } | Expression::Negate { expression } | Expression::Field { expression, .. } => each(expression),
+            Expression::Conditional { condition, then, else_ } => {
+                each(condition);
+                each(then);
+                each(else_);
+            }
+            Expression::At { expression, index } => {
+                each(expression);
+                each(index);
+            }
+            // A walk's filters and its reads are fields of what it lands on.
+            _ => {}
+        }
+    }
+
     /// `hoistNestedCalls`: each call the engine runs inside the slot is
     /// checked as the right-hand side of a binding to a name only the engine
     /// spells, and the slot comes back reading those names in the calls'
@@ -1060,8 +1129,15 @@ fn arm_of(arg: &CallArg, spelling: &str) -> Result<ArmExpression, String> {
         CallArg::Expr { expr, .. } => {
             let raw = expr.raw.trim();
             let units: Vec<u16> = raw.encode_utf16().collect();
+            // A package's member is named by the one dotted name its import
+            // binds (`web.fetchUrl`); whether the head is a package is the
+            // scope's to say (`Checker::resolve_named_function`).
+            let member = |end: usize| (units.get(end) == Some(&u16::from(b'.'))).then(|| movement_parser::scan::scan_name(&units, end + 1)).flatten();
             match movement_parser::scan::scan_name(&units, 0) {
                 Some((name, end)) if end == units.len() => Ok(ArmExpression::Ref { name, span: expr.span }),
+                Some((head, end)) if let Some((member, end)) = member(end) && end == units.len() => {
+                    Ok(ArmExpression::Ref { name: movement_parser::catalog::packages::member_local(&head, &member), span: expr.span })
+                }
                 _ => Err(format!("The function for '{spelling}' is a function's name, or a closure (`(x) => {{ … }}`) — not the expression '{raw}'")),
             }
         }
@@ -2222,13 +2298,21 @@ impl Checker<'_> {
     /// is a closure like any other, as a TypeScript function
     /// declaration is — its parameters and what calling it returns. One type
     /// per declaration once its body is known; while that body is still
-    /// being walked, the type is worked out afresh at each read.
+    /// being walked, the type is worked out afresh at each read. A plugin is
+    /// a function whose body a module provides: its value is its signature.
     pub fn function_as_value(&mut self, id: SymbolId) -> Option<crate::types::position::ClosureType> {
-        if self.scopes.symbol(id).kind != SymbolKind::Movement {
-            return None;
-        }
         if let Some(known) = self.function_values.get(&id) {
             return Some(known.clone());
+        }
+        match self.scopes.symbol(id).kind {
+            SymbolKind::Movement => {}
+            SymbolKind::Plugin => {
+                let name = self.scopes.symbol(id).name.clone();
+                let closure = self.plugin_function(id, &name)?;
+                self.function_values.insert(id, closure.clone());
+                return Some(closure);
+            }
+            _ => return None,
         }
         let params = self.movement_declared_params(id).unwrap_or_default();
         let returns = self.movement_return(id);
@@ -2260,9 +2344,7 @@ impl Checker<'_> {
     pub fn type_function_values<'n>(&mut self, names: impl IntoIterator<Item = &'n str>, span: Span, scope: ScopeId) {
         for name in names {
             self.record_callable_named(name, span, scope);
-            if let Resolution::Found(id) = self.scopes.resolve(scope, name)
-                && self.scopes.symbol(id).kind == SymbolKind::Movement
-            {
+            if let Resolution::Found(id) = self.scopes.resolve(scope, name) {
                 self.function_as_value(id);
             }
         }
@@ -2325,6 +2407,10 @@ impl Checker<'_> {
             let row = self.closure_row(id);
             self.absorb(row);
             let Some(closure) = self.called_closure(id) else { return (Takes::default(), ReturnShape::default()) };
+            // A plugin held in a name waits as its call does.
+            self.absorb_suspend(closure.candidates().iter().any(|candidate| {
+                matches!(&candidate.origin, crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } if effects.suspend == Some(true))
+            }));
             let wire = closure.candidates().iter().any(|candidate| candidate.origin.crosses_to_a_module());
             let (params, by_position) = self.closure_call_params(call, &closure, scope);
             return (Takes { params: Some(params), wire, by_position }, closure.returns);

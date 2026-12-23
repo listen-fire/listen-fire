@@ -50,7 +50,7 @@ fn an_arm_is_one_member_deep() {
 
 #[test]
 fn a_package_member_is_a_list_operations_function_in_a_statement_and_inside_an_expression() {
-    let tree = statements("m = map(xs, web.fetchUrl)\nn = len(map(xs, web.fetchUrl))\n");
+    let tree = statements("m = map(xs, web.fetchUrl)\nn = count(map(xs, web.fetchUrl))\n");
     assert_eq!(tree[0]["value"]["call"]["args"][1]["expr"]["raw"], json!("web.fetchUrl"), "{}", tree[0]);
     assert!(tree[1]["value"].to_string().contains("map(xs, web.fetchUrl)"), "{}", tree[1]);
 }

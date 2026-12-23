@@ -4,6 +4,8 @@
 //! and against its twin function (`twin(amount, base, options?)`), both
 //! called `twin`, in programs that differ only in the line that brings
 //! `twin` in: the diagnostics, codes, words, places and fixes, are equal.
+//! A plugin held in a name is the same function value its twin is, so a
+//! call through the name is told what a call through the twin's name is.
 //! What only a plugin has is what crossing to a module asks of a value.
 
 #[path = "support/sides.rs"]
@@ -52,6 +54,7 @@ fn places(setup: &str, call: &str) -> Vec<(&'static str, String)> {
         ("a statement", format!("{head}\n{setup}  x = {call}\n  return 1\n}}\n")),
         ("nested in an expression", format!("{head}\n{setup}  x = {call} + 1\n  return x\n}}\n")),
         ("inside a closure's body", format!("{head}\n{setup}  g = (k: <number>) => {call}\n  return g(1)\n}}\n")),
+        ("through a value", format!("{head}\n{setup}  v = twin\n  x = {}\n  return 1\n}}\n", call.replacen("twin(", "v(", 1))),
     ]
 }
 
@@ -200,4 +203,15 @@ fn options_are_an_ordinary_argument() {
         assert_eq!(codes(&research(body)), Vec::<&str>::new(), "{body}");
     }
     assert_eq!(codes(&pdf("  doc = pdf.render(t, {})")), Vec::<&str>::new());
+}
+
+#[test]
+fn what_crosses_to_a_module_through_a_value_is_held_as_a_direct_call_is() {
+    let told = |said: Said| said.into_iter().filter(|(_, error, ..)| *error).map(|(code, _, message, ..)| (code, message.replace("'v'", "'twin'"))).collect::<Vec<_>>();
+    for call in ["twin(n, { a: 1 })", "twin(n, t, { note: { a: 1 } })", "twin(n, t, { note: { a: 1 }, round: t })"] {
+        let direct = told(plugin_said("", call));
+        let through = told(said(&format!("{PLUGIN}\n{}", places("", call)[3].1)));
+        assert!(!direct.is_empty(), "{call}");
+        assert_eq!(through, direct, "{call}");
+    }
 }

@@ -604,18 +604,25 @@ fn a_plugin_as_an_extraction_s_stage_is_refused_and_no_entry_is_complete() {
 }
 
 #[test]
-fn a_plugin_named_as_a_value_is_refused_and_no_entry_is_complete() {
+fn a_plugin_named_as_a_value_counts_by_its_declared_effects() {
     let catalog = named_plugins_catalog();
-    for plugin in ["writesLedger", "waitsADay", "saysNothing"] {
+    for (plugin, declared) in [
+        ("writesLedger", Some(json!({ "suspends": false, "writes": ["ledger"], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": true }))),
+        ("waitsADay", Some(json!({ "suspends": true, "writes": [], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": true }))),
+        ("saysNothing", None),
+    ] {
         let source = format!(
             "{NAMED_PLUGINS}function direct(t: <text>): <text> {{\n  f = {plugin}\n  return f(t)\n}}\n\nfunction mapped(xs: <text[]>) {{\n  s = map(xs, {plugin})\n}}\n\nfunction aliased(t: <text>): <text> {{\n  h = (u: <text>) => {{\n    f = {plugin}\n    return f(u)\n  }}\n  g = h\n  return g(t)\n}}\n"
         );
         let answer = answer(&source, &catalog, true);
-        assert_eq!(error_codes(&answer), ["MOV_CALL_NOT_MOVEMENT", "MOV_COMBINATOR_ARM_NOT_FUNCTION", "MOV_CALL_NOT_MOVEMENT"], "{plugin}");
+        assert_eq!(error_codes(&answer), Vec::<String>::new(), "{plugin}");
         let list = answer["functions"].as_array().unwrap();
         assert_eq!(list.len(), 3, "{plugin}: {list:?}");
         for f in list {
-            assert_eq!(f["effects"]["complete"], json!(false), "{plugin}: {f}");
+            match &declared {
+                Some(row) => assert_eq!(&f["effects"], row, "{plugin}: {f}"),
+                None => assert_eq!(f["effects"]["complete"], json!(false), "{plugin}: {f}"),
+            }
         }
     }
 }

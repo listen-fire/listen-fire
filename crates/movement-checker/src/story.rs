@@ -127,10 +127,11 @@ pub(crate) enum CalleeRow {
     Movement(SymbolId),
     /// A function whose body is not visible, and the row it declares.
     Declared(DeclaredEffectRow),
-    /// A value that holds a closure: where each closure it may hold is
-    /// written (`None`: typed by an annotation, as a parameter is). A
-    /// function declared with a name is written at its declaration.
-    Closure { written: Vec<Option<crate::types::position::WrittenAt>> },
+    /// A value that holds a closure: where each closure it may hold comes
+    /// from. A function declared with a name is written at its declaration;
+    /// a plugin does what it declares; a closure typed only by an annotation,
+    /// as a parameter is, is not known.
+    Closure { origins: Vec<crate::types::position::ClosureOrigin> },
     /// Nothing the check could look inside.
     Unknown,
 }
@@ -490,8 +491,8 @@ impl Checker<'_> {
             SymbolKind::Movement => CalleeRow::Movement(id),
             SymbolKind::Plugin => self.plugin_spec_of(id, callee).and_then(|spec| spec.effects).map_or(CalleeRow::Unknown, CalleeRow::Declared),
             _ if self.calls_closure(symbol) => {
-                let written = self.called_closure(id).map_or_else(|| vec![None], |closure| closure.candidates().iter().map(|c| c.origin.written_at().cloned()).collect());
-                CalleeRow::Closure { written }
+                let origins = self.called_closure(id).map_or_else(|| vec![crate::types::position::ClosureOrigin::Typed], |closure| closure.candidates().iter().map(|c| c.origin.clone()).collect());
+                CalleeRow::Closure { origins }
             }
             _ => CalleeRow::Unknown,
         }
@@ -1066,13 +1067,21 @@ pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording, rows_f
                     CalleeRow::Declared(declared) => row.absorb(&Row::declared(declared)),
                     // A closure written in this function is counted where
                     // it is written; one written anywhere else, or typed
-                    // only by an annotation, is not known here. A span is
-                    // a place only in its own file.
-                    CalleeRow::Closure { written } => {
-                        for at in written {
-                            let Some(at) = at else {
-                                row.partial = true;
-                                continue;
+                    // only by an annotation, is not known here; a plugin
+                    // does what it declares. A span is a place only in its
+                    // own file.
+                    CalleeRow::Closure { origins } => {
+                        for origin in origins {
+                            let at = match origin {
+                                crate::types::position::ClosureOrigin::Written(at) => at,
+                                crate::types::position::ClosureOrigin::Plugin { effects: Some(declared), .. } => {
+                                    row.absorb(&Row::declared(declared));
+                                    continue;
+                                }
+                                crate::types::position::ClosureOrigin::Plugin { effects: None, .. } | crate::types::position::ClosureOrigin::Typed => {
+                                    row.partial = true;
+                                    continue;
+                                }
                             };
                             let same_file = at.file.as_deref() == function.file;
                             match movements.iter().find(|m| m.file == at.file.as_deref() && m.span == at.span) {

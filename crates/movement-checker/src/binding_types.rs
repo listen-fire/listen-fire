@@ -72,7 +72,7 @@ impl Checker<'_> {
     /// type cannot say; nothing reported.
     #[allow(dead_code)] // the families' entry point; none reads it yet
     pub fn type_of_slot(&self, slot: &ExprSlot, scope: ScopeId) -> Option<(Expression, Option<Ty>, Option<Ty>)> {
-        let expr = expression_of_slot(slot).ok()?;
+        let expr = self.scoped_expression(slot, scope).ok()?;
         let env = self.typing_env(scope);
         let mut typing = Typing::new(&env, slot.span);
         let ty = typing.infer(&expr);
@@ -173,7 +173,7 @@ impl Checker<'_> {
         if let Some((_, hoisted)) = self.nested_call_rewrite(slot, scope) {
             return self.type_of_bound_slot(&hoisted, scope, holds_value);
         }
-        let expr = expression_of_slot(slot).ok()?;
+        let expr = self.scoped_expression(slot, scope).ok()?;
         let env = self.typing_env(scope);
         let mut typing = Typing::new(&env, slot.span);
         // A walk that holds one record, or none, binds the landing as a
@@ -301,6 +301,8 @@ impl Checker<'_> {
             let symbol = self.scopes.symbol(id);
             if symbol.kind == SymbolKind::Movement {
                 shapes.push(self.movement_return(id));
+            } else if symbol.kind == SymbolKind::Plugin {
+                shapes.push(self.function_as_value(id)?.returns);
             } else if let Some(Position::Closure(closure)) = &symbol.types.pos {
                 shapes.push(closure.returns.clone());
             } else {

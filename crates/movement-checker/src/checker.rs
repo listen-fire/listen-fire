@@ -853,7 +853,7 @@ impl<'c> Checker<'c> {
         if let Some(hoisted) = self.hoist_nested_calls(slot, scope) {
             return self.check_expr_slot_with(&hoisted, scope, options);
         }
-        let parsed = match expression_of_slot(slot) {
+        let parsed = match self.scoped_expression(slot, scope) {
             Ok(parsed) => parsed,
             Err(error) => {
                 // The lowering's refusal of `exists(…)` of a value that is
