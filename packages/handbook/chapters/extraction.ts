@@ -146,7 +146,7 @@ map(detailed, (d) => {
 })
 \`\`\`
 
-- A plugin is imported (\`import { fetchUrl } from plugins\`) and called as a function is: its required input by position, any other in one settings record last (\`research(c.name, { context: m.Subject })\`). It returns a value: \`fetchUrl\` the page's text, \`research\` a record read by name (\`more.summary\`, \`more.dossier\`). Anything it found nothing for is absent, so give it a fallback with \`??\` before it goes into content. Each plugin's own chapter (\`plugin:…\`) says what it takes and returns.
+- A plugin is imported (\`import { fetchUrl } from plugins\`) and called as a function is: its required input by position, then an optional record of options (\`research(c.name, { context: m.Subject })\`). A plugin is a value too: \`pages = map(sites, fetchUrl)\`. It returns a value: \`fetchUrl\` the page's text, \`research\` a record read by name (\`more.summary\`, \`more.dossier\`). Anything it found nothing for is absent, so give it a fallback with \`??\` before it goes into content. Each plugin's own chapter (\`plugin:…\`) says what it takes and returns.
 - \`graph<Detailed> { ...c, ...details }\` copies the record and then its detail as a snapshot you can walk and write from; the declaration decides which fields, and a nested node is followed through the record's edge of the same name. A later field wins.
 - \`details\` may be absent, so a field only it supplies may be too. A required field fed from it is refused when you save: declare it \`<text | null>\`, or write it after the spread with a fallback (\`summary: details?.summary ?? ""\`).
 - \`{ ...c, ...details }\` builds a dict instead, read with a dot. Use it when nothing needs to walk the result.

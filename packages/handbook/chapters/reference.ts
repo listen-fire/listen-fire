@@ -10,7 +10,7 @@ A terse lookup, not a lesson. The teaching chapters explain *why*; this one is f
 ### top-level
 
 \`\`\`
-import { fetchUrl } from plugins              # functions the platform ships, called by position, settings last
+import { fetchUrl } from plugins              # functions the platform ships, called by position, options last
 import { \`Log Lead\`, Lead } from "lib/intake"  # exported declarations, by file path
 import { \`Files Out\` as send } from "lib/out"  # rename on import with: as
 
@@ -31,7 +31,7 @@ listen to inbox-[e:Emails WHERE e.Key == "intake"]-> fire Intake { … }  # the 
 \`Log Lead\`(graph<Lead> { Name: msg.Subject })  # call a function; arguments are positional
 doc = \`Email To Doc\`(msg)                      # a call's value: what the callee returned
 fire \`Log Lead\`(lead)                           # start a new run of a top level function on the text the project holds now; this run carries on
-function \`Label\`(name: <text>, tags: <text[]>, cfg: <{ prefix: text, suffix?: text }>) { … }   # value parameters; convention: data, then a function, then a settings record last
+function \`Label\`(name: <text>, tags: <text[]>, cfg?: <{ prefix: text, suffix?: text }>) { … }   # value parameters; convention: data, then a function, then options last; \`?:\` lets a caller leave the last one out
 msg = graph<Message> { Body: m.Body, Files: m-[a:Attachments]-> { Name: a.Name } }   # a record built in memory, checked against a declared shape
 return { title: msg.Subject, n: 2 }            # hand a value out of a body — several results in one dict or graph
 f = (day: <date>) => { … }                     # a closure: a body run later, holding what was in scope here
@@ -228,7 +228,7 @@ A call stays in the run and its saved text. \`fire Name(args)\` starts a new run
 companies = extract([msg.Body, ...msg-[a:Attachments]->.File], Company, { tier: "careful" })   # a list of Company records
 details   = extractOne([...content, Json.stringify(c)], CompanyDetail, { tier: "careful" })   # the single record, or absent
 people    = extract(content, node Person: "each person named" { name: <text> "their name" })   # a shape written in place
-page      = fetchUrl(c.website)                                                              # a plugin: by position, settings last; absent when it finds nothing
+page      = fetchUrl(c.website)                                                              # a plugin: by position, options last; absent when it finds nothing
 \`\`\`
 
 Content is a list (shared content first, record-specific content last, so repeated calls hit the prompt cache); the shape is a declared \`node\`; settings are \`tier\` (\`"quick"\` / \`"careful"\` / \`"thorough"\`), \`model\`, \`effort\`. The description carries cardinality ("the company" = one; "each company" = all). \`map(…, f, { initialConcurrency: 1 })\` warms the cache before the fan-out. An extraction writes nothing — writes are separate statements.
