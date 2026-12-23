@@ -133,7 +133,7 @@ export type StoryNode = { span: Span; scope: number } & (
   | { kind: 'extract'; binding?: string; node?: StoryExtractNode }
   /** `argParams[i]` is null for an argument past the callee's last parameter. */
   | { kind: 'call'; binding?: string; callee: string; isMovement: boolean; argParams?: Array<string | null> }
-  /** `fire Name(…)`: starts a run of its own, binds nothing, and adds nothing to the caller's effects. */
+  /** `fire Name(…)`: starts a run of its own and binds nothing; the caller's effects name it under `fires` and take on nothing it does. */
   | { kind: 'fire'; callee: string; argParams?: Array<string | null> }
   | { kind: 'callReading'; reading: StoryCallReading }
   | (StoryWalk & { kind: 'traversal'; from?: 'graph' | 'result' })
