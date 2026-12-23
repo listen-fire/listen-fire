@@ -1,0 +1,141 @@
+//! A last parameter written `name?` may be left out: the engine binds it
+//! absent, wherever a function is called. The checker's word on such a
+//! program is not asked here (the host answers the check with no findings),
+//! so these hold the engine to the binding alone.
+
+use serde_json::{Value as Json, json};
+
+use crate::executor::Step;
+
+const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
+
+const F: &str = "function f(a: <text>, o?: <number>): <text> {\n  return o == null ? \"none\" : \"some\"\n}\n";
+
+fn text(value: &str) -> Json {
+    json!(["o", [["kind", "value"], ["value", value]]])
+}
+
+struct Ran {
+    done: Json,
+    fired: Vec<Json>,
+}
+
+/// `entry` run from `args`, with `runs.fire` served; every fire is kept.
+fn run(source: &str, entry: &str, args: Vec<Json>) -> Ran {
+    let input = json!({
+        "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": ["runs.fire"],
+        "now": "2026-12-23T12:00:00.000Z", "event": null, "movementName": entry, "recordsReturned": true, "args": args,
+        "recording": { "level": "none" }, "catalog": serde_json::from_str::<Json>(CATALOG).unwrap(),
+    });
+    let mut segment = crate::begin(&input.to_string()).unwrap();
+    let mut fired = Vec::new();
+    let mut step = segment.start().unwrap();
+    loop {
+        match step {
+            Step::Done(done) => return Ran { done, fired },
+            Step::Pending(pending) => {
+                let request = pending.into_iter().next().expect("a request to answer");
+                let value = match (request.family, request.method.as_str()) {
+                    ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+                    ("control.cancel", _) => json!({ "value": false }),
+                    ("trace", "append") => json!({}),
+                    ("runs", "fire") => {
+                        fired.push(request.args.clone());
+                        json!({ "value": { "run": "r2" } })
+                    }
+                    other => panic!("unexpected {other:?}"),
+                };
+                let answer = crate::read_answer(&value.to_string()).unwrap();
+                step = segment.answer(request.id, answer).unwrap();
+            }
+        }
+    }
+}
+
+fn returned(source: &str) -> Json {
+    let ran = run(source, "Go", vec![]);
+    ran.done["result"].get("returned").cloned().unwrap_or_else(|| panic!("no value returned: {}", ran.done))
+}
+
+#[test]
+fn a_call_that_leaves_out_the_optional_last_argument_binds_it_absent() {
+    assert_eq!(returned(&format!("{F}function Go(): <text> {{\n  return f(\"a\")\n}}\n")), json!("none"));
+}
+
+#[test]
+fn a_call_that_gives_the_optional_last_argument_binds_it() {
+    assert_eq!(returned(&format!("{F}function Go(): <text> {{\n  return f(\"a\", 2)\n}}\n")), json!("some"));
+}
+
+#[test]
+fn a_closure_value_with_an_optional_last_parameter_is_called_with_fewer_arguments() {
+    let source = "function Go(): <text> {\n  g = (a, o?) => { return o == null ? \"none\" : \"some\" }\n  return g(\"a\")\n}\n";
+    assert_eq!(returned(source), json!("none"));
+    let source = source.replace("g(\"a\")", "g(\"a\", 1)");
+    assert_eq!(returned(&source), json!("some"));
+}
+
+#[test]
+fn a_function_typed_parameter_is_called_with_fewer_arguments() {
+    let source = format!(
+        "{F}function apply(h: <(a: <text>, o?: <number>) => <text>>): <text> {{\n  return h(\"a\")\n}}\nfunction Go(): <text> {{\n  return apply(f)\n}}\n"
+    );
+    assert_eq!(returned(&source), json!("none"));
+    let source = "function apply(h: <(a: <text>, o?: <number>) => <text>>): <text> {\n  return h(\"a\")\n}\nfunction Go(): <text> {\n  g = (a, o?) => { return o == null ? \"none\" : \"some\" }\n  return apply(g)\n}\n";
+    assert_eq!(returned(source), json!("none"));
+}
+
+#[test]
+fn a_collection_function_binds_its_optional_last_parameter_absent_and_shifts_no_member_into_it() {
+    let source = "function Go(): <text[]> {\n  g = (x, y?) => { return y == null ? \"none\" : \"some\" }\n  return map([\"a\", \"b\"], g)\n}\n";
+    assert_eq!(returned(source), json!(["l", ["none", "none"]]));
+    let source = "function Go(): <text[]> {\n  return map([\"a\", \"b\"], (x, y?) => { return y == null ? \"none\" : \"some\" })\n}\n";
+    assert_eq!(returned(source), json!(["l", ["none", "none"]]));
+}
+
+#[test]
+fn a_reduce_function_with_an_optional_third_parameter_binds_it_absent() {
+    let source = "function Go(): <text> {\n  return reduce([\"a\", \"b\"], (acc, x, y?) => { return y == null ? \"${acc}${x}\" : \"?\" }, \"\")\n}\n";
+    assert_eq!(returned(source), json!("ab"));
+}
+
+#[test]
+fn a_fire_that_leaves_out_the_optional_last_argument_runs_and_sends_the_arguments_given() {
+    let source = format!("{F}function Go() {{\n  fire f(\"a\")\n}}\n");
+    let ran = run(&source, "Go", vec![]);
+    assert!(ran.done.get("result").is_some(), "{}", ran.done);
+    assert_eq!(ran.fired.len(), 1, "{:?}", ran.fired);
+    let sent = &ran.fired[0]["args"];
+    assert_eq!(sent.as_array().map(Vec::len), Some(1), "{sent}");
+}
+
+#[test]
+fn a_run_started_with_one_argument_for_a_function_whose_last_parameter_is_optional_runs() {
+    let ran = run(F, "f", vec![text("a")]);
+    assert_eq!(ran.done["result"]["returned"], json!("none"), "{}", ran.done);
+    let ran = run(F, "f", vec![text("a"), json!(["o", [["kind", "value"], ["value", 2]]])]);
+    assert_eq!(ran.done["result"]["returned"], json!("some"), "{}", ran.done);
+}
+
+#[test]
+fn too_few_required_arguments_still_fail_the_run() {
+    let ran = run(&format!("{F}function Go(): <text> {{\n  return f()\n}}\n"), "Go", vec![]);
+    let failure = ran.done.to_string();
+    assert!(failure.contains("MOVENG_RUNTIME") && failure.contains("takes"), "{failure}");
+    let ran = run(F, "f", vec![]);
+    let failure = ran.done.to_string();
+    assert!(failure.contains("MOVENG_RUNTIME") && failure.contains("takes"), "{failure}");
+    let source = "function Go(): <text> {\n  g = (a, o?) => { return \"x\" }\n  return g()\n}\n";
+    assert!(run(source, "Go", vec![]).done.to_string().contains("MOVENG_RUNTIME"));
+}
+
+#[test]
+fn a_fire_is_judged_to_fit_with_the_optional_last_argument_left_out_and_not_with_a_required_one_left_out() {
+    let target = crate::fire::FireTarget { source: F, function: "f", exported: false };
+    let catalog = crate::embed::Catalog::from_json(CATALOG).unwrap();
+    let arrived = |args: Vec<Json>| crate::fire::fire_fits(&target, catalog.snapshot(), &args);
+    let verdict = arrived(vec![text("a")]);
+    assert!(!matches!(&verdict, Err(crate::fire::FireRefusal::Misfit(m)) if m.contains("arguments, and")), "{verdict:?}");
+    let verdict = arrived(vec![]);
+    assert!(matches!(&verdict, Err(crate::fire::FireRefusal::Misfit(m)) if m.contains("takes 1 to 2 arguments, and 0 arrived")), "{verdict:?}");
+}

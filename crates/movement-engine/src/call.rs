@@ -22,11 +22,12 @@
 
 use std::rc::Rc;
 
-use movement_parser::ast::{CallArg, CallStatement, MovementDeclaration, ParamTypeRef, Statement};
+use movement_parser::ast::{CallArg, CallStatement, MovementDeclaration, MovementParam, ParamTypeRef, Statement};
 
 use crate::bindings::{Binding, MovementRef, Scope};
 use crate::program;
 use crate::flow::Boundary;
+use crate::js::Js;
 use crate::run::{Address, Failure, Flow, Run, Stop};
 use crate::trace::TraceEntry;
 
@@ -103,13 +104,13 @@ impl Run<'_> {
             };
             let (declaration, body_path) = declaration;
             self.enter_call(&declaration.name)?;
-            if call.args.len() != declaration.params.len() {
+            if !arity_fits(&declaration.params, call.args.len()) {
                 return Err(Stop::Thrown(Failure::engine(
                     "MOVENG_RUNTIME",
                     format!(
                         "'{}' takes {} argument(s), got {} — the checker should have caught this",
                         declaration.name,
-                        declaration.params.len(),
+                        takes(&declaration.params),
                         call.args.len()
                     ),
                 )));
@@ -196,10 +197,10 @@ impl Run<'_> {
             let positional = call.args.first().is_some_and(|arg| arg.name().is_none());
             let kept = if positional && call.args.len() > params.len() { params.len() } else { call.args.len() };
             let (args, extra) = call.args.split_at(kept);
-            if args.len() != params.len() {
+            if !arity_fits(params, args.len()) {
                 return Err(Stop::Thrown(Failure::engine(
                     "MOVENG_RUNTIME",
-                    format!("'{}' takes {} argument(s), got {} — the checker should have caught this", call.callee, params.len(), call.args.len()),
+                    format!("'{}' takes {} argument(s), got {} — the checker should have caught this", call.callee, takes(params), call.args.len()),
                 )));
             }
             let entries = self.parameter_entries(&closure.code.path, params.len()).await?;
@@ -436,14 +437,43 @@ impl Run<'_> {
     }
 }
 
+/// A parameter written `name?` and left out is absent, as a null the
+/// program reads with `== null` or `??`.
+pub(crate) fn absent_binding() -> Binding {
+    crate::record::bind_value(Js::Null, Some(crate::env::Trail::default()), false)
+}
+
+/// How many arguments a call must give: all the parameters, but an optional
+/// last one.
+pub(crate) fn required_count(params: &[MovementParam]) -> usize {
+    params.len() - usize::from(params.last().is_some_and(|last| last.optional))
+}
+
+/// Whether `given` arguments fill the parameters: every required one, no
+/// more than are declared.
+pub(crate) fn arity_fits(params: &[MovementParam], given: usize) -> bool {
+    (required_count(params)..=params.len()).contains(&given)
+}
+
+/// The count a call is told it needs, as "2" or "1 to 2".
+pub(crate) fn takes(params: &[MovementParam]) -> String {
+    match required_count(params) {
+        required if required == params.len() => required.to_string(),
+        required => format!("{required} to {}", params.len()),
+    }
+}
+
 /// What `argument_bindings` evaluated, one per parameter in the order the
-/// function declares them.
+/// function declares them; an optional last parameter nothing was given
+/// for is bound absent. Every caller that binds a function's parameters
+/// from the arguments it was given reads them through this.
 pub(crate) fn in_declared_order(declaration: &MovementDeclaration, evaluated: &[(String, Binding)]) -> Result<Vec<(String, Binding)>, Stop> {
     declaration
         .params
         .iter()
         .map(|param| match evaluated.iter().find(|(p, _)| *p == param.name) {
             Some((_, binding)) => Ok((param.name.clone(), binding.clone())),
+            None if param.optional => Ok((param.name.clone(), absent_binding())),
             None => Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
                 format!("'{}' call supplies no argument '{}' — the checker should have caught this", declaration.name, param.name),

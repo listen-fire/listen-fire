@@ -1346,10 +1346,10 @@ impl Run<'_> {
     /// The scope a fired function's body runs in: each parameter bound to
     /// its argument, rehydrated as a resume rehydrates what a park held.
     async fn bind_arguments(&self, movement: &MovementDeclaration, file: &Rc<Scope>, args: &[Json]) -> Result<Rc<Scope>, Stop> {
-        if args.len() != movement.params.len() {
+        if !crate::call::arity_fits(&movement.params, args.len()) {
             return Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
-                format!("'{}' takes {} parameters, and the run was started with {} arguments", movement.name, movement.params.len(), args.len()),
+                format!("'{}' takes {} parameters, and the run was started with {} arguments", movement.name, crate::call::takes(&movement.params), args.len()),
             )));
         }
         *self.file_scope.borrow_mut() = Some(file.clone());
@@ -1366,6 +1366,11 @@ impl Run<'_> {
             }
             let declared = Declared::at(movement_scope.written_in(), param.span.start);
             movement_scope.declare_at(param.name.clone(), self.rehydrate_foreign(&descriptor).await?, Some(declared));
+        }
+        // The optional last parameter a start left out is absent.
+        if let Some(left_out) = movement.params.get(args.len()) {
+            let declared = Declared::at(movement_scope.written_in(), left_out.span.start);
+            movement_scope.declare_at(left_out.name.clone(), crate::call::absent_binding(), Some(declared));
         }
         Ok(movement_scope)
     }

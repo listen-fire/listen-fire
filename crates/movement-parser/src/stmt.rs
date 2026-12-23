@@ -258,12 +258,15 @@ struct Scan<'s> {
     allow_eof: bool,
     /// `#`-comments are recognised at top level (off inside hop interiors).
     comments: bool,
+    /// The scan walks a parameter list, where `name?: <T>` is the optional
+    /// parameter's own spelling and not the write-field marker.
+    parameter_list: bool,
     context: String,
 }
 
 impl<'s> Scan<'s> {
     fn new(stops: &'s str, context: impl Into<String>) -> Self {
-        Self { stops, allow_eof: false, comments: true, context: context.into() }
+        Self { stops, allow_eof: false, comments: true, parameter_list: false, context: context.into() }
     }
 
     fn eof_ok(mut self) -> Self {
@@ -273,6 +276,11 @@ impl<'s> Scan<'s> {
 
     fn no_comments(mut self) -> Self {
         self.comments = false;
+        self
+    }
+
+    fn parameter_list(mut self) -> Self {
+        self.parameter_list = true;
         self
     }
 }
@@ -1083,7 +1091,7 @@ impl Parser {
             }
             // `?:` is never valid in expression text — it is the write-body
             // marker reached for outside a write body.
-            if c == unit('?') && self.is_at(1, ':') {
+            if c == unit('?') && self.is_at(1, ':') && !options.parameter_list {
                 return self.fail(self.code(ELVIS_MISUSE_FALLBACK, ELVIS_MISUSE));
             }
             // Identifiers are consumed whole so `IF`/`END` never match inside
@@ -3865,7 +3873,7 @@ impl Parser {
         let save = self.pos;
         let found = (|| {
             self.pos += 1;
-            self.scan_balanced(&Scan::new(")", "a closure's parameter list"))?;
+            self.scan_balanced(&Scan::new(")", "a closure's parameter list").parameter_list())?;
             self.pos += 1;
             self.parse_return_annotation()?;
             self.skip_all_ws();

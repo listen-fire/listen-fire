@@ -98,3 +98,57 @@ fn count_params_without_flag(value: &Value) -> usize {
         _ => 0,
     }
 }
+
+fn closure_of(source: &str) -> Value {
+    let tree = statements(source);
+    tree[0]["value"]["closure"].clone()
+}
+
+#[test]
+fn a_closure_s_typed_last_parameter_may_be_optional() {
+    let closure = closure_of("g = (a: <text>, o?: <number>) => { return 1 }\n");
+    assert_eq!(optional_flags(&closure["params"]), [false, true], "{closure}");
+    assert_eq!(closure["params"][1]["type"]["graph"], "number", "{closure}");
+}
+
+#[test]
+fn a_closure_s_optional_parameter_may_be_a_record_type() {
+    let closure = closure_of("g = (a: <text>, o?: <{ k?: text }>) => { return 1 }\n");
+    assert_eq!(optional_flags(&closure["params"]), [false, true], "{closure}");
+    assert_eq!(closure["params"][1]["type"]["kind"], "record", "{closure}");
+}
+
+#[test]
+fn a_typed_optional_closure_handed_in_place_as_an_argument() {
+    let source = "ys = map(xs, (x: <number>, o?: <number>) => x)\n";
+    let tree = statements(source);
+    assert!(tree.to_string().contains("\"optional\":true"), "{tree}");
+}
+
+#[test]
+fn a_typed_closure_refuses_an_optional_parameter_that_is_not_last() {
+    assert_eq!(
+        refused("g = (a?: <text>, b: <text>) => 1\n"),
+        "Only the last parameter may be optional ('?'): 'a' comes before 'b'"
+    );
+}
+
+#[test]
+fn the_set_if_empty_marker_in_a_write_is_still_read() {
+    let tree = statements("function f(c: <text>) {\n  write deduped-[:companies]-> { name: c, website ?: c }\n}\n");
+    assert!(tree.to_string().contains("fill") || tree.to_string().contains("Fill") || tree.to_string().contains("?:"), "{tree}");
+}
+
+#[test]
+fn the_set_if_empty_marker_is_refused_in_expression_text_and_a_graph_literal() {
+    assert!(refused("h = (a ?: b)\n").contains("set-if-empty"));
+    assert!(refused("h = graph<G> { a ?: 1 }\n").contains("merges into"));
+}
+
+#[test]
+fn a_choice_and_a_fallback_before_an_arrow_are_not_parameters() {
+    statements("h = (a ?? b)\n");
+    statements("h = (x ? y : z)\n");
+    statements("h = map(xs, (x) => (x ? 1 : 2))\n");
+    statements("h = map(xs, (x) => x ?? 2)\n");
+}

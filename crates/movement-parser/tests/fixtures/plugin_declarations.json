@@ -1,0 +1,366 @@
+{
+  "@lf/web": {
+    "vc_url_retrieval": {
+      "args": [
+        "email"
+      ],
+      "priced": true,
+      "argTypes": {
+        "text": "text",
+        "email": "text"
+      },
+      "effects": {
+        "reads": [
+          "the web"
+        ],
+        "ai": true
+      },
+      "fedArgs": [
+        {
+          "name": "text",
+          "required": true
+        }
+      ],
+      "output": {
+        "kind": "records",
+        "fields": {
+          "name": "text",
+          "url": "text",
+          "file": {
+            "kind": "maybeAbsent",
+            "of": "file"
+          },
+          "text": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          }
+        }
+      },
+      "description": "Discover, classify, and fetch URLs in a message. Emits one ephemeral Url record per fetched resource."
+    },
+    "fetch_url": {
+      "args": [
+        "url",
+        "email",
+        "password"
+      ],
+      "priced": true,
+      "argTypes": {
+        "url": "text",
+        "email": "text",
+        "password": "text"
+      },
+      "requiredArgs": [
+        "url"
+      ],
+      "effects": {
+        "reads": [
+          "the web"
+        ]
+      },
+      "output": {
+        "kind": "value",
+        "type": {
+          "kind": "maybeAbsent",
+          "of": "text"
+        }
+      },
+      "description": "Fetch one named URL and hand back its content. Emits a single ephemeral Url record."
+    },
+    "linkedin_enrichment": {
+      "args": [],
+      "priced": true,
+      "argTypes": {},
+      "effects": {
+        "reads": [
+          "the web"
+        ],
+        "ai": true
+      },
+      "fedByExtraction": true,
+      "output": {
+        "kind": "record",
+        "fields": {
+          "linkedin_url": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "linkedin_profile": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          }
+        }
+      },
+      "description": "For an identified person without a LinkedIn profile, find their profile — searching the web for it unless the person already carries the address — and attach the profile URL and page content."
+    },
+    "linkedin_research": {
+      "args": [
+        "url",
+        "context"
+      ],
+      "priced": true,
+      "argTypes": {
+        "url": "text",
+        "context": "text"
+      },
+      "requiredArgs": [
+        "url"
+      ],
+      "effects": {
+        "reads": [
+          "the web"
+        ],
+        "ai": true
+      },
+      "output": {
+        "kind": "record",
+        "fields": {
+          "activity_summary": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "activity_confidence": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "current_role": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "current_organisation": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "activity_sources": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "activity_text": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          }
+        }
+      },
+      "description": "From a LinkedIn profile address, research what that person is currently doing — their role, their organisation, and their recent public activity — and attach a summary, a confidence, the sources it rests on, and the passages found about them. Passages with no summary mean the research could not confirm anything beyond that text."
+    },
+    "web_research": {
+      "args": [
+        "name",
+        "context",
+        "website",
+        "linkedin"
+      ],
+      "priced": true,
+      "argTypes": {
+        "name": "text",
+        "context": "text",
+        "website": "text",
+        "linkedin": "text"
+      },
+      "requiredArgs": [
+        "name"
+      ],
+      "effects": {
+        "reads": [
+          "the web"
+        ],
+        "ai": true
+      },
+      "output": {
+        "kind": "record",
+        "fields": {
+          "website": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "text": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          }
+        }
+      },
+      "description": "Find a company's own website from its name and what a message said about it, and fetch it. Stands down for a record that already carries a link."
+    },
+    "research": {
+      "args": [
+        "name",
+        "context",
+        "questions",
+        "website",
+        "linkedin",
+        "url"
+      ],
+      "priced": true,
+      "argTypes": {
+        "name": "text",
+        "context": "text",
+        "questions": "text",
+        "website": "text",
+        "linkedin": "text",
+        "url": "text"
+      },
+      "requiredArgs": [
+        "name"
+      ],
+      "effects": {
+        "reads": [
+          "the web"
+        ],
+        "ai": true
+      },
+      "output": {
+        "kind": "record",
+        "fields": {
+          "summary": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "confidence": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "sources": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "website": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "linkedin": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          },
+          "dossier": {
+            "kind": "maybeAbsent",
+            "of": "text"
+          }
+        }
+      },
+      "description": "Research one person or company from whatever the record carries — a name, a line of context, a website, a profile address — and attach a dossier that answers what you ask, with its sources and a confidence."
+    },
+    "render": {
+      "args": [
+        "text",
+        "pageSize",
+        "margin",
+        "name"
+      ],
+      "priced": false,
+      "argTypes": {
+        "text": "text",
+        "pageSize": {
+          "kind": "enum",
+          "options": [
+            "a4",
+            "letter"
+          ]
+        },
+        "margin": "number",
+        "name": "text"
+      },
+      "requiredArgs": [
+        "text"
+      ],
+      "effects": {
+        "reads": [
+          "the web"
+        ]
+      },
+      "output": {
+        "kind": "value",
+        "type": "file"
+      },
+      "description": "Draw text or HTML as a PDF file with the host's browser. HTML keeps its layout; plain text is wrapped in a page. Refuses when the host has no browser."
+    }
+  },
+  "@lf/pdf": {
+    "render": {
+      "args": [
+        "text",
+        "pageSize",
+        "margin",
+        "name"
+      ],
+      "priced": false,
+      "argTypes": {
+        "text": "text",
+        "pageSize": {
+          "kind": "enum",
+          "options": [
+            "a4",
+            "letter"
+          ]
+        },
+        "margin": "number",
+        "name": "text"
+      },
+      "requiredArgs": [
+        "text"
+      ],
+      "effects": {},
+      "output": {
+        "kind": "value",
+        "type": "file"
+      },
+      "description": "Draw plain text as a PDF file. A character the default writer has no glyph for prints as \"?\", with a warning on the run."
+    }
+  },
+  "@lf/jev": {
+    "score": {
+      "args": [
+        "subject",
+        "question"
+      ],
+      "priced": true,
+      "argTypes": {
+        "subject": "json",
+        "question": "text"
+      },
+      "requiredArgs": [
+        "subject",
+        "question"
+      ],
+      "effects": {
+        "ai": true
+      },
+      "output": {
+        "kind": "value",
+        "type": "number"
+      },
+      "description": "How likely a statement about the subject is true, from 0 to 1, from Jev: a fast, cheap judge that answers with a probability and writes no text."
+    },
+    "classify": {
+      "args": [
+        "subject",
+        "labels",
+        "question"
+      ],
+      "priced": true,
+      "argTypes": {
+        "subject": "json",
+        "labels": {
+          "kind": "list",
+          "of": "text"
+        },
+        "question": "text"
+      },
+      "requiredArgs": [
+        "subject",
+        "labels",
+        "question"
+      ],
+      "effects": {
+        "ai": true
+      },
+      "output": {
+        "kind": "record",
+        "fields": {
+          "label": "text",
+          "confidence": "number"
+        }
+      },
+      "description": "Which of a few labels fits the subject, with how sure Jev is: a fast, cheap judge that picks one label and writes no text."
+    }
+  }
+}
