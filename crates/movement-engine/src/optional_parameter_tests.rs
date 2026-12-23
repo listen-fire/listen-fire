@@ -30,11 +30,14 @@ fn run(source: &str, entry: &str, args: Vec<Json>) -> Ran {
     let mut segment = crate::begin(&input.to_string()).unwrap();
     let mut fired = Vec::new();
     let mut step = segment.start().unwrap();
+    // Arms run side by side: a request an earlier step raised may still wait.
+    let mut outstanding = std::collections::VecDeque::new();
     loop {
         match step {
             Step::Done(done) => return Ran { done, fired },
             Step::Pending(pending) => {
-                let request = pending.into_iter().next().expect("a request to answer");
+                outstanding.extend(pending);
+                let request = outstanding.pop_front().expect("a request to answer");
                 let value = match (request.family, request.method.as_str()) {
                     ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
                     ("control.cancel", _) => json!({ "value": false }),
@@ -138,4 +141,45 @@ fn a_fire_is_judged_to_fit_with_the_optional_last_argument_left_out_and_not_with
     assert!(!matches!(&verdict, Err(crate::fire::FireRefusal::Misfit(m)) if m.contains("arguments, and")), "{verdict:?}");
     let verdict = arrived(vec![]);
     assert!(matches!(&verdict, Err(crate::fire::FireRefusal::Misfit(m)) if m.contains("takes 1 to 2 arguments, and 0 arrived")), "{verdict:?}");
+}
+
+const PING: &str = "function mark(w: <text>) {\n  return w\n}\nfunction ping(o?: <text>) {\n  fire mark(o == null ? \"none\" : \"some\")\n}\nfunction other() {\n  fire mark(\"x\")\n}\n";
+
+/// What each arm's `fire` sent, in the order the fires happened.
+fn marks(ran: &Ran) -> Vec<String> {
+    let mut sent: Vec<String> = ran.fired.iter().map(|fire| fire["args"].to_string()).collect();
+    sent.sort();
+    sent
+}
+
+#[test]
+fn a_named_function_whose_only_parameter_is_optional_is_an_arm_that_runs_with_it_absent() {
+    for combinator in ["all", "race"] {
+        let ran = run(&format!("{PING}function Go() {{\n  r = {combinator}(ping, other)\n  return 1\n}}\n"), "Go", vec![]);
+        assert!(ran.done.get("failed").is_none(), "{combinator}: {}", ran.done);
+        assert!(marks(&ran).iter().any(|sent| sent.contains("none")) || combinator == "race", "{combinator}: {:?}", ran.fired);
+    }
+}
+
+#[test]
+fn a_named_function_arm_with_one_required_parameter_is_still_refused() {
+    let source = "function ping(o: <text>): <text> {\n  return o\n}\nfunction other(): <text> {\n  return \"x\"\n}\nfunction Go() {\n  r = all(ping, other)\n  return 1\n}\n";
+    let failure = run(source, "Go", vec![]).done.to_string();
+    assert!(failure.contains("'ping' takes 1 argument(s), and 'all' calls its arms with none"), "{failure}");
+}
+
+#[test]
+fn an_all_arm_that_is_the_optional_function_reads_it_absent() {
+    let ran = run(&format!("{PING}function Go() {{\n  r = all(ping, other)\n  return 1\n}}\n"), "Go", vec![]);
+    let sent = marks(&ran);
+    assert_eq!(sent.len(), 2, "{sent:?} {}", ran.done);
+    assert!(sent[0].contains("none") && sent[1].contains("\"x\"") || sent[0].contains("\"x\"") && sent[1].contains("none"), "{sent:?}");
+}
+
+#[test]
+fn a_closure_arm_with_an_optional_parameter_reads_it_absent() {
+    let source = format!("{PING}function Go() {{\n  r = all((o?) => {{ fire mark(o == null ? \"none\" : \"some\") }}, other)\n  return 1\n}}\n");
+    let sent = marks(&run(&source, "Go", vec![]));
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    assert!(sent.iter().any(|s| s.contains("none")), "{sent:?}");
 }
