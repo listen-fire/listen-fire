@@ -563,3 +563,59 @@ fn a_plugin_called_inside_an_expression_counts() {
     let unknown = "import { `@test/judge` as j } from plugins\n\nfunction g(t: <text>): <boolean> {\n  return j.saysNothing(t) == true\n}\n";
     assert_eq!(effects(unknown, &judging_catalog(), "g")["complete"], json!(false));
 }
+
+// A plugin named without being called where it is written: as a stage of an
+// extraction, or as a value. Three plugins: one declares a write, one a wait,
+// one nothing.
+
+fn named_plugins_catalog() -> String {
+    let plugin = |effects: Option<Json>| {
+        let mut plugin = json!({ "args": ["t"], "priced": false, "requiredArgs": ["t"], "argTypes": { "t": "text" }, "output": { "kind": "value", "type": "text" } });
+        if let Some(effects) = effects {
+            plugin["effects"] = effects;
+        }
+        plugin
+    };
+    json!({
+        "adapters": {},
+        "credentials": {},
+        "plugins": { "writes_ledger": plugin(Some(json!({ "writes": ["ledger"] }))), "waits_a_day": plugin(Some(json!({ "suspend": true }))), "says_nothing": plugin(None) }
+    })
+    .to_string()
+}
+
+const NAMED_PLUGINS: &str = "import { writesLedger, waitsADay, saysNothing } from plugins\n\n";
+
+#[test]
+fn a_plugin_as_an_extraction_s_stage_is_refused_and_no_entry_is_complete() {
+    let catalog = named_plugins_catalog();
+    for plugin in ["writesLedger", "waitsADay", "saysNothing"] {
+        let stage = format!("found = extract from [t] through [{plugin}(t)] {{ summary: \"s\" }}");
+        let source = format!("{NAMED_PLUGINS}function direct(t: <text>) {{\n  {stage}\n}}\n\nfunction aliased(t: <text>) {{\n  h = () => {{\n    {stage}\n  }}\n  g = h\n  g()\n}}\n");
+        let answer = answer(&source, &catalog, true);
+        // The refusal is the only error: the stage's plugin is known and fits.
+        assert_eq!(error_codes(&answer), ["MOV_EXTRACT_KEYWORD_RETIRED", "MOV_EXTRACT_KEYWORD_RETIRED"], "{plugin}");
+        let list = answer["functions"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "{plugin}: {list:?}");
+        for f in list {
+            assert_eq!(f["effects"]["complete"], json!(false), "{plugin}: {f}");
+        }
+    }
+}
+
+#[test]
+fn a_plugin_named_as_a_value_is_refused_and_no_entry_is_complete() {
+    let catalog = named_plugins_catalog();
+    for plugin in ["writesLedger", "waitsADay", "saysNothing"] {
+        let source = format!(
+            "{NAMED_PLUGINS}function direct(t: <text>): <text> {{\n  f = {plugin}\n  return f(t)\n}}\n\nfunction mapped(xs: <text[]>) {{\n  s = map(xs, {plugin})\n}}\n\nfunction aliased(t: <text>): <text> {{\n  h = (u: <text>) => {{\n    f = {plugin}\n    return f(u)\n  }}\n  g = h\n  return g(t)\n}}\n"
+        );
+        let answer = answer(&source, &catalog, true);
+        assert_eq!(error_codes(&answer), ["MOV_CALL_NOT_MOVEMENT", "MOV_COMBINATOR_ARM_NOT_FUNCTION", "MOV_CALL_NOT_MOVEMENT"], "{plugin}");
+        let list = answer["functions"].as_array().unwrap();
+        assert_eq!(list.len(), 3, "{plugin}: {list:?}");
+        for f in list {
+            assert_eq!(f["effects"]["complete"], json!(false), "{plugin}: {f}");
+        }
+    }
+}
