@@ -43,7 +43,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use movement_parser::ast::{PathHead, PathRoot, TraversalBlock};
-use movement_parser::catalog::types::{EdgeCapability, FieldType, InstanceSchema, JsMap, Scalar};
+use movement_parser::catalog::types::{EdgeCapability, FieldType, InstanceSchema, Scalar};
 use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression, FilterOperator, TraversalStep};
 use serde_json::Value as Json;
 
@@ -249,7 +249,7 @@ fn read_surface(landed: &Landed) -> Js {
 /// kept. None where the schema declares no fields of its type.
 pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
     let schema = landed.read.graph.schema.as_ref()?;
-    let declared = schema.positions.get(&landed.declared().or_else(|| record_type(&read_surface(landed)))?)?;
+    let declared = schema.positions.get(&landed.declared_record().or_else(|| record_type(&read_surface(landed)))?)?;
     if declared.undescribed == Some(true) || declared.pending == Some(true) {
         return None;
     }
@@ -544,23 +544,17 @@ pub(crate) fn member_gate(step: &EdgeStep, origin: &Landed) -> Option<MemberGate
     selection(step.expression_filter.as_deref()?, step, origin)
 }
 
-/// The host's narrowing of the hop when it registered one (`selectedMembers`,
-/// beside the `refinements` the checker typed it by), else the member its
-/// WHERE pins by a literal — the member the checker typed it by either way.
-/// The edge is the one declared on the type the walk reads `origin` as.
+/// The member the hop's WHERE selects, by the rule the checker typed it by
+/// (movement-checker `pinned_member::selected_member`), where the member
+/// type its records carry is known. The edge is the one declared on the
+/// type the walk reads `origin` as.
 fn selection(filter: &Expression, step: &EdgeStep, origin: &Landed) -> Option<MemberGate> {
     let schema = origin.read.graph.schema.as_ref()?;
     let declared = origin
         .read_as()
         .and_then(|from| schema.positions.get(&from)?.edges.get(&step.edge_type_id).map(|e| e.target.clone()))
         .or_else(|| schema.collections.get(&step.edge_type_id).map(|c| c.target.clone()))?;
-    let key = movement_parser::catalog::helpers::refinement_key(&declared, &serde_json::to_value(filter).expect("an expression is JSON"));
-    let registered = |table: &Option<JsMap<String>>| table.as_ref().and_then(|t| t.get(&key)).cloned();
-    let member = match (registered(&schema.selected_members), registered(&schema.refinements)) {
-        (Some(member), _) => member,
-        (None, Some(_)) => return None,
-        (None, None) => movement_checker::types::pinned_member::pinned_member(schema, &declared, filter)?,
-    };
+    let member = movement_checker::types::pinned_member::selected_member(schema, &declared, filter)?.member?;
     Some(MemberGate { member_type: member, declared_target: declared })
 }
 
@@ -1831,7 +1825,7 @@ impl Run<'_> {
         let declared = if read.raw { None } else { typed };
         // What the field's type promises is the type the program reads the
         // record as (a walk's landing, which its module may stamp otherwise).
-        let promised = match landed.declared() {
+        let promised = match landed.declared_record() {
             Some(read_as) => crate::file::declared_field_type(read.graph.schema.as_ref(), Some(&read_as), field),
             None => typed,
         };

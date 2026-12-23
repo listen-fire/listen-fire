@@ -26,7 +26,7 @@ use crate::diagnostic::{Diagnostic, Severity};
 use super::field::*;
 use super::narrowing::{PresenceProof, condition_proofs, exists_subject, is_position_terminal, negative_condition_proofs};
 use super::unions::{join_field_types, join_positions, joined_arms, joined_under, one_record_of};
-use super::pinned_member::pinned_member;
+use super::pinned_member::selected_member;
 use super::union_walk::{MemberOnly, Subject, member_only};
 use super::position::{EdgeLanding, Position, describe_position, edge_landing, edge_landing_describing, position_ref_in, refine_selected, unselected_members, instance_of_ref, lookup_property_type, narrow_present, narrow_present_node, narrow_present_path};
 use super::stdlib::{answer_may_be_absent, bare_coercer_returns, movement_meta_key_type, stdlib_function_by_id};
@@ -460,14 +460,14 @@ impl<'a> Typing<'a> {
         stepped
     }
 
-    /// Where a hop's WHERE narrows its landing: the host's refinement when it
-    /// registered one, else the member the WHERE pins by a literal.
+    /// Where a hop's WHERE narrows its landing, by the one rule the engine
+    /// reads the hop's records by (`pinned_member::selected_member`).
     fn selected_member(&self, target: Position, filter: Option<&Expression>) -> Position {
         let Some(filter) = filter else { return target };
-        let selected = refine_selected(&target, filter).or_else(|| {
-            let Position::Position(p) = &target else { return None };
-            pinned_member(&p.instance.schema, &p.position, filter).and_then(|member| position_ref_in(&p.instance, &member))
-        });
+        let selected = match &target {
+            Position::Position(p) => selected_member(&p.instance.schema, &p.position, filter).and_then(|selected| position_ref_in(&p.instance, &selected.reads_as)),
+            _ => None,
+        };
         match (selected, &target) {
             // The member is still one of the type: a parameter of the type accepts it.
             (Some(Position::Position(mut member)), Position::Position(of)) if member.position != of.position => {

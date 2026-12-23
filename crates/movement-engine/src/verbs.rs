@@ -286,7 +286,7 @@ impl Run<'_> {
                 // A field the module could not read stays so, its value as
                 // answered, unless the refreshed answer carries a value for it
                 // (by its name, or the id its module keys it by).
-                let declared = landed.read.graph.schema.as_ref().zip(landed.read_as()).and_then(|(schema, read_as)| schema.positions.get(&read_as)?.field_ids.clone());
+                let declared = landed.read.graph.schema.as_ref().zip(landed.declared_record().or_else(|| crate::traverse::surface_type(&landed.position(), &landed.read))).and_then(|(schema, read_as)| schema.positions.get(&read_as)?.field_ids.clone());
                 landed.read_again(|name| {
                     let id = declared.as_ref().and_then(|ids| ids.get(name)).map(String::as_str);
                     [Some(name), id].into_iter().flatten().any(|key| !unique::get(&fresh, key).is_nullish())

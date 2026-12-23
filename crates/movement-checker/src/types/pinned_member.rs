@@ -6,9 +6,11 @@
 //! that member's records, so the hop lands on it — TypeScript's narrowing of a
 //! discriminated union by `x.kind === "a"`.
 //!
-//! The checker types the hop by it and the engine drops another member's
-//! record by it, so the two cannot disagree about which member a WHERE chose.
 //! A host's own narrowing (`refinements` / `selectedMembers`) answers first.
+//! `selected_member` is that order, once: the checker types the hop by it,
+//! and the engine reads the hop's records by it and drops another member's
+//! record by it, so the three cannot disagree about which member a WHERE
+//! chose.
 //!
 //! The question "which members admit this written text in this field" is
 //! `admitting`'s, here and wherever a value that is one of several records is
@@ -66,6 +68,33 @@ pub fn narrowed_by_choice(position: &Position, field: &str, text: &str, equal: b
         }
         Position::Position(_) | Position::Handle(_) | Position::Meta { .. } | Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => None,
     }
+}
+
+/// What a hop's WHERE selects of `declared`, the type its edge lands on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selected {
+    /// The position the hop's records are read as: a member, or a union of
+    /// members where a host's narrowing names one.
+    pub reads_as: String,
+    /// The member type the hop's records carry, where it is known: a record
+    /// stamped as another member is not one of them.
+    pub member: Option<String>,
+}
+
+/// What `filter`, a hop's WHERE, selects of `declared`: the host's narrowing
+/// where it filed one for this WHERE that names a position or a union of the
+/// schema (`refinements`, with the member its records carry, `selectedMembers`,
+/// when it filed that), else the member the WHERE pins by a literal
+/// (`pinned_member`). `None` where it selects nothing: the hop lands on
+/// `declared`.
+pub fn selected_member(schema: &InstanceSchema, declared: &str, filter: &Expression) -> Option<Selected> {
+    let key = movement_parser::catalog::helpers::refinement_key(declared, &serde_json::to_value(filter).ok()?);
+    let filed = |table: &Option<movement_parser::catalog::types::JsMap<String>>| table.as_ref().and_then(|table| table.get(&key)).cloned();
+    let described = |name: &String| schema.positions.contains_key(name) || schema.unions.as_ref().is_some_and(|unions| unions.contains_key(name));
+    if let Some(reads_as) = filed(&schema.refinements).filter(described) {
+        return Some(Selected { reads_as, member: filed(&schema.selected_members) });
+    }
+    pinned_member(schema, declared, filter).map(|member| Selected { reads_as: member.clone(), member: Some(member) })
 }
 
 /// The position of the member `filter` pins a hop landing on `declared` to.

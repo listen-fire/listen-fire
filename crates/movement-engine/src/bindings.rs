@@ -346,6 +346,15 @@ impl Landed {
         self.declared.borrow().clone()
     }
 
+    /// The type a walk declared the record as, where the catalog describes
+    /// it as a record type: what its fields are read by. A union of members
+    /// (a host's narrowing may name one) declares no fields of its own; each
+    /// record's are its member's, by its stamp.
+    pub(crate) fn declared_record(&self) -> Option<String> {
+        let schema = self.read.graph.schema.as_ref()?;
+        self.declared().filter(|declared| schema.positions.contains_key(declared))
+    }
+
     /// The position as it stands now.
     pub fn position(&self) -> Js {
         self.position.borrow().clone()
