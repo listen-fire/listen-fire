@@ -199,9 +199,10 @@ fn a_branded_enum_fits_its_enum_and_plain_text_but_plain_text_does_not_fit_it() 
     };
     // Branded enum fits its own parameter, and fits plain text where text is asked.
     assert_eq!(check("    r = t.planOf(m.Tier)\n    y = Text.lower(m.Tier)"), Vec::<Diagnostic>::new());
-    // Plain text does not fit the branded enum.
+    // Plain text does not fit the branded enum: refused as any text handed
+    // to an option set is, by the check a function's argument is held to.
     let found = check("    r = t.planOf(m.Name)");
-    assert_eq!(codes(&found), ["MOV_BRAND_REQUIRED"], "{found:#?}");
+    assert_eq!(codes(&found), ["MOV_ENUM_PLAIN_TEXT"], "{found:#?}");
 }
 
 /// A written `null` handed to a function that takes a value is told to give

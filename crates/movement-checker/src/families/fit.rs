@@ -53,6 +53,12 @@ impl Taker {
             _ => format!("{} {declared}{}", self.takes, self.after),
         }
     }
+
+    /// A value of another kind than the declared type: the place, and what
+    /// `this` names the value handed over as.
+    pub(crate) fn kind_misfit(&self, target: &Ty, this: &str, got: &Ty) -> String {
+        format!("{}, but {this} is {}", self.opening(&spell_type(target)), spell_type(got))
+    }
 }
 
 /// Why a record does not stand where a declared record type asks for one.
@@ -227,7 +233,7 @@ impl Checker<'_> {
             self.report(taker.code(), message, span);
             return;
         }
-        let said = format!("{opening}, but {this} is {}", spell_type(source));
+        let said = taker.kind_misfit(target, this, source);
         if let Some(refused) = written.and_then(|(slot, scope)| self.value_itself_refusal(slot, scope, (target, &|ty| field_assignable(ty, wanted)), (taker.code(), &said))) {
             self.push(refused);
             return;

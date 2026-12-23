@@ -305,17 +305,19 @@ impl Checker<'_> {
         };
         // A plugin's named argument: a value against what the plugin takes
         // (a positional one is refused where the call is checked).
-        if let (Some(_), Some(name)) = (fit.plugin, name) {
+        if let (Some(plugin), Some(name)) = (fit.plugin, name) {
             let record = handed.record.clone().or_else(|| crate::types::field::record_in(typed.ty.as_ref()).flatten());
             self.check_plugin_arg_value(crate::families::plugin_calls::PluginArg {
                 callee: fit.callee,
                 declared: plugin_declared,
                 name,
+                place: crate::families::plugin_calls::PluginArgPlace::of(&plugin.positional, name),
                 record: record.as_ref(),
                 value: typed.ty.as_ref(),
                 held: typed.held,
                 may_hold: typed.may_hold.as_ref(),
-                literal: string_literal_of(typed.expr.as_ref()),
+                written: Some((expr, scope)),
+                call: None,
                 span: expr.span,
             });
             return self.noting_handed(|| handed);

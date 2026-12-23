@@ -307,6 +307,7 @@ impl Checker<'_> {
         }
         let args = self.bind_plugin_stage(plugin, spec.as_ref());
         let supplied: HashSet<&str> = args.iter().map(|a| a.name.as_str()).collect();
+        let positional = spec.as_ref().map(|s| s.positional_params(movement_parser::catalog::plugin_args::PluginCallSite::Stage)).unwrap_or_default();
         self.report_plugin_missing_args(&plugin.plugin, spec.as_ref(), &supplied, plugin.span);
         for arg in &args {
             self.report_plugin_bad_arg(&plugin.plugin, spec.as_ref(), &arg.name, arg.value.span, false);
@@ -319,11 +320,13 @@ impl Checker<'_> {
                 callee: &plugin.plugin,
                 declared,
                 name: &arg.name,
+                place: crate::families::plugin_calls::PluginArgPlace::of(&positional, &arg.name),
                 record: record.as_ref(),
                 value: typed.ty.as_ref(),
                 held: typed.held,
                 may_hold: typed.may_hold.as_ref(),
-                literal: crate::families::arg_fit::string_literal_of(typed.expr.as_ref()),
+                written: Some((&arg.value, scope)),
+                call: None,
                 span: arg.value.span,
             });
         }

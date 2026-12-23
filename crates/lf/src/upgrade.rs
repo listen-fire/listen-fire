@@ -1732,7 +1732,7 @@ mod tests {
         // Every code a check says but the function's want of a listener.
         let told = |source: &str| -> Vec<String> { check_text(source, &catalog, Some("0.16.5")).into_iter().map(|d| d.code).filter(|c| c != "MOV_LISTEN_MISSING").collect() };
         let option = "the retired spelling `Text.from` of an option is written `o.Status`; the value keeps its type, so it is then refused in a comparison with text outside its options, and `\"${o.Status}\"` writes it as plain text (an absent value as empty text); `listen-fire upgrade --all` applies it";
-        let owned = "the retired spelling `Text.from` of an owned value is written `o.Zone`; the value keeps its type, so it is then refused where another owner's type is taken (a function's parameter, a declared write target), and warned about as a plugin's argument, and `\"${o.Zone}\"` writes it as plain text (an absent value as empty text); `listen-fire upgrade --all` applies it";
+        let owned = "the retired spelling `Text.from` of an owned value is written `o.Zone`; the value keeps its type, so it is then refused where another owner's type is taken (a function's parameter, a declared write target, a plugin's argument), and `\"${o.Zone}\"` writes it as plain text (an absent value as empty text); `listen-fire upgrade --all` applies it";
         for (body, value, message, after_all) in [
             ("  if (Text.from(o.Status) == \"closed\") {\n    return 2\n  }", "o.Status", option, "MOV_ENUM_UNKNOWN_VALUE"),
             ("  t = Text.from(o.Status)\n  if (t == \"closed\") {\n    return 2\n  }", "o.Status", option, "MOV_ENUM_UNKNOWN_VALUE"),

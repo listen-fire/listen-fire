@@ -64,6 +64,10 @@ fn catalog() -> CatalogSnapshot {
                 "output": { "kind": "record", "fields": user },
                 "package": "@lf-platform/team", "name": "ownerOf", "pure": true
             },
+            "@lf-platform/team/score": {
+                "args": ["n"], "priced": false, "requiredArgs": ["n"], "argTypes": { "n": "number" }, "effects": {},
+                "output": { "kind": "value", "type": "boolean" }, "package": "@lf-platform/team", "name": "score", "pure": true
+            },
             "@lf-platform/team/isGuest": {
                 "args": ["e"], "priced": false, "requiredArgs": ["e"], "argTypes": { "e": email }, "effects": {},
                 "output": { "kind": "value", "type": "boolean" }, "package": "@lf-platform/team", "name": "isGuest"
@@ -346,4 +350,11 @@ fn a_bound_answer_that_may_be_none_is_read_as_any_value_that_may_be_absent() {
 fn a_null_argument_to_a_pure_call_is_refused_as_absent() {
     let found = listen("t.isMember(null)");
     assert_eq!(codes(&found), ["MOV_ABSENT_REQUIRED"], "{found:#?}");
+}
+
+#[test]
+fn a_wrongly_typed_argument_in_a_filter_is_an_error() {
+    let found = listen("t.score(m.Name)");
+    assert_eq!(codes(&found), vec!["MOV_CALL_ARG_TYPE"], "{found:#?}");
+    assert_eq!(found[0].message, "'t.score' expects number for 'n' (argument 1), but this argument is text");
 }

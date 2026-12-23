@@ -102,10 +102,9 @@ fn a_to_iso_of_text_has_no_fix_and_the_intended_uses_are_clean() {
     assert_eq!(found.len(), 1, "{found:#?}");
     assert_eq!(found[0].message, "Date.daysBetween takes a date in every argument, and argument 1 is text: read it first — `Date.daysBetween(Date.parse(DateTime.toIso(a)), day)`");
     assert_eq!(applied(&source, &found[0]), program("  q = Date.daysBetween(Date.parse(DateTime.toIso(a)), day)"));
-    // A plugin's argument is a warning (a tightened rule waits for its own
-    // release), with no fix.
+    // A plugin's argument is refused, as a function's argument is.
     let found = told(&program("  r = remind(DateTime.toIso(a))"));
-    assert_eq!(found.iter().map(|d| (d.code.as_str(), d.severity.is_some())).collect::<Vec<_>>(), [("MOV_CALL_ARG_TYPE", true)]);
+    assert_eq!(found.iter().map(|d| (d.code.as_str(), d.severity.is_some())).collect::<Vec<_>>(), [("MOV_CALL_ARG_TYPE", false)]);
 }
 
 /// A comparison's remedy names this release's parse functions, the one for

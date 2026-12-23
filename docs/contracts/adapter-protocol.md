@@ -2082,7 +2082,9 @@ page = web.fetchUrl(u)
   the checker refuses a call (`MOV_BRAND_REQUIRED`) whose argument is plain
   text, a value of unknown type, `json`, or the result of any operation on a
   branded value, and accepts one read from a field or answer carrying the
-  brand. A parameter that takes one of several brands is a catalog `union`
+  brand. An argument of another type than the one declared is refused
+  (`MOV_CALL_ARG_TYPE`) by the check a function's argument is held to, with
+  the same message but for the function's name. A parameter that takes one of several brands is a catalog `union`
   (`{ "kind": "union", "of": [ …branded types… ] }`); either member fits. A
   plugin declared in TypeScript writes the same as `{ kind: 'branded', of:
   { kind: 'string' }, brands: [...] }` and `{ kind: 'union', of: [...] }` in

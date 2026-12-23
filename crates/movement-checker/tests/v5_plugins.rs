@@ -148,8 +148,8 @@ fn a_through_stage_takes_its_arguments_by_position_too() {
     assert_eq!(stage_diagnostics(check(&stage("research(n, { context: s })"))), Vec::<Diagnostic>::new());
     assert_eq!(stage_diagnostics(check(&stage("linkedinEnrichment"))).iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), vec!["MOV_THROUGH_ARG_MISSING"]);
     // A stage is never fed by its author: the fed input is no positional
-    // parameter (the text then binds the number 'depth', which warns).
-    assert_eq!(stage_codes(&stage("linkedinEnrichment(u, 2)")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
+    // parameter (the text then binds the number 'depth', which is refused).
+    assert_eq!(stage_codes(&stage("linkedinEnrichment(u, 2)")), vec!["MOV_THROUGH_BAD_ARG".to_string(), "MOV_CALL_ARG_TYPE".to_string()]);
     assert_eq!(stage_codes(&stage("research(n, { name: s })")), vec!["MOV_THROUGH_BAD_ARG".to_string()]);
 }
 
@@ -190,10 +190,9 @@ fn warned(source: &str) -> Vec<String> {
 }
 
 #[test]
-fn a_plain_value_of_another_type_than_the_plugin_declares_is_warned_under_0_12() {
+fn a_plain_value_of_another_type_than_the_plugin_declares_is_refused() {
     // A number, a text, a list and a record literal, each against a
-    // parameter declaring another type. The 0.12 releases admitted these,
-    // so a saved movement still runs: a warning, never a refusal.
+    // parameter declaring another type: refused, as a function's argument is.
     for body in [
         "  p = fetchUrl(5)",
         "  x = scorer(s, \"high\", [s])",
@@ -202,11 +201,11 @@ fn a_plain_value_of_another_type_than_the_plugin_declares_is_warned_under_0_12()
         "  r = research(n, { context: 5 })",
     ] {
         let program = current_form(body);
-        assert_eq!(codes(&program), Vec::<String>::new(), "{body}");
-        assert_eq!(warned(&program), vec!["MOV_CALL_ARG_TYPE".to_string()], "{body}");
+        assert_eq!(codes(&program), vec!["MOV_CALL_ARG_TYPE".to_string()], "{body}");
+        assert_eq!(warned(&program), Vec::<String>::new(), "{body}");
     }
-    let warning = all(&current_form("  x = scorer(s, \"high\", [s])"));
-    assert!(warning[0].2.contains("'scorer' takes number for 'threshold', and this is text"), "{}", warning[0].2);
+    let refused = all(&current_form("  x = scorer(s, \"high\", [s])"));
+    assert!(refused[0].2.contains("'scorer' expects number for 'threshold' (argument 2), but this argument is text"), "{}", refused[0].2);
     // A text written in place against an option set is that option; one
     // naming no option is refused, as it is for a function's parameter.
     assert_eq!(all(&current_form("  x = scorer(s, 0.5, [s], { size: \"letter\" })")), Vec::new());

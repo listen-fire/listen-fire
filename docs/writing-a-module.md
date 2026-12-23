@@ -254,6 +254,8 @@ import dictionary from './dictionary';
 export const adapter = componentAdapter(dictionary, { log, baseUrlOverride });
 ```
 
+A program calls a module's function as it calls a function of its own: the inputs the function requires by position, then any other inputs as one settings record. `listen-fire check` holds each argument to the type the function declares for it, and refuses an argument of another type as it refuses one for a function of the program, with the same message. A function that takes several named inputs can take them as one input by position whose type is a record with typed members, such as `{ amount: number, base: text }`: a member of the wrong type, a missing member and a member the record does not have are each refused by name.
+
 A program imports the module and calls its functions. `modules test` runs the programs in the module's `kit-calls` folder and fails when a function is called by none of them. This one is `kit-calls/define_ember.mvt`:
 
 ```

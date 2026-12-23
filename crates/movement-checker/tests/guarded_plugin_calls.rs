@@ -121,9 +121,10 @@ fn suggested(body: &str, before: &str) -> String {
 /// The refusal of `who.Id` read inside a call suggests a test (`exists(who)
 /// && who.Id …`) and an `if` (`if (exists(who)) { … }`); each, taken as
 /// written, checks clean for every kind of call. Its third suggestion,
-/// `who?.Id`, checks clean wherever the call takes an absent value; a
-/// function the program declares with a `<text>` parameter does not, and
-/// its refusal says so, with its own remedy.
+/// `who?.Id`, checks clean where the call takes an absent value (the
+/// built-in); a function the program declares with a `<text>` parameter
+/// does not, nor does a plugin declaring a text input, and each refusal
+/// says so, with its own remedy.
 #[test]
 fn the_refusal_s_suggestions_check_clean_inside_every_kind_of_call() {
     for (kind, call) in CALLS {
@@ -141,7 +142,7 @@ fn the_refusal_s_suggestions_check_clean_inside_every_kind_of_call() {
         let optional = suggested(&unguarded, "Read it with `");
         let chained = format!("  up = {}", call.replace('X', &optional));
         let found = errors(&chained);
-        if kind == "a function the program declares" {
+        if kind != "a built-in" {
             assert_eq!(found.len(), 1, "{kind}: {chained}: {found:?}");
             assert!(found[0].starts_with("MOV_CALL_ARG_TYPE") && found[0].contains("x ?? …"), "{kind}: {chained}: {found:?}");
         } else {

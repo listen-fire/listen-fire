@@ -82,18 +82,17 @@ test('listen-fire check types jev.score and jev.classify: their answers, a missi
   }
 });
 
-// A 0.12 release warns rather than refuses: those releases admitted the
-// value, so a saved movement still runs as written.
-test('listen-fire check warns of a plain argument of the wrong type: a number for the question, a text for the labels', async () => {
+// Refused as a function's argument of the wrong type is, in the same words.
+test('listen-fire check refuses a plain argument of the wrong type: a number for the question, a text for the labels', async () => {
   const fake = await startFakeJev({ key: 'jev-key' });
   try {
     const dir = await jevProject(fake);
     const questionAsNumber = await checkWith(dir, '"Is this company about robotics?"', '5');
-    assert.equal(questionAsNumber.code, 0, questionAsNumber.out);
-    assert.match(questionAsNumber.out, /warning MOV_CALL_ARG_TYPE 'jev\.score' takes text for 'question', and this is number/);
+    assert.equal(questionAsNumber.code, 1, questionAsNumber.out);
+    assert.match(questionAsNumber.out, /error MOV_CALL_ARG_TYPE 'jev\.score' expects text for 'question' \(argument 2\), but this argument is number/);
     const labelsAsText = await checkWith(dir, '["software", "robotics", "other"]', '"robotics"');
-    assert.equal(labelsAsText.code, 0, labelsAsText.out);
-    assert.match(labelsAsText.out, /warning MOV_CALL_ARG_TYPE 'jev\.classify' takes text\[\] for 'labels', and this is text/);
+    assert.equal(labelsAsText.code, 1, labelsAsText.out);
+    assert.match(labelsAsText.out, /error MOV_CALL_ARG_TYPE 'jev\.classify' expects text\[\] for 'labels' \(argument 2\), but this argument is text/);
     console.log([questionAsNumber, labelsAsText].map((c) => c.out.trim()).join('\n'));
   } finally {
     await fake.close();

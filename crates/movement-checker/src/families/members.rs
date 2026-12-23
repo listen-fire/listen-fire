@@ -117,7 +117,7 @@ impl Kept {
     pub fn refused(self) -> &'static str {
         match self {
             Kept::Option => "in a comparison with text outside its options",
-            Kept::Owned => "where another owner's type is taken (a function's parameter, a declared write target), and warned about as a plugin's argument",
+            Kept::Owned => "where another owner's type is taken (a function's parameter, a declared write target, a plugin's argument)",
         }
     }
 }

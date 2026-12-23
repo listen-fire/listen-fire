@@ -21,9 +21,42 @@ use crate::types::field::{
 };
 use crate::types::position::{LocalNode, PlaneType, Position, ReturnShape, describe_position};
 
-/// What a plugin call's arguments are held to: the types it declares, by name.
+/// What a plugin call's arguments are held to: the types it declares, by
+/// name, and the inputs it takes by position (`positional_params`).
 pub struct PluginArgTypes<'a> {
     pub declared: Option<&'a movement_parser::catalog::types::JsMap<SchemaFieldType>>,
+    pub positional: Vec<String>,
+}
+
+/// Where a plugin's input is written in a call: at a position (counted from
+/// zero), or as a member of its settings record, which has none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginArgPlace {
+    Position(usize),
+    Setting,
+}
+
+impl PluginArgPlace {
+    /// The place of the input `name`, among the inputs taken by position.
+    pub fn of<S: AsRef<str>>(positional: &[S], name: &str) -> PluginArgPlace {
+        positional.iter().position(|p| p.as_ref() == name).map_or(PluginArgPlace::Setting, PluginArgPlace::Position)
+    }
+}
+
+/// A plugin's input as the one fit names it: as a function's argument is
+/// named, with a member of the settings record placed there.
+pub(crate) fn plugin_taker(callee: &str, name: &str, place: PluginArgPlace) -> crate::families::plain_text::Taker {
+    let after = match place {
+        PluginArgPlace::Position(index) => format!(" for '{name}' (argument {})", index + 1),
+        PluginArgPlace::Setting => format!(" for '{name}' (in its settings)"),
+    };
+    crate::families::plain_text::Taker {
+        takes: format!("'{callee}' expects"),
+        after,
+        written: None,
+        place: crate::families::plain_text::Place::Argument,
+        remedy: crate::binding_types::absence_remedy(None),
+    }
 }
 
 /// The record a plugin's output describes: what it found, field by field.
@@ -60,16 +93,17 @@ pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, callee: &str, 
         let takes = params.iter().map(|p| format!("'{p}'")).collect::<Vec<_>>().join(", ");
         typing.report(codes::THROUGH_BAD_ARG, format!("'{callee}' takes {} argument{} ({takes}), and is given {}", params.len(), if params.len() == 1 { "" } else { "s" }, operands.len()));
     }
-    for (param, value) in params.iter().zip(operands) {
+    for (index, (param, value)) in params.iter().zip(operands).enumerate() {
         let Some(declared) = spec.arg_types.as_ref().and_then(|types| types.0.get(*param)) else { continue };
         let declared = Ty::from_schema(declared);
-        let expected = format!("'{callee}' takes {} for '{param}'", spell_type(&declared));
+        let taker = plugin_taker(callee, param, PluginArgPlace::Position(index));
         if unvouched_for_a_brand(value.as_ref(), &declared) || value.as_ref().is_some_and(|value| lacks_a_brand(value, &declared)) {
-            typing.report(codes::BRAND_REQUIRED, brand_required_message(&expected, "this", value.as_ref()));
+            typing.report(codes::BRAND_REQUIRED, brand_required_message(&taker.opening(&spell_type(&declared)), taker.this(), value.as_ref()));
             continue;
         }
         let Some(value) = value else { continue };
         if crate::types::field::absence_misfit(value, &declared).is_some() {
+            let expected = format!("'{callee}' takes {} for '{param}'", spell_type(&declared));
             let said = if matches!(value, Ty::Absent) {
                 format!("{expected}, and this is null — '{callee}' needs a value here")
             } else {
@@ -79,9 +113,7 @@ pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, callee: &str, 
             continue;
         }
         if !crate::types::field::field_assignable_parked(value, &declared) {
-            let mut warning = crate::diagnostic::Diagnostic::error(codes::CALL_ARG_TYPE, format!("{expected}, and this is {}", spell_type(strip_absent(value))), typing.span);
-            warning.severity = Some(crate::diagnostic::Severity::Warning);
-            typing.diagnostics.push(warning);
+            typing.report(codes::CALL_ARG_TYPE, taker.kind_misfit(&declared, taker.this(), strip_absent(value)));
         }
     }
     match spec.output.as_ref()? {
@@ -117,11 +149,12 @@ impl Checker<'_> {
         let supplied: HashSet<&str> = call.args.iter().filter_map(CallArg::name).collect();
         let stage_only = self.refuse_plain_plugin_call(call, spec.as_ref(), &supplied);
         self.report_plugin_missing_args(&call.callee, spec.as_ref(), &supplied, call.span);
+        let positional = spec.as_ref().map(|s| s.positional_params(PluginCallSite::Plain)).unwrap_or_default();
         for arg in &call.args {
             let Some(name) = arg.name() else { continue };
             self.report_plugin_bad_arg(&call.callee, spec.as_ref(), name, crate::families::calls::call_arg_span(arg), true);
             let declared = spec.as_ref().and_then(|s| s.arg_types.as_ref()).and_then(|t| t.0.get(name));
-            self.report_plugin_arg_type(&call.callee, declared, arg, scope);
+            self.report_plugin_arg_type(&call.callee, (declared, PluginArgPlace::of(&positional, name)), arg, scope);
         }
         let Some(spec) = spec else { return ReturnShape::default() };
         if stage_only || spec.output.is_none() {
@@ -229,7 +262,7 @@ impl Checker<'_> {
     /// `reportPluginArgType`: an argument that is not an expression, against
     /// what the plugin declares it takes (an expression is held where the
     /// argument is checked).
-    fn report_plugin_arg_type(&mut self, callee: &str, declared: Option<&SchemaFieldType>, arg: &CallArg, scope: crate::scope::ScopeId) {
+    fn report_plugin_arg_type(&mut self, callee: &str, (declared, place): (Option<&SchemaFieldType>, PluginArgPlace), arg: &CallArg, scope: crate::scope::ScopeId) {
         let name = arg.name().unwrap_or("");
         match arg {
             CallArg::Expr { .. } | CallArg::Closure { .. } | CallArg::Type { .. } => {}
@@ -249,7 +282,7 @@ impl Checker<'_> {
                         }
                         let record = shape.plane.pos.as_deref().cloned().or_else(|| crate::types::field::record_in(shape.plane.field.as_ref()).flatten());
                         let value = shape.plane.field.clone().or_else(|| shape.plane.pos.as_deref().map(|p| Ty::record(Some(p.clone()))));
-                        self.check_plugin_arg_value(PluginArg { callee, declared, name, record: record.as_ref(), value: value.as_ref(), held: None, may_hold: None, literal: None, span: call.span });
+                        self.check_plugin_arg_value(PluginArg { callee, declared, name, place, record: record.as_ref(), value: value.as_ref(), held: None, may_hold: None, written: None, call: Some(&call.callee), span: call.span });
                     }
                 }
             }
@@ -257,7 +290,7 @@ impl Checker<'_> {
                 if is_structured_or_open(declared) {
                     let synthesised = self.check_node_literal(node, scope);
                     let value = synthesised.clone().map(|p| Ty::record(Some(p)));
-                    self.check_plugin_arg_value(PluginArg { callee, declared, name, record: synthesised.as_ref(), value: value.as_ref(), held: None, may_hold: None, literal: None, span: node.span });
+                    self.check_plugin_arg_value(PluginArg { callee, declared, name, place, record: synthesised.as_ref(), value: value.as_ref(), held: None, may_hold: None, written: None, call: None, span: node.span });
                     return;
                 }
                 self.refuse_plugin_record_in_place(callee, declared, arg);
@@ -268,7 +301,7 @@ impl Checker<'_> {
 
     /// `checkPluginArgValue`: a plugin argument's value against its declared type.
     pub fn check_plugin_arg_value(&mut self, arg: PluginArg) {
-        let PluginArg { callee, declared, name, record, value, held, may_hold, literal, span } = arg;
+        let PluginArg { callee, declared, name, place, record, value, held, may_hold, written, call, span } = arg;
         // Where a plugin takes a record at all (structured data, or no
         // declared type), it takes it as the WHOLE argument and is handed its
         // fields. A record anywhere inside that value reaches the plugin as
@@ -330,31 +363,20 @@ impl Checker<'_> {
             self.report(codes::CALL_ARG_TYPE, handle_in_typed_plugin_arg_message(callee, name, &declared_ty, &misplaced), span);
             return;
         }
-        // The value itself against the declared type, as TypeScript holds an
-        // argument to its parameter; a text written in place against an
-        // option set is judged as that option.
-        if let Some(literal) = literal
-            && self.report_enum_literal(literal, strip_absent(&declared_ty), span)
-        {
+        // A list whose members may be absent where the declared list's never
+        // are keeps the verdict it had before 0.17.1: the owner parked this
+        // destination (`field_assignable_parked`).
+        let parked = |v: &Ty| {
+            crate::types::field::absence_misfit(v, &declared_ty).is_none() && !crate::types::field::field_assignable(v, &declared_ty) && crate::types::field::field_assignable_parked(v, &declared_ty)
+        };
+        if value.is_some_and(parked) {
             return;
         }
-        let expected = format!("'{callee}' takes {} for '{name}'", spell_type(&declared_ty));
-        if unvouched_for_a_brand(value, &declared_ty) || value.is_some_and(|value| lacks_a_brand(value, &declared_ty)) {
-            self.report(codes::BRAND_REQUIRED, brand_required_message(&expected, "this", value), span);
-            return;
-        }
-        // A warning while the 0.12 pins read: those releases admitted the
-        // value, and a plugin may have coerced it, so a saved movement still
-        // runs as written. Refusing it is a tightened rule, for a release of
-        // the next compatibility key.
-        if let Some(value) = value
-            && !crate::types::field::field_assignable_parked(value, &declared_ty)
-        {
-            let message = format!("{expected}, and this is {}", spell_type(strip_absent(value)));
-            let mut warning = crate::diagnostic::Diagnostic::error(codes::CALL_ARG_TYPE, message, span);
-            warning.severity = Some(crate::diagnostic::Severity::Warning);
-            self.push(warning);
-        }
+        // The value itself against the declared type, by the check a
+        // function's argument is held to.
+        let taker = plugin_taker(callee, name, place);
+        let handing = crate::families::fit::Handing { value: value.cloned(), may_hold, written, this: taker.this().into(), call: call.map(str::to_string), span };
+        self.fit_value(handing, &declared_ty, &taker);
     }
 
     /// `refuseRecordValueForText`: a record value (`{ … }`) that is, or may
@@ -424,14 +446,17 @@ pub struct PluginArg<'a> {
     pub callee: &'a str,
     pub declared: Option<&'a SchemaFieldType>,
     pub name: &'a str,
+    pub place: PluginArgPlace,
     pub record: Option<&'a Position>,
     pub value: Option<&'a Ty>,
     /// The record or file the value holds that the declared type does not take.
     pub held: Option<HeldHandle>,
     /// What the value may turn out to be, arm by arm.
     pub may_hold: Option<&'a Ty>,
-    /// The text written in place, which is its own type against an option set.
-    pub literal: Option<&'a str>,
+    /// The value as an author wrote it, with the scope it is written in.
+    pub written: Option<(&'a movement_parser::ast::ExprSlot, crate::scope::ScopeId)>,
+    /// The function a call written as the argument is, for a message to name.
+    pub call: Option<&'a str>,
     pub span: Span,
 }
 

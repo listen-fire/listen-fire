@@ -22,7 +22,7 @@ fn told_here(source: &str) -> Vec<(String, String)> {
     check_source(source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.code != "MOV_LISTEN_MISSING").map(|d| (d.code, d.message)).collect()
 }
 
-const MESSAGE: &str = "the retired spelling `Text.from` of an owned value is written `o.Zone`; the value keeps its type, so it is then refused where another owner's type is taken (a function's parameter, a declared write target), and warned about as a plugin's argument, and `\"${o.Zone}\"` writes it as plain text (an absent value as empty text); `listen-fire upgrade --all` applies it";
+const MESSAGE: &str = "the retired spelling `Text.from` of an owned value is written `o.Zone`; the value keeps its type, so it is then refused where another owner's type is taken (a function's parameter, a declared write target, a plugin's argument), and `\"${o.Zone}\"` writes it as plain text (an absent value as empty text); `listen-fire upgrade --all` applies it";
 
 /// Where another owner's type is taken as an error: a function's parameter
 /// (MOV_NODE_ARG_SHAPE) and a write into a declared node

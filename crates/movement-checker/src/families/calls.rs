@@ -2153,12 +2153,13 @@ impl Checker<'_> {
         self.check_argument_bindings(&call.callee, &call.args, names.as_deref(), call.span, false);
         // A plugin's argument values are held to what it declares it takes.
         let plugin = match self.scopes.resolve(scope, &callee) {
-            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Plugin => {
-                Some(self.plugin_spec_of(id, &call.callee).and_then(|s| s.arg_types.clone()))
-            }
+            Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Plugin => Some(self.plugin_spec_of(id, &call.callee)),
             _ => None,
         };
-        let plugin = plugin.as_ref().map(|declared| crate::families::plugin_calls::PluginArgTypes { declared: declared.as_ref() });
+        let plugin = plugin.as_ref().map(|spec| crate::families::plugin_calls::PluginArgTypes {
+            declared: spec.as_ref().and_then(|s| s.arg_types.as_ref()),
+            positional: spec.as_ref().map(|s| s.positional_params(movement_parser::catalog::plugin_args::PluginCallSite::Plain).into_iter().map(str::to_string).collect()).unwrap_or_default(),
+        });
         let handed = self.check_call_args(&call.callee, &call.args, params.as_deref(), plugin.as_ref(), scope);
         (value, handed)
     }
