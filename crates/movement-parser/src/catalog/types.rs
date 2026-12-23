@@ -753,6 +753,12 @@ pub struct InstanceSchema {
     pub refinements: Option<JsMap<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_members: Option<JsMap<String>>,
+    /// The parts of a hop's WHERE that decided the member `selectedMembers`
+    /// names, under the same key: each the position of a part in the WHERE's
+    /// top level AND (nested ANDs flattened), counted from 0. Absent names no
+    /// part.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_by: Option<JsMap<Vec<usize>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub narrow_by: Option<JsMap<Vec<String>>>,
     /// A hop's WHERE the host evaluated over a type's members and that

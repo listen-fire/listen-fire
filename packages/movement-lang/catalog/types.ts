@@ -1209,6 +1209,21 @@ export interface InstanceSchema {
    */
   selectedMembers?: Record<string, string>;
   /**
+   * The parts of the hop's `WHERE` that decided the member `selectedMembers`
+   * names, under the SAME `refinementKey`: each the position of a part in the
+   * WHERE's top level AND, nested ANDs flattened, counted from 0. In
+   * `le-[:Company]->.Name == "Veltha" AND le.listName IN ["Master Deals List"]`
+   * the host that decided the member by `listName` files `[1]`.
+   *
+   * The engine tests those parts first on a landed record not stamped as the
+   * member, so a record of another member fails them before a later part
+   * reads it as the member. A part named here that is not a pure test of the
+   * record's own fields, or a position past the last part, is not moved.
+   * Absent ⇒ the narrowing names no part, and such a record is tested by the
+   * WHERE as written.
+   */
+  selectedBy?: Record<string, number[]>;
+  /**
    * The fields a `WHERE` may test to narrow a type to one of its members, keyed
    * by the type — the same `narrowBy` a connection's describe shows on the
    * polymorphic edge, recorded by the host for the types this program's hops

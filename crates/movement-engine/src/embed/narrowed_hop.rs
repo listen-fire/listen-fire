@@ -14,6 +14,7 @@ use serde_json::json;
 const DEALS: &str = "List Entry — Master Deals List";
 const PIPELINE: &str = "List Entry — Pipeline";
 const ENTRY: &str = "Organization List Entry";
+const GRAFTED: &str = "Organization List Entry \"Master Deals List\"";
 
 fn catalog() -> Catalog {
     catalog_with(json!({}))
@@ -30,6 +31,16 @@ fn schema_with(filed: Json) -> Json {
             "Organization List Entry": { "properties": { "listName": { "kind": "enum", "options": ["Master Deals List", "Portfolio", "Pipeline"] } }, "edges": {} },
             DEALS: {
                 "properties": { "listName": { "kind": "enum", "options": ["Master Deals List"] }, "Status": "text" },
+                "edges": {
+                    "Organization": { "target": "Organization", "holds": "oneOrZero" },
+                    "Company": { "target": "Organization", "holds": "one" }
+                }
+            },
+            // The Deals member as the tool grafts it: the member's own fields
+            // and edges, with the general type's own fields read as the
+            // general type types them.
+            GRAFTED: {
+                "properties": { "listName": { "kind": "enum", "options": ["Master Deals List", "Portfolio", "Pipeline"] }, "Status": "text", "Id": "text" },
                 "edges": {
                     "Organization": { "target": "Organization", "holds": "oneOrZero" },
                     "Company": { "target": "Organization", "holds": "one" }
@@ -112,7 +123,7 @@ impl Affinity {
     }
 
     fn entries(&self) -> Data {
-        let entry = |id: &str, list: &str| other_entry(id, self.stamp, Data::map([("listName", Data::text(list)), ("Status", Data::text("Open"))]));
+        let entry = |id: &str, list: &str| other_entry(id, self.stamp, Data::map([("listName", Data::text(list)), ("Status", Data::text("Open")), ("Id", Data::text(id))]));
         let portfolio = self.portfolio.then(|| entry("portfolio-1", "Portfolio"));
         Data::List(portfolio.into_iter().chain(self.others.iter().cloned()).chain([entry("deals-1", "Master Deals List")]).collect())
     }
@@ -288,6 +299,16 @@ fn filed(hop_where: &str, reads_as: &str, member: Option<&str>) -> Json {
     filed
 }
 
+/// What the tool files for a hop's WHERE its members' labels decide: the
+/// Deals member as it grafts it, naming the `parts` of the WHERE's top level
+/// AND that decided it.
+fn filed_by(hop_where: &str, parts: &[usize]) -> Json {
+    let mut filed = filed(hop_where, GRAFTED, Some(DEALS));
+    let key = movement_parser::catalog::helpers::refinement_key(ENTRY, &serde_json::to_value(filter_of(hop_where)).unwrap());
+    filed["selectedBy"] = json!({ key: parts });
+    filed
+}
+
 /// What a hop's WHERE selects, by the one rule the checker types the hop by
 /// and the engine reads and gates its records by.
 #[test]
@@ -436,7 +457,11 @@ fn the_tests_that_select_a_member() {
     let open = "le.listName IN [\"Master Deals List\"]";
     assert_eq!(tests(filed(open, DEALS, Some(DEALS)), open), Some((deals.clone(), Vec::new())));
     let pinned_last = format!("{COMPANY_IS_VELTHA} AND le.listName == \"Master Deals List\"");
-    assert_eq!(tests(filed(&pinned_last, DEALS, Some(DEALS)), &pinned_last), Some((deals, vec![filter_of("le.listName == \"Master Deals List\"")])));
+    assert_eq!(tests(filed(&pinned_last, DEALS, Some(DEALS)), &pinned_last), Some((deals.clone(), vec![filter_of("le.listName == \"Master Deals List\"")])));
+    // The parts a host's narrowing names, by their place in the top level AND.
+    let open_last = format!("{COMPANY_IS_VELTHA} AND {open}");
+    assert_eq!(tests(filed_by(&open_last, &[1]), &open_last), Some((deals.clone(), vec![filter_of(open)])));
+    assert_eq!(tests(filed_by(&open_last, &[1, 7]), &open_last), Some((deals, vec![filter_of(open)])));
 }
 
 /// The pin written twice, once after the step: moving the pins first asks
@@ -530,6 +555,54 @@ fn a_host_narrowing_that_names_no_parts_is_read_as_before() {
         Err(format!("'{DEALS}-[:Company]->' answered no record for the {DEALS} 'portfolio-1' in module 'affinity', and the module declares the edge holds exactly one record. The module declares the edge is never empty, so its declaration or its data is wrong."))
     );
     assert_eq!(asked(&calls, "portfolio-1"), ["getRelated Company"]);
+    // A position past the last part names nothing.
+    let past = ran_named(&hop_where, &[7]).0;
+    assert!(past.as_ref().is_err_and(|e| e.contains("answered no record for the Organization List Entry \"Master Deals List\" 'portfolio-1'")), "{past:?}");
+}
+
+/// The read of `hop_where` filed with a narrowing naming `parts`, against a
+/// module that stamps every entry as the general type: its answer and calls.
+fn ran_named(hop_where: &str, parts: &[usize]) -> (Result<Json, String>, Vec<(String, Data)>) {
+    let truthful = Affinity { stamp: ENTRY, portfolio: true, ..Affinity::new(1) };
+    let read = format!("  v = only(o-[le:`List Entries` WHERE {hop_where}]->)?.Status\n");
+    ran_against(&read, truthful, catalog_with(filed_by(hop_where, parts)))
+}
+
+/// The part a host's narrowing names as having decided the member is
+/// tested first on an entry stamped as the general type, wherever written:
+/// the run asks what it asks with that part written first.
+#[test]
+fn a_host_narrowing_names_the_part_that_decided_it() {
+    let deciding = "le.listName IN [\"Master Deals List\"]";
+    let (last, last_calls) = ran_named(&format!("{COMPANY_IS_VELTHA} AND {deciding}"), &[1]);
+    let (first, first_calls) = ran_named(&format!("{deciding} AND {COMPANY_IS_VELTHA}"), &[0]);
+    assert_eq!(last, Ok(json!("Open")));
+    assert_eq!(last, first);
+    assert_eq!(last_calls, first_calls);
+    // A part named that steps along an edge is not moved; the named test is.
+    assert_eq!(ran_named(&format!("{COMPANY_IS_VELTHA} AND {deciding}"), &[0, 1]).1, first_calls);
+}
+
+/// The tool decides a member by `!=` against the other lists' names.
+#[test]
+fn a_host_narrowing_names_a_part_that_decided_it_by_not_equal() {
+    let deciding = "le.listName != \"Portfolio\"";
+    let (last, last_calls) = ran_named(&format!("{COMPANY_IS_VELTHA} AND {deciding}"), &[1]);
+    let (first, first_calls) = ran_named(&format!("{deciding} AND {COMPANY_IS_VELTHA}"), &[0]);
+    assert_eq!(last, Ok(json!("Open")));
+    assert_eq!(last, first);
+    assert_eq!(last_calls, first_calls);
+}
+
+/// The tool decides a member by its `Id` label.
+#[test]
+fn a_host_narrowing_names_a_part_that_decided_it_by_id() {
+    let deciding = "le.Id == \"deals-1\"";
+    let (last, last_calls) = ran_named(&format!("{COMPANY_IS_VELTHA} AND {deciding}"), &[1]);
+    let (first, first_calls) = ran_named(&format!("{deciding} AND {COMPANY_IS_VELTHA}"), &[0]);
+    assert_eq!(last, Ok(json!("Open")));
+    assert_eq!(last, first);
+    assert_eq!(last_calls, first_calls);
 }
 
 /// An EXISTS over the hop tests the pin first too, as its records arrive

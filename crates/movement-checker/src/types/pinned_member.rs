@@ -27,7 +27,7 @@
 use movement_parser::catalog::types::{DiscriminatedWriteShape, InstanceSchema};
 use movement_parser::lowering::expression::Expression;
 
-use super::event_address::conjunct_pins_at;
+use super::event_address::{conjunct_pins_at, conjuncts};
 use super::field::{Ty, is_maybe_absent, strip_absent};
 use super::position::{Position, lookup_property_type};
 use super::unions::{join_positions, residual_union};
@@ -94,17 +94,26 @@ pub fn selected_member(schema: &InstanceSchema, declared: &str, filter: &Express
 }
 
 /// `selected_member`, with the conjuncts of `filter` that select it, in the
-/// order written: the literal tests that pin a member, whether or not the
-/// host's narrowing also selects one. A top level AND keeps the same records
-/// in any order, so moving these first can only drop a record the WHERE
-/// drops anyway, even where the pin and the host's narrowing disagree.
+/// order written: the literal tests that pin a member, and, where the host's
+/// narrowing selects, the parts it names as having decided it
+/// (`selectedBy`, positions in the top level AND). A top level AND keeps the
+/// same records in any order, so moving these first can only drop a record
+/// the WHERE drops anyway, even where the pin and the host's narrowing
+/// disagree. A position past the last part names nothing.
 pub fn selected_by<'f>(schema: &InstanceSchema, declared: &str, filter: &'f Expression) -> Option<(Selected, Vec<&'f Expression>)> {
     let key = movement_parser::catalog::helpers::refinement_key(declared, &serde_json::to_value(filter).ok()?);
     let filed = |table: &Option<movement_parser::catalog::types::JsMap<String>>| table.as_ref().and_then(|table| table.get(&key)).cloned();
     let described = |name: &String| schema.positions.contains_key(name) || schema.unions.as_ref().is_some_and(|unions| unions.contains_key(name));
     let pinned = pinned_by(schema, declared, filter);
     if let Some(reads_as) = filed(&schema.refinements).filter(described) {
-        let tests = pinned.map(|(_, tests)| tests).unwrap_or_default();
+        let pins = pinned.map(|(_, tests)| tests).unwrap_or_default();
+        let named = schema.selected_by.as_ref().and_then(|table| table.get(&key)).cloned().unwrap_or_default();
+        let tests = conjuncts(filter)
+            .into_iter()
+            .enumerate()
+            .filter(|(at, conjunct)| named.contains(at) || pins.iter().any(|pin| std::ptr::eq(*pin, *conjunct)))
+            .map(|(_, conjunct)| conjunct)
+            .collect();
         return Some((Selected { reads_as, member: filed(&schema.selected_members) }, tests));
     }
     pinned.map(|(member, tests)| (Selected { reads_as: member.clone(), member: Some(member) }, tests))

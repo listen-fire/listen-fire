@@ -536,8 +536,8 @@ pub(crate) fn scoped_at(landing: &Binding) -> Scoped {
 pub(crate) struct MemberGate {
     member_type: String,
     declared_target: String,
-    /// The hop's WHERE with the literal tests that select the member moved
-    /// first, where they are not first already: what a record not stamped as
+    /// The hop's WHERE with the tests that select the member (a written pin,
+    /// or a part the host's narrowing names) moved first, where they are not first already: what a record not stamped as
     /// the member is tested by. The checker types the alias as the member for
     /// the whole WHERE, so a record of another member must fail the selecting
     /// test before any other part reads it as the member.
@@ -562,6 +562,10 @@ fn selection(filter: &Expression, step: &EdgeStep, origin: &Landed) -> Option<Me
         .or_else(|| schema.collections.get(&step.edge_type_id).map(|c| c.target.clone()))?;
     let (selected, tests) = movement_checker::types::pinned_member::selected_by(schema, &declared, filter)?;
     let member = selected.member?;
+    // A host may name any part as deciding the member; only a pure test of
+    // the record's own fields is moved first, so the move cannot step along
+    // an edge or call a function the WHERE as written would not reach.
+    let tests: Vec<&Expression> = tests.into_iter().filter(|test| crate::filter::pure_leaf_keys(test).is_some()).collect();
     Some(MemberGate { member_type: member, declared_target: declared, selecting_first: selecting_first(filter, &tests) })
 }
 
