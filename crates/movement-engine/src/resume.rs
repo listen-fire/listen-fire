@@ -293,6 +293,10 @@ impl Run<'_> {
                 let root = function.call_root();
                 let member_scope = root.child_written_in(crate::program::file_of_path(function.body_path()).0);
                 let offset = root.chain_from_root().len();
+                // An optional last parameter the park holds no value for is
+                // absent, as a call that hands none binds it: a park written
+                // before the function took it (a plugin's options) holds none.
+                crate::call::declare_left_out(function.params(), crate::call::required_count(function.params()), &member_scope);
                 self.rehydrate_into(chain.get(offset), &member_scope, &park).await?;
                 let body = Rc::new(function.body_statements().to_vec());
                 let body_path = function.body_path().to_string();
@@ -351,6 +355,17 @@ impl Run<'_> {
             // The body it descends into may be written in another file (a
             // library function named as an arm).
             let child = scope.child_written_in(crate::program::file_of_path(&body_path).0);
+            // As a member's: the parameter an arm leaves out is absent where the park holds no value for it.
+            let arm = match &combinator {
+                Some((expr, _)) if descent == 'b' => match &expr.arms {
+                    CombinatorArms::Literal { arms, .. } | CombinatorArms::Arguments { arms, .. } => arms.get(descent_index),
+                    CombinatorArms::Dynamic { .. } => None,
+                },
+                _ => None,
+            };
+            if let Some(left_out) = arm.and_then(|arm| self.arm_left_out(arm, &scope)) {
+                left_out.declare_in(&child);
+            }
             self.rehydrate_into(chains.get(segment).and_then(|chain| chain.get(chain_index)), &child, &park).await?;
             chain_index += 1;
             spine.push(Spine::Container {
@@ -444,7 +459,7 @@ impl Run<'_> {
                     Some(movement_parser::ast::ArmExpression::Ref { name, span }) => match scope.resolve(name) {
                         Some(Binding::Movement(declared)) => self.declaration(&declared).ok().map(|(d, path)| (d.body, path)),
                         Some(Binding::Closure(closure)) => Some((closure.code.ast.body.clone(), format!("{}/body", closure.code.path))),
-                        Some(Binding::Plugin(registered)) => Some((self.plugin_as_closure(name, &registered, 0, *span).closure.body, format!("{combinator_path}/arms/arms/{index}/closure/body"))),
+                        Some(Binding::Plugin(registered)) => Some((self.plugin_as_closure(name, &registered, *span).closure.body, format!("{combinator_path}/arms/arms/{index}/closure/body"))),
                         _ => None,
                     },
                     None => None,

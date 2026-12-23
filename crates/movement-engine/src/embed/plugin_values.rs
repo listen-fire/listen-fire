@@ -12,7 +12,7 @@ use super::*;
 
 /// `@words/w`: `initials(name; separator?)`, `stamp(; separator?)` (no
 /// required input), `join(acc, name; separator?)` for `reduce`,
-/// `size(name; unit?)` for a sort's key, `say(v)` to hand a value out of the
+/// `size(name; unit?)` for a sort's key, `long(name; min?)` for a filter, `say(v)` to hand a value out of the
 /// run, and `fetch(url)`, `append(acc, url)` and `weigh(name)`, which are priced. `initials` again under its bare
 /// name, for an import of the plugin itself.
 const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
@@ -24,6 +24,7 @@ const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
   "@words/w/say": { "args": ["v"], "requiredArgs": ["v"], "argTypes": { "v": "json" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "say" },
   "@words/w/fetch": { "args": ["url"], "requiredArgs": ["url"], "argTypes": { "url": "text" }, "priced": true, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "fetch" },
   "@words/w/append": { "args": ["acc", "url"], "requiredArgs": ["acc", "url"], "argTypes": { "acc": "text", "url": "text" }, "priced": true, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "append" },
+  "@words/w/long": { "args": ["name", "min"], "requiredArgs": ["name"], "argTypes": { "name": "text", "min": "number" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "boolean" }, "package": "@words/w", "name": "long" },
   "@words/w/weigh": { "args": ["name"], "requiredArgs": ["name"], "argTypes": { "name": "text" }, "priced": true, "effects": {}, "output": { "kind": "value", "type": "number" }, "package": "@words/w", "name": "weigh" },
   "initials": { "args": ["name", "separator"], "requiredArgs": ["name"], "argTypes": { "name": "text", "separator": "text" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "text" } }
 }}"#;
@@ -100,6 +101,7 @@ impl Modules for Words {
             "stamp" => value(Data::text(format!("stamp{separator}"))),
             "join" => value(Data::text(format!("{}{separator}{}", text("acc"), initials_of(&text("name"), "")))),
             "size" => value(Data::Number(text("name").len() as f64)),
+            "long" => value(Data::Bool(text("name").len() as f64 > config.get("min").and_then(Json::as_f64).unwrap_or(3.0))),
             "say" => value(Data::text("said")),
             "fetch" => PluginReply { data: Some(Data::map([("value", Data::text(format!("page {}", text("url"))))])), cost: vec![Cost { source: "plugin:fetch".into(), microdollars: 600.0 }], ..PluginReply::default() },
             "append" => PluginReply { data: Some(Data::map([("value", Data::text(format!("{}{}", text("acc"), text("url"))))])), cost: vec![Cost { source: "plugin:append".into(), microdollars: 600.0 }], ..PluginReply::default() },
@@ -1093,8 +1095,118 @@ fn a_plugin_members_call_is_traced_as_a_closure_members_is() {
         json!({ "kind": "statement", "address": "s0" }),
         json!({ "kind": "block", "address": "s0.c0", "root": "map", "positions": 1.0, "recorded": 1.0 }),
         json!({ "kind": "assign", "address": "s0.c0.i0", "name": "p0", "value": { "value": "Vireo Robotics" } }),
+        json!({ "kind": "assign", "address": "s0.c0.i0", "name": "p1", "value": { "value": null } }),
         json!({ "kind": "statement", "address": "s0.c0.i0.s0" }),
         json!({ "kind": "plugin", "address": "s0.c0.i0.s0", "plugin": "@words/w/initials", "args": { "name": { "value": "Vireo Robotics" } }, "result": { "value": "VR" }, "returned": "value", "fields": ["value"], "durationMs": 0.0 }),
         json!({ "kind": "assign", "address": "s0", "name": "r", "value": { "value": ["VR"] } }),
     ]);
+}
+
+// ── a plugin and its twin function, in every place a function is handed ──
+
+/// The twin of each plugin the table hands: a function of the program with
+/// the plugin's signature, whose body calls the plugin with what it was
+/// handed, so what the module is asked is what the twin was bound.
+const TWINS: &str = "function tinitials(name: <text>, options?: <{ separator?: text }>): <text> {\n  return words.initials(name, options)\n}\n\
+function tstamp(options?: <{ separator?: text }>): <text> {\n  return words.stamp(options)\n}\n\
+function tlong(name: <text>, options?: <{ min?: number }>): <boolean> {\n  return words.long(name, options)\n}\n\
+function tsize(name: <text>, options?: <{ unit?: text }>): <number> {\n  return words.size(name, options)\n}\n\
+function tjoin(acc: <text>, name: <text>, options?: <{ separator?: text }>): <text> {\n  return words.join(acc, name, options)\n}\n\
+function use(g: <(n: <text>) => <text>>): <text> {\n  return g(\"Vireo Robotics\")\n}\n";
+
+/// Each place, with `@initials`, `@stamp`, `@long`, `@size` and `@join`
+/// standing for the callee: the plugin, or its twin.
+const PLACES: [(&str, &str); 16] = [
+    ("map, one required input", "  r = map([\"Vireo Robotics\", \"Ada Lovelace\"], @initials)\n"),
+    ("map, every input optional", "  r = map([{ separator: \".\" }, { separator: \"-\" }], @stamp)\n"),
+    ("filter", "  r = filter([\"Ada\", \"Vireo Robotics\"], @long)\n"),
+    ("a sort", "  r = Number.sort([\"Vireo Robotics\", \"Ada\"], @size)\n"),
+    ("reduce, the member in the options' place", "  r = reduce([{ separator: \".\" }, { separator: \"-\" }], @initials, \"Ada Lovelace\")\n"),
+    ("reduce, two required inputs", "  r = reduce([\"Vireo Robotics\", \"Ada Lovelace\"], @join, \"\")\n"),
+    ("groupBy", "  r = List.groupBy([\"Vireo Robotics\", \"Ada Lovelace\"], @initials)\n"),
+    ("keyBy", "  r = List.keyBy([\"Vireo Robotics\", \"Ada Lovelace\"], @initials)\n"),
+    ("all", "  r = all(@stamp, @stamp)\n"),
+    ("race", "  r = race(@stamp)\n"),
+    ("a parameter typed as a function", "  r = use(@initials)\n"),
+    ("held in a name, then handed", "  g = @initials\n  r = map([\"Vireo Robotics\"], g)\n"),
+    ("called through a name, with options", "  g = @initials\n  r = g(\"Vireo Robotics\", { separator: \".\" })\n"),
+    ("called directly, every input optional, with options", "  r = @stamp({ separator: \".\" })\n"),
+    ("returned from a function", "  r = use(pick())\n"),
+    ("map inside a closure's body", "  h = (xs: <text[]>) => map(xs, @initials)\n  r = h([\"Ada Lovelace\"])\n"),
+];
+
+/// `place` with every callee the plugin (`words.<name>`) or its twin (`t<name>`).
+fn with_callees(place: &str, twin: bool) -> String {
+    ["initials", "stamp", "long", "size", "join"].iter().fold(place.to_string(), |text, name| {
+        text.replace(&format!("@{name}"), &if twin { format!("t{name}") } else { format!("words.{name}") })
+    })
+}
+
+/// What the program said, and what each plugin was asked, in order.
+fn told_and_asked(place: &str, twin: bool) -> (Vec<Json>, Vec<(String, Json)>) {
+    let pick = format!("function pick(): <(n: <text>) => <text>> {{\n  return {}\n}}\n", if twin { "tinitials" } else { "words.initials" });
+    let source = program(&format!("{TWINS}{pick}"), &format!("{}  out = words.say(r)\n", with_callees(place, twin)));
+    let words = finished(&source);
+    let asked = words.asked.iter().filter(|(plugin, _)| !plugin.ends_with("/say")).cloned().collect();
+    (words.said(), asked)
+}
+
+/// A plugin handed where a function runs is bound as its twin function is:
+/// the same values reach the module, and the program is handed the same
+/// answer. Before, `reduce` dropped the member it hands a plugin's options
+/// (`{ name: "Ada Lovelace" }`, where the twin sends the separator too), and
+/// `map` over a plugin whose inputs are all optional sent none.
+#[test]
+fn a_plugin_is_bound_as_its_twin_function_is_wherever_a_function_is_handed() {
+    let differ: Vec<String> = PLACES
+        .iter()
+        .filter_map(|(place, written)| {
+            let (plugin, twin) = (told_and_asked(written, false), told_and_asked(written, true));
+            (plugin != twin).then(|| format!("{place}: plugin {plugin:?}, twin {twin:?}"))
+        })
+        .collect();
+    assert!(differ.is_empty(), "{differ:#?}");
+}
+
+/// Two runs parked at their cap, each inside a plugin whose inputs are all
+/// optional, by the engine before a plugin handed as a function took its
+/// options: its function then had no parameter (`() => words.pricey()`), so
+/// the park holds none. Each entry: the body of `m`, what the module was
+/// asked before the park, and the store as the park left it.
+const PARKED_BEFORE_OPTIONS: &str = include_str!("plugin_parks_before_options.json");
+
+/// The store a fixture entry holds.
+fn parks_of(entry: &Json) -> (Parks, ParkedState) {
+    let pairs = |key: &str| entry[key].as_array().unwrap().clone();
+    let mut parks = Parks {
+        sources: pairs("sources").iter().map(|s| s.as_str().unwrap().to_string()).collect(),
+        joins: pairs("joins").iter().map(|j| (j[0].as_str().unwrap().to_string(), j[1].as_i64().unwrap())).collect(),
+        exports: pairs("exports")
+            .iter()
+            .map(|e| (e[0].as_str().unwrap().to_string(), BranchExport { branch_address: e[1].as_str().unwrap().to_string(), branch_index: e[2].as_i64().unwrap(), exports: BranchExports(e[3].clone()) }))
+            .collect(),
+        ..Parks::default()
+    };
+    let suspended = pairs("suspended");
+    let state = ParkedState(suspended[0][1].clone());
+    parks.suspended.clear();
+    (parks, state)
+}
+
+/// A member, and an arm, parked inside a plugin's call before its function
+/// took the plugin's options resume under this engine: the options the park
+/// holds no value for are absent, as they were when it parked, so the
+/// resumed call asks what the parked one would have.
+#[test]
+fn a_run_parked_inside_a_plugin_before_its_function_took_the_options_resumes() {
+    let fixtures: Vec<Json> = serde_json::from_str(PARKED_BEFORE_OPTIONS).unwrap();
+    let mut ended = Vec::new();
+    for entry in &fixtures {
+        let source = program("", entry["body"].as_str().unwrap());
+        let (mut parks, state) = parks_of(entry);
+        let mut words = Words::default();
+        let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input(&source), &state, Wake::Arrival)).unwrap();
+        ended.push((matches!(outcome, Outcome::Finished(_)), words.configs("pricey"), words.said()));
+    }
+    assert_eq!(ended, vec![(true, vec![json!({})], vec![json!(["p", "p"])]), (true, vec![json!({})], vec![json!(["p", "p"])])]);
 }

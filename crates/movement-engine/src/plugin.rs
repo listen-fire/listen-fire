@@ -13,7 +13,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use movement_parser::catalog::plugin_signature::EXTRACTED_RECORD_PARAM;
+use movement_parser::catalog::plugin_signature::{EXTRACTED_RECORD_PARAM, SignatureOptions};
 use movement_parser::catalog::types::{Composite, FieldType, JsMap, PluginOutput, PluginSpec, Scalar, SchemaFieldType};
 
 use crate::bindings::{Binding, Node, Scope, WrittenType};
@@ -112,39 +112,40 @@ impl Run<'_> {
 
     /// A plugin handed where a function runs (a list operation's member, a
     /// combinator's arm) is the function a program would write for it,
-    /// `(p0, p1) => words.upto(p0, p1)`: the callee as the program wrote it,
-    /// and one parameter for each value handed that the plugin requires,
-    /// named by the engine. The options record is never one of them, so a
-    /// member is never shifted into it. A module's argument names stay data:
-    /// a name such as `end` or `user-id` would not read back as a name. So it
-    /// runs, parks and resumes as a function written in place does: a member
-    /// stopped inside it parks at its one call, and its operation keeps its
-    /// source and the members already answered.
-    pub(crate) fn plugin_as_closure(&self, written: &str, registered: &str, handed: usize, span: Span) -> PluginFunction {
-        let declared = self.plugin_spec(registered).map(|spec| spec.signature().params);
-        let required = declared.as_ref().map_or(handed, Vec::len);
-        let names = parameter_names(written, handed.min(required));
+    /// `(p0, p1?) => words.upto(p0, p1)`: the callee as the program wrote it,
+    /// and the parameters of its signature, its options record the optional
+    /// last one, named by the engine. The operation binds them as it binds any
+    /// function's: a value for each it hands, the optional one absent where it
+    /// hands none. A module's argument names stay data: a name such as `end`
+    /// or `user-id` would not read back as a name. So it runs, parks and
+    /// resumes as a function written in place does: a member stopped inside
+    /// it parks at its one call, and its operation keeps its source and the
+    /// members already answered.
+    pub(crate) fn plugin_as_closure(&self, written: &str, registered: &str, span: Span) -> PluginFunction {
+        // No text declares these parameters, so the check types none of
+        // them. Each holds what the check found fits the plugin's input it is
+        // handed on to, so a park saves it as that input's declared type, and
+        // a resume's check reads it as it reads a written parameter's. A
+        // plugin the catalog does not describe has no parameters: its call
+        // fails, naming it.
+        let signature = self.plugin_spec(registered).map(PluginSpec::signature);
+        let mut declared: Vec<(Json, bool)> = Vec::new();
+        if let Some(signature) = &signature {
+            declared.extend(signature.params.iter().map(|param| (serde_json::json!({ "field": param.type_ }), false)));
+            if let Some(options) = &signature.options {
+                declared.push((serde_json::json!({ "field": options_type(options) }), true));
+            }
+        }
+        let names = parameter_names(written, declared.len());
         let call = CallStatement {
             callee: written.to_string(),
             args: names.iter().map(|name| CallArg::Expr { name: None, expr: ExprSlot::plain(name.clone(), span) }).collect(),
             expression: None,
             span,
         };
-        // No text declares these parameters, so the check types none of
-        // them. Each holds what the check found fits the plugin's input it is
-        // handed on to, so a park saves it as that input's declared type, and
-        // a resume's check reads it as it reads a written parameter's. A
-        // plugin the catalog does not describe leaves them to the check,
-        // which then checks the whole text.
-        let held = (0..names.len())
-            .map(|position| match declared.as_ref().map(|params| &params[position].type_) {
-                Some(Some(type_)) => WrittenType::Saved(Some(serde_json::json!({ "field": type_ }))),
-                Some(None) => WrittenType::Saved(Some(serde_json::json!({ "field": null }))),
-                None => WrittenType::Checked,
-            })
-            .collect();
+        let held = declared.iter().map(|(type_, _)| WrittenType::Saved(Some(type_.clone()))).collect();
         let closure = ClosureExpression {
-            params: names.into_iter().map(|name| MovementParam { name, type_: None, optional: false, span }).collect(),
+            params: names.into_iter().zip(&declared).map(|(name, (_, optional))| MovementParam { name, type_: None, optional: *optional, span }).collect(),
             return_type: None,
             body: vec![Statement::Return(ReturnStatement { value: RValue::Call { call }, span, concise: false })],
             span,
@@ -300,6 +301,15 @@ impl Run<'_> {
 pub(crate) struct PluginFunction {
     pub(crate) closure: ClosureExpression,
     pub(crate) held: Vec<WrittenType>,
+}
+
+/// The type of a plugin's options record as a parameter holds it: absent,
+/// or a record each of whose keys may be absent (a key with no declared type
+/// is not judged).
+fn options_type(options: &SignatureOptions) -> FieldType {
+    let maybe_absent = |of: FieldType| FieldType::Composite(Composite::MaybeAbsent { of: Box::new(of) });
+    let shape = options.members.iter().map(|(key, type_)| (key.clone(), type_.clone().map(maybe_absent))).collect();
+    maybe_absent(FieldType::Composite(Composite::Dict { of: Box::new(FieldType::Scalar(Scalar::Json)), shape: Some(shape) }))
 }
 
 /// `count` parameter names by position, `p0`, `p1`, …: ordinary names, so

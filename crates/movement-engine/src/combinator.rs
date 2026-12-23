@@ -28,7 +28,7 @@ use std::rc::Rc;
 
 use movement_parser::ast::{ArmExpression, ClosureExpression, CombinatorArms, CombinatorExpression, CombinatorKind, MovementParam, Statement};
 
-use crate::bindings::{Binding, Closure, Declared, Scope};
+use crate::bindings::{Binding, Closure, Declared, Scope, WrittenType};
 use crate::collection::{OnError, is_member_failure, reported_over};
 use crate::env::{Trail, ValueBinding};
 use crate::executor::join_all;
@@ -54,12 +54,28 @@ struct Arm {
     runtime: Option<Code<ClosureExpression>>,
     /// The one optional parameter an arm may declare: an arm is called with
     /// none, so it is bound absent.
-    left_out: Option<MovementParam>,
+    left_out: Option<LeftOut>,
 }
 
-/// The parameter an arm called with no arguments leaves out, if it has one.
-fn left_out_of(params: &[MovementParam]) -> Option<MovementParam> {
-    params.first().filter(|_| crate::call::arity_fits(params, 0)).cloned()
+/// An arm's optional parameter, and the type a park saves it with.
+pub(crate) struct LeftOut {
+    pub(crate) param: MovementParam,
+    pub(crate) written: WrittenType,
+}
+
+/// The parameter an arm called with no arguments leaves out, if it has one:
+/// typed by the check, where its text declares it.
+fn left_out_of(params: &[MovementParam]) -> Option<LeftOut> {
+    params.first().filter(|_| crate::call::arity_fits(params, 0)).map(|param| LeftOut { param: param.clone(), written: WrittenType::Checked })
+}
+
+impl LeftOut {
+    /// Bound absent in `scope`.
+    pub(crate) fn declare_in(&self, scope: &Rc<Scope>) {
+        let mut declared = Declared::at(scope.written_in(), self.param.span.start);
+        declared.written = self.written.clone();
+        scope.declare_at(self.param.name.clone(), crate::call::absent_binding(), Some(declared));
+    }
 }
 
 /// How one arm stopped.
@@ -318,6 +334,12 @@ impl Run<'_> {
         }
     }
 
+    /// The parameter an arm's function leaves out: what a resume binds
+    /// absent where the park holds no value for it.
+    pub(crate) fn arm_left_out(&self, arm: &ArmExpression, scope: &Rc<Scope>) -> Option<LeftOut> {
+        self.arm_invocation(arm, "", scope, "").ok().and_then(|arm| arm.left_out)
+    }
+
     /// `armInvocation`: one literal arm. `path` is the arm's AST path.
     fn arm_invocation(&self, arm: &ArmExpression, kind: &str, scope: &Rc<Scope>, path: &str) -> Result<Arm, Stop> {
         match arm {
@@ -353,8 +375,16 @@ impl Run<'_> {
                 }
                 // A plugin is the closure that calls it, written in place.
                 Some(Binding::Plugin(registered)) => {
-                    let closure = self.plugin_as_closure(name, &registered, 0, *span);
-                    Ok(Arm { body: Rc::new(closure.closure.body), path: format!("{path}/closure/body"), captured: None, name: None, runtime: None, left_out: None })
+                    let crate::plugin::PluginFunction { closure, held } = self.plugin_as_closure(name, &registered, *span);
+                    if !crate::call::arity_fits(&closure.params, 0) {
+                        return Err(Stop::Thrown(Failure::engine(
+                            "MOVENG_RUNTIME",
+                            format!("'{name}' takes {} argument(s), and '{kind}' calls its arms with none — the checker should have caught this", crate::call::takes(&closure.params)),
+                        )));
+                    }
+                    // No text declares its parameter: a park saves the type the plugin declares.
+                    let left_out = left_out_of(&closure.params).map(|left_out| LeftOut { written: held.into_iter().next().unwrap_or(WrittenType::Checked), ..left_out });
+                    Ok(Arm { body: Rc::new(closure.body), path: format!("{path}/closure/body"), captured: None, name: None, runtime: None, left_out })
                 }
                 other => {
                     let what = other.as_ref().map_or_else(|| "not in scope".to_string(), crate::record::describe);
@@ -377,8 +407,8 @@ impl Run<'_> {
                 env.declare_held(name, binding, held);
             }
         }
-        if let Some(param) = &arm.left_out {
-            env.declare_at(param.name.clone(), crate::call::absent_binding(), Some(Declared::at(env.written_in(), param.span.start)));
+        if let Some(left_out) = &arm.left_out {
+            left_out.declare_in(env);
         }
         self.within_named_call(arm.name.as_deref(), self.body(&arm.body, env, address, &arm.path, 0)).await
     }

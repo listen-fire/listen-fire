@@ -756,8 +756,7 @@ impl Run<'_> {
                     })
                 }
                 Some(Binding::Plugin(registered)) => {
-                    let handed = if op.op == CollectionOp::Reduce { 2 } else { 1 };
-                    let function = self.plugin_as_closure(name, &registered, handed, *span);
+                    let function = self.plugin_as_closure(name, &registered, *span);
                     Ok(Function { held: function.held, ..written_in_place(function.closure.params, function.closure.body, scope, fn_path) })
                 }
                 other => {
