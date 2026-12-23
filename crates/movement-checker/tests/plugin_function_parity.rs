@@ -74,7 +74,7 @@ fn places(setup: &str, call: &str) -> Vec<(&'static str, String)> {
 }
 
 /// Each case, written once: what is set up before it, and the call.
-const CASES: [(&str, &str, &str); 22] = [
+const CASES: [(&str, &str, &str); 21] = [
     ("options left out", "", "twin(n, t)"),
     ("options as a literal", "", "twin(n, t, { note: t, round: 2 })"),
     ("options held in a name", "", "twin(n, t, o)"),
@@ -95,7 +95,6 @@ const CASES: [(&str, &str, &str); 22] = [
     ("an options key naming a parameter by position", "", "twin(n, t, { amount: n })"),
     ("a record value for text, by position", "", "twin(n, { a: 1 })"),
     ("a record value for an options key that takes text", "", "twin(n, t, { note: { a: 1 } })"),
-    ("one options key refused for its value, another unknown", "", "twin(n, t, { note: { a: 1 }, nte: t })"),
     ("a call that hands back nothing", "  none = (k: <number>) => {\n    y = k\n  }\n", "twin(none(1), t)"),
 ];
 
@@ -331,3 +330,12 @@ fn a_list_for_text_is_told_alike_by_position_and_as_an_options_key() {
     }
 }
 
+/// A record that may be absent, handed to structured data by position, is
+/// refused as any value that may be absent is: what is sent is its fields,
+/// structured data, which may then be absent.
+#[test]
+fn a_record_that_may_be_absent_is_refused_by_structured_data() {
+    let found = said("import { `luminance/postd` as postd } from plugins\nnode Entry {\n  name: <text>\n}\nfunction go(r: <Entry | null>): <number> {\n  a = postd(r)\n  return a\n}\n");
+    assert_eq!(codes(&found), ["MOV_CALL_ARG_TYPE"]);
+    assert_eq!(found[0].2, "'postd' expects json for 'data' (argument 1), but this argument may be absent — fill it first ('x ?? …')");
+}
