@@ -37,3 +37,16 @@ fn a_return_type_of_choices_is_spelled_with_the_printer_that_escapes_an_interpol
     assert_eq!(code, "MOV_RETURN_TYPE");
     assert!(message.starts_with("'a' declares it returns <\"cost \\${x}\" | \"B\">"), "{message}");
 }
+
+const EXTRACT_WITH_TIER: &str = "function m(body: <text>) {\n  found = extract TIER from [body] {\n    node company: \"each company named\" {\n      name: <text> \"its name\"\n    }\n  }\n}\n";
+
+fn tier_messages(tier_literal: &str) -> Vec<(String, String)> {
+    found(&EXTRACT_WITH_TIER.replace("TIER", tier_literal)).into_iter().filter(|(code, _)| code != "MOV_RETURN_TYPE").collect()
+}
+
+#[test]
+fn an_unknown_tier_is_named_as_a_literal_that_reads_back_to_it() {
+    let found = tier_messages("\"a\\\"b\\\\c\"");
+    let message = found.iter().find(|(code, _)| code == "MOV_ENUM_UNKNOWN_VALUE").map(|(_, message)| message).unwrap_or_else(|| panic!("{found:#?}"));
+    assert!(message.starts_with("\"a\\\"b\\\\c\" isn't a tier"), "{message}");
+}

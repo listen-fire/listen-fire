@@ -441,21 +441,25 @@ impl Checker<'_> {
         if AI_TIERS.contains(&written) {
             return;
         }
-        let tiers = AI_TIERS.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" | ");
+        let literal = movement_parser::catalog::written_type::string_literal;
+        let tiers = AI_TIERS.iter().map(|t| literal(t)).collect::<Vec<_>>().join(" | ");
         if let Some((_, tier)) = AI_TIER_ALIASES.iter().find(|(old, _)| *old == written) {
             let mut info = Diagnostic::error(
                 codes::AI_TIER_LEGACY,
                 format!(
-                    "\"{written}\" is the old spelling of the \"{tier}\" tier and still means it — write `\"{tier}\"` instead, which is the word the tiers are named in ({tiers})."
+                    "{} is the old spelling of the {} tier and still means it — write `{}` instead, which is the word the tiers are named in ({tiers}).",
+                    literal(written),
+                    literal(tier),
+                    literal(tier)
                 ),
                 span,
             );
             info.severity = Some(Severity::Info);
             return self.push(info);
         }
-        let mut message = format!("\"{written}\" isn't a tier — expected one of: {tiers}.");
+        let mut message = format!("{} isn't a tier — expected one of: {tiers}.", literal(written));
         if let Some(closest) = closest_by_edit_distance(written, AI_TIERS) {
-            message.push_str(&format!(" Did you mean \"{closest}\"?"));
+            message.push_str(&format!(" Did you mean {}?", literal(closest)));
         }
         self.report(codes::ENUM_UNKNOWN_VALUE, message, span);
     }
