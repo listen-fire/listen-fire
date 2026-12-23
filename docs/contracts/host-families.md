@@ -931,7 +931,7 @@ Four requests are the Rust engine's own: they are not `EngineHost` methods, and 
   - **Since chunk 3:**
     - **`segment`:** new. `open({ runId?, teamId, languageVersion })` answers `{ segmentId }`; `close({ segmentId })` answers `{ cost? }`. The segment's read memo, call ceiling and pin are host state.
     - **`adapters`:** the engine holds no live adapter. `resolve` answers the instance as data and an opaque id; `call({ segmentId, instance, method, args })` answers `{ result }` or `{ error }`. `credentialId` is gone (credential ids are run input). `resolveFileRef` is not callable (bytes stay on the host).
-    - **Adapter failures:** an `adapter_error` carries the failure's `name` and `detail` (`{ status?, code? }`); adapter calls are never refused as `budget`.
+    - **Adapter failures:** an `adapter_error` carries the failure's `name` and `detail` (`{ status?, code? }`); adapter calls were never refused as `budget`; since 0.18.1 an adapter call carries `budget` and a host may answer `budget` (see Changes, "Within version 3").
     - **Priced calls:** every `llm.*` call and `files.resolveFileText` takes `budget` and answers `cost?`, or a `budget` refusal as data. Nothing priced throws `BudgetExhausted` across the boundary.
     - **`llm.transforms`:** `invoke` is the one call; a plugin's arguments, output and whether it is priced come from the snapshot.
     - **`llm.arbitrateEntities`:** answers `{ index, judgeUnavailable? }`; the `onJudgeUnavailable` callback is gone.
