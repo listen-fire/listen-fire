@@ -2,7 +2,6 @@
 // and the cost the door answers is charged to the call's spend.
 
 import { createServer, type IncomingHttpHeaders } from 'node:http';
-import type { AddressInfo } from 'node:net';
 
 import type { ModuleSpend } from '../define';
 import { hostModels } from '../host_models';
@@ -18,8 +17,10 @@ async function withDoor<T>(use: (door: { url: string; headers: IncomingHttpHeade
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (typeof address !== 'object' || address === null) throw new Error('the test server has no port');
   try {
-    return await use({ url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/models`, headers });
+    return await use({ url: `http://127.0.0.1:${address.port}/models`, headers });
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
