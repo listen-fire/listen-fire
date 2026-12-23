@@ -128,6 +128,18 @@ fn a_key_read_off_a_call_answering_a_union_of_records_reads_as_off_a_name() {
     assert!(off_name.contains("may be absent") && off_answer.contains("may be absent"), "{off_name}\n{off_answer}");
 }
 
+/// A list of records of differing keys that is not written in place, a
+/// list operation's answer or a list spread into another, holds their
+/// union too: a key no member has is refused as off the list written in
+/// place.
+#[test]
+fn a_list_not_written_in_place_holds_the_union_of_its_records() {
+    let code = one(errors(&format!("{LISTED}  y = map(xs, (x) => x.z)")), "MOV_").split(' ').next().unwrap_or_default().to_string();
+    for made in ["  xs = map([1, 2], (v) => n > v ? { a: 1 } : { b: 2 })\n", "  ys = [{ a: 1 }]\n  xs = [...ys, { b: 2 }]\n"] {
+        one(errors(&format!("{made}  y = map(xs, (x) => x.z)")), &code);
+    }
+}
+
 /// `errors`, with `functions` declared before the function the body is in.
 fn answered(functions: &str, body: &str) -> Vec<String> {
     let source = format!("{functions}function g(n: <number>): <number> {{\n{body}\n  return 1\n}}\n");
