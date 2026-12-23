@@ -535,3 +535,31 @@ fn a_plugin_called_in_a_wait_s_where_counts() {
     assert_eq!(unknown["complete"], json!(false), "a plugin that declares nothing: {unknown}");
 }
 
+#[test]
+fn a_function_that_folds_in_a_row_that_is_not_complete_is_not_complete() {
+    let chain = "import { summarise } from plugins\n\nfunction a(t: <text>) {\n  summarise(t)\n}\n\nfunction b(t: <text>) {\n  a(t)\n}\n\nfunction c(t: <text>) {\n  b(t)\n}\n";
+    for name in ["a", "b", "c"] {
+        assert_eq!(effects(chain, STORY_CATALOG, name)["complete"], json!(false), "{name}, two levels up");
+    }
+    let cycle = "import { summarise } from plugins\n\nfunction p(t: <text>, n: <number>) {\n  if (n > 0) {\n    q(t, n - 1)\n  }\n}\n\nfunction q(t: <text>, n: <number>) {\n  summarise(t)\n  p(t, n)\n}\n\nfunction r(t: <text>) {\n  p(t, 1)\n}\n";
+    for name in ["p", "q", "r"] {
+        assert_eq!(effects(cycle, STORY_CATALOG, name)["complete"], json!(false), "{name}, through a cycle");
+    }
+}
+
+#[test]
+fn each_array_is_sorted_by_name() {
+    let source = "import { `@lf/attio` as attio } from adapters\nimport { acme, acme_main } from credentials\n\nzeta = connect attio using acme\nalpha = connect attio using acme_main\n\nfunction f(z1: <zeta-[:People]->>, z2: <zeta-[:Companies]->>, a1: <alpha-[:People]->>, a2: <alpha-[:Companies]->>) {\n  write zeta-[:Companies]-> { Name: \"z\" }\n  write alpha-[:Companies]-> { Name: \"a\" }\n  link z1 -[:Company]-> z2\n  link a1 -[:Company]-> a2\n  zs = zeta-[:Companies]->\n  as = alpha-[:Companies]->\n  return count(zs) + count(as)\n}\n";
+    let f = effects(source, STORY_CATALOG, "f");
+    for member in ["writes", "links", "reads"] {
+        assert_eq!(f[member], json!(["alpha", "zeta"]), "{member}: {f}");
+    }
+}
+
+#[test]
+fn a_plugin_called_inside_an_expression_counts() {
+    let declared = "import { fetchUrl } from plugins\n\nfunction g(u: <text>): <boolean> {\n  return fetchUrl(u) == \"x\"\n}\n";
+    assert_eq!(effects(declared, STORY_CATALOG, "g")["reads"], json!(["the web"]));
+    let unknown = "import { `@test/judge` as j } from plugins\n\nfunction g(t: <text>): <boolean> {\n  return j.saysNothing(t) == true\n}\n";
+    assert_eq!(effects(unknown, &judging_catalog(), "g")["complete"], json!(false));
+}
