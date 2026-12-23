@@ -272,7 +272,15 @@ params: [
 ],
 ```
 
-A program calls it with one record, `convert({ amount: 100, base: "PLN", target: "USD" })`, as it would call a function of its own that takes `input: <{ amount: number, base: text, target: text, note?: text }>`. `listen-fire check` refuses a member of another type, a member left out that `optional` does not name, and a key the record does not have, each by name: `'convert' expects { amount: number, … } for 'input' (argument 1), and its key 'amount' takes number, but the value given for it is text`. The declaration and the handler name the input; the call is by position. The handler of the example above receives `config` equal to `{ input: { amount: 100, base: "PLN", target: "USD" } }`.
+A program calls it with one record, `convert({ amount: 100, base: "PLN", target: "USD" })`, as it would call a function of its own that takes `input: <{ amount: number, base: text, target: text, note?: text }>`. `listen-fire check` refuses each of these by name:
+
+- a member of another type: `'convert' expects { amount: number, … } for 'input' (argument 1), and its key 'amount' takes number, but the value given for it is text`
+- a member left out that `optional` does not name: `… is missing the key 'target'`
+- a key the record does not have: `… for 'input' (argument 1), which has no key 'notes' — did you mean 'note'?`
+
+A member may itself be a record, a list, a list of records, or one of several types (`{ kind: 'union', of: [{ kind: 'string' }, { kind: 'number' }] }`), and each is held to its type. A list of records written inside the call, `convert({ lines: [{ sku: "a", qty: 1 }] })`, is refused by the checker today, as it is for a function that takes one; bind the list to a name first, `lines = [{ sku: "a", qty: 1 }]`, then `convert({ lines: lines })`.
+
+The declaration and the handler name the input; the call is by position. The handler of the example above receives `config` equal to `{ input: { amount: 100, base: "PLN", target: "USD" } }`. A member the call left out is not in that record: its key is absent. A call may also write `note: null` for an optional member, which the check accepts, and the handler then receives the key holding `null`. A member `optional` does not name is refused for `null`. The kit cannot declare a member that must be given but may be `null`.
 
 A program imports the module and calls its functions. `modules test` runs the programs in the module's `kit-calls` folder and fails when a function is called by none of them. This one is `kit-calls/define_ember.mvt`:
 
