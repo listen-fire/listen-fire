@@ -134,14 +134,14 @@ fn a_member_missing_a_key_or_holding_one_the_record_lacks_is_refused() {
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].ends_with("but a member of this argument is missing the key 'qty'"), "{told:?}");
     }
-    // A member is a record below the value handed over: written in place
-    // (TypeScript's excess property check) or bound to a name (as 0.18.0
-    // refused it), it is refused for a key the declared record lacks.
+    // A member written in place is refused for a key the declared record
+    // lacks (TypeScript's excess property check). Bound to a name, the list
+    // is taken, as TypeScript takes it: 0.18.0 refused it only because it
+    // compared a list by exact equality.
     let [in_place, named, typed] = three_ways(LINE, "[{ sku: \"a\", qty: 1, qtty: 2 }]");
-    for told in [&in_place, &named] {
-        assert_eq!(told.len(), 1, "{told:?}");
-        assert!(told[0].ends_with("(argument 1), whose members have no key 'qtty' — did you mean 'qty'?"), "{told:?}");
-    }
+    assert_eq!(in_place.len(), 1, "{in_place:?}");
+    assert!(in_place[0].ends_with("(argument 1), whose members have no key 'qtty' — did you mean 'qty'?"), "{in_place:?}");
+    assert_eq!(named, Vec::<String>::new());
     assert_eq!(typed.len(), 1, "{typed:?}");
 }
 

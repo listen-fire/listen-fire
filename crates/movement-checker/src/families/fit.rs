@@ -5,7 +5,7 @@
 
 use movement_parser::ast::Span;
 use movement_parser::catalog::types::JsMap;
-use movement_parser::lowering::expression::Expression;
+use movement_parser::lowering::expression::{Expression, ListElement, ObjectMember};
 use movement_parser::surface::phrase::spell_word;
 
 use crate::checker::Checker;
@@ -214,20 +214,21 @@ impl Checker<'_> {
             return;
         }
         // `null` where the record type may be absent: the absence rule above passed it.
+        let said = (opening.as_str(), this.as_str(), taker.code());
         if let (Ty::Dict { shape: Some(keys), .. }, false) = (strip_absent(target), matches!(got, Ty::Absent)) {
-            let literal = matches!(parsed, Some(Expression::Object { .. }));
-            self.fit_keys(keys, strip_absent(&got), literal, (&opening, this, taker.code()), Keyed::Record, span);
+            self.fit_keys(keys, strip_absent(&got), said, Keyed::Record, span);
+            self.report_written_excess(target, parsed.as_ref(), &got, said, span);
             return;
         }
         if let Some((keys, members)) = listed_records(strip_absent(target), strip_absent(&got)) {
-            // A member is a record below the value handed over: its keys are
-            // judged however the list reached here, as 0.18.0's equality did.
             for member in &members {
-                self.fit_keys(keys, member, true, (&opening, this, taker.code()), Keyed::Member, span);
+                self.fit_keys(keys, member, said, Keyed::Member, span);
             }
+            self.report_written_excess(target, parsed.as_ref(), &got, said, span);
             return;
         }
         if field_assignable(&got, target) {
+            self.report_written_excess(target, parsed.as_ref(), &got, said, span);
             return;
         }
         let (source, wanted) = (strip_absent(&got), strip_absent(target));
@@ -284,14 +285,12 @@ impl Checker<'_> {
         true
     }
 
-    /// A value against a declared record type's keys: every required key
-    /// present and given a value that fits it, and no key the type lacks
-    /// (TypeScript's excess property check) where `excess` says to judge
-    /// that: a record written in place, or a member of the list handed over.
-    /// A record below them is always judged for keys its type lacks
-    /// (`excess_below`). `keyed` says whether the value is the record or a
-    /// member of the list handed over.
-    fn fit_keys(&mut self, keys: &JsMap<Option<Ty>>, got: &Ty, excess: bool, (opening, this, code): (&str, &str, &'static str), keyed: Keyed, span: Span) {
+    /// A value against a declared record type's keys, by type alone: every
+    /// required key present and given a value that fits it. A key the type
+    /// does not name is the written value's to refuse (`written_excess`).
+    /// `keyed` says whether the value is the record or a member of the list
+    /// handed over.
+    fn fit_keys(&mut self, keys: &JsMap<Option<Ty>>, got: &Ty, (opening, this, code): (&str, &str, &'static str), keyed: Keyed, span: Span) {
         let (this, its) = match keyed {
             Keyed::Record => (this.to_string(), "its"),
             Keyed::Member => (format!("a member of {this}"), "a member's"),
@@ -301,7 +300,6 @@ impl Checker<'_> {
             return;
         };
         let required: Vec<&String> = keys.0.iter().filter(|(_, t)| t.as_ref().is_some_and(|t| !may_be_absent(t))).map(|(k, _)| k).collect();
-        let quoted = |names: &[&String]| names.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ");
         let Some(supplied) = supplied else {
             if !required.is_empty() {
                 self.report(code, format!("{opening}, but {this} is {}, whose keys are data — nothing says it has {}", spell_type(got), quoted(&required)), span);
@@ -313,18 +311,6 @@ impl Checker<'_> {
             let which = if missing.len() == 1 { "the key" } else { "the keys" };
             self.report(code, format!("{opening}, but {this} is missing {which} {}", quoted(&missing)), span);
         }
-        if excess {
-            let excess: Vec<&String> = supplied.0.keys().filter(|k| !keys.0.contains_key(k.as_str())).collect();
-            if let Some(first) = excess.first() {
-                let which = if excess.len() == 1 { "key" } else { "keys" };
-                let known: Vec<&String> = keys.0.keys().collect();
-                let lacking = match keyed {
-                    Keyed::Record => format!("which has no {which}"),
-                    Keyed::Member => format!("whose members have no {which}"),
-                };
-                self.report(code, format!("{opening}, {lacking} {}{}", quoted(&excess), crate::meta::did_you_mean(first, &known)), span);
-            }
-        }
         // A written member met its declared type where the value did (`meet_declared`).
         for (key, key_ty) in &keys.0 {
             let (Some(key_ty), Some(Some(given))) = (key_ty, supplied.0.get(key)) else { continue };
@@ -335,60 +321,155 @@ impl Checker<'_> {
                 self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{opening}, and {its} key '{key}' takes {}", spell_type(strip_absent(key_ty))), "the value given for it", Some(given)), span);
             } else if !field_assignable(given, key_ty) {
                 self.report(code, format!("{opening}, and {its} key '{key}' takes {}, but the value given for it is {}", spell_type(strip_absent(key_ty)), spell_type(strip_absent(given))), span);
-            } else {
-                let mut found = Vec::new();
-                excess_below(key_ty, given, &mut vec![HeldStep::Key(key.clone())], &mut found);
-                for Excess { at, keys: lacked, near } in found {
-                    let which = if lacked.len() == 1 { "key" } else { "keys" };
-                    self.report(code, format!("{opening}, and the record at '{at}' in {this} has no {which} {}{near}", quoted(&lacked.iter().collect::<Vec<_>>())), span);
-                }
             }
+        }
+    }
+
+    /// The one refusal of a key a declared record type does not name: on a
+    /// record written in place, at any depth of what is written
+    /// (`written_excess`), as TypeScript's excess property check refuses a
+    /// fresh literal. The record handed over is told "which has no key", a
+    /// member of a list handed over "whose members have no key", and a
+    /// record below them by its path.
+    fn report_written_excess(&mut self, declared: &Ty, written: Option<&Expression>, got: &Ty, (opening, this, code): (&str, &str, &'static str), span: Span) {
+        let Some(written) = written else { return };
+        let mut found = Vec::new();
+        written_excess(declared, written, Some(got), &mut Vec::new(), &mut found);
+        for Excess { at, keys: lacked, near } in found {
+            let which = if lacked.len() == 1 { "key" } else { "keys" };
+            let lacked = quoted(&lacked.iter().collect::<Vec<_>>());
+            let members = at.iter().take_while(|step| matches!(step, HeldStep::Member)).count();
+            let said = match (members, at.len()) {
+                (0, 0) => format!("{opening}, which has no {which} {lacked}{near}"),
+                (members, all) if members == all => format!("{opening}, whose members have no {which} {lacked}{near}"),
+                (0, _) => format!("{opening}, and the record at '{}' in {this} has no {which} {lacked}{near}", spell_held_steps(&at)),
+                (members, _) => format!("{opening}, and the record at '{}' in a member of {this} has no {which} {lacked}{near}", spell_held_steps(&at[members..])),
+            };
+            self.report(code, said, span);
         }
     }
 }
 
-/// Keys a record below the value handed over holds that its declared record
-/// type does not name, at any depth, through records and lists. Such a
-/// record is refused for them whether it is written in place (TypeScript's
-/// excess property check on a fresh literal) or reached through a name (as
-/// 0.18.0 refused it, by equality). An open record names no keys and takes
-/// any.
-fn excess_below(declared: &Ty, given: &Ty, path: &mut Vec<HeldStep>, found: &mut Vec<Excess>) {
-    match (strip_absent(declared), strip_absent(given)) {
-        (Ty::Dict { shape: Some(keys), .. }, Ty::Dict { shape: Some(supplied), .. }) => {
-            let lacked: Vec<String> = supplied.0.keys().filter(|k| !keys.0.contains_key(k.as_str())).cloned().collect();
-            if let Some(first) = lacked.first() {
-                let known: Vec<&String> = keys.0.keys().collect();
-                found.push(Excess { at: spell_held_steps(path), near: crate::meta::did_you_mean(first, &known), keys: lacked });
+fn quoted(names: &[&String]) -> String {
+    names.iter().map(|k| format!("'{k}'")).collect::<Vec<_>>().join(", ")
+}
+
+/// Keys a record written in place holds that its declared record type does
+/// not name, walking what is written alongside the declared type: into the
+/// members of a record or a list written in place, never into a value that
+/// reaches here otherwise (a name, a call, a field read, a conditional),
+/// which is judged by its type alone (`field_assignable`, which takes keys
+/// it does not ask for). `got` is the type of what is written, where known:
+/// a member whose type does not fit is refused by type, and not walked.
+/// Against a union, a key is extra when no member names it; against a map,
+/// each value is walked against what the map holds.
+fn written_excess(declared: &Ty, written: &Expression, got: Option<&Ty>, path: &mut Vec<HeldStep>, found: &mut Vec<Excess>) {
+    let declared = strip_absent(declared);
+    match written {
+        Expression::Object { entries } => {
+            let records: Vec<&Ty> = declared_members(declared).filter(|member| matches!(member, Ty::Dict { .. })).collect();
+            if records.is_empty() {
+                return;
             }
-            for (key, asked) in &keys.0 {
-                let (Some(asked), Some(Some(given))) = (asked, supplied.0.get(key)) else { continue };
-                path.push(HeldStep::Key(key.clone()));
-                excess_below(asked, given, path, found);
-                path.pop();
+            let named = |record: &&Ty| matches!(record, Ty::Dict { shape: Some(_), .. });
+            let entries: Vec<(&String, &Expression)> = entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    ObjectMember::Entry { key, value } => Some((key, value)),
+                    ObjectMember::Spread(_) => None,
+                })
+                .collect();
+            if records.iter().all(named) {
+                let known: Vec<&String> = records.iter().filter_map(|record| record_keys(record)).flat_map(|keys| keys.0.keys()).collect();
+                let lacked: Vec<String> = entries.iter().map(|(key, _)| *key).filter(|key| !known.contains(key)).cloned().collect();
+                if let Some(first) = lacked.first() {
+                    found.push(Excess { at: path.clone(), near: crate::meta::did_you_mean(first, &known), keys: lacked });
+                }
             }
-        }
-        (Ty::List { of: asked, .. }, given) => {
-            let members: Vec<Ty> = match given {
-                Ty::List { of, .. } => union_members(of),
-                Ty::Tuple { of, rest } => tuple_members(of, rest.as_ref()).into_iter().flatten().flat_map(|member| union_members(&member)).collect(),
-                _ => return,
+            let supplied = match got.map(strip_absent) {
+                Some(Ty::Dict { shape: Some(supplied), .. }) => Some(supplied),
+                _ => None,
             };
-            for member in &members {
-                path.push(HeldStep::Member);
-                excess_below(asked, member, path, found);
+            for (key, value) in entries {
+                let asked: Vec<Ty> = records
+                    .iter()
+                    .filter_map(|record| match record {
+                        Ty::Dict { shape: Some(keys), .. } => keys.0.get(key).cloned().flatten(),
+                        Ty::Dict { of, .. } => Some((**of).clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let Some(asked) = one_or_union(asked) else { continue };
+                let given = supplied.and_then(|supplied| supplied.0.get(key).cloned().flatten());
+                if given.as_ref().is_some_and(|given| !fits_quietly(given, &asked)) {
+                    continue;
+                }
+                path.push(HeldStep::Key(key.clone()));
+                written_excess(&asked, value, given.as_ref(), path, found);
                 path.pop();
             }
         }
-        (_, Ty::Union(members)) => members.iter().for_each(|member| excess_below(declared, member, path, found)),
+        Expression::List { elements } => {
+            let lists: Vec<Ty> = declared_members(declared)
+                .filter_map(|member| match member {
+                    Ty::List { of, .. } => Some((**of).clone()),
+                    _ => None,
+                })
+                .collect();
+            let Some(asked) = one_or_union(lists) else { return };
+            let spread = elements.iter().any(|element| matches!(element, ListElement::Spread(_)));
+            let given = |index: usize| match got.map(strip_absent) {
+                Some(Ty::Tuple { of, .. }) if !spread && of.len() == elements.len() => of[index].clone(),
+                Some(Ty::List { of, .. }) => Some((**of).clone()),
+                _ => None,
+            };
+            for (index, element) in elements.iter().enumerate() {
+                let ListElement::Expression(element) = element else { continue };
+                path.push(HeldStep::Member);
+                written_excess(&asked, element, given(index).as_ref(), path, found);
+                path.pop();
+            }
+        }
         _ => {}
     }
 }
 
-/// A record below the value handed over, where it is (`spell_held_steps`),
-/// the keys it holds that its declared type lacks, and a near name.
+/// The types a declared type offers: a union's members, or the one type.
+fn declared_members(declared: &Ty) -> impl Iterator<Item = &Ty> {
+    let members: Vec<&Ty> = match declared {
+        Ty::Union(members) => members.iter().map(strip_absent).collect(),
+        one => vec![one],
+    };
+    members.into_iter()
+}
+
+fn record_keys(record: &Ty) -> Option<&JsMap<Option<Ty>>> {
+    match record {
+        Ty::Dict { shape: Some(keys), .. } => Some(keys),
+        _ => None,
+    }
+}
+
+/// The one type, or what the types offer side by side (a walk input, as
+/// `arms_union` is, never a type a reader sees).
+fn one_or_union(mut types: Vec<Ty>) -> Option<Ty> {
+    match types.len() {
+        0 => None,
+        1 => types.pop(),
+        _ => Some(Ty::Union(std::rc::Rc::new(types))),
+    }
+}
+
+/// Whether a member's value fits its declared type with nothing for
+/// `fit_keys` to refuse: its absence, its brands and its kind.
+fn fits_quietly(given: &Ty, asked: &Ty) -> bool {
+    absence_misfit(given, asked).is_none() && !lacks_a_brand(given, asked) && !unvouched_for_a_brand(Some(given), asked) && field_assignable(given, asked)
+}
+
+/// A record written in place, where it is (the steps from the value handed
+/// over), the keys it holds that its declared type lacks, and a near name.
 struct Excess {
-    at: String,
+    at: Vec<HeldStep>,
     keys: Vec<String>,
     near: String,
 }
