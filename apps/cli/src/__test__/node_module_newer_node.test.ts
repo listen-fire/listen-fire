@@ -17,8 +17,14 @@ const startFile = (log: string, fake: string): string => `
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 fs.writeFileSync(${JSON.stringify(log)}, 'started');
-const child = spawn(process.execPath, ['--conditions=movement-engine-internals', '--require', ${JSON.stringify(TSX)}, ${JSON.stringify(fake)}], { stdio: 'inherit' });
+const watch = require('node:path').join(__dirname, 'watch.js');
+const child = spawn(process.execPath, ['--conditions=movement-engine-internals', '--require', ${JSON.stringify(TSX)}, '--require', watch, ${JSON.stringify(fake)}], { stdio: 'inherit' });
 child.on('exit', (code) => process.exit(code ?? 1));
+`;
+
+/** Loaded into the fake: it ends when the start file does, as listen-fire stops a module it started. */
+const WATCH = `const parent = process.ppid;
+setInterval(() => { if (process.ppid !== parent) process.exit(0); }, 200).unref();
 `;
 
 /** A project where this machine's node says it is 26.14.0; npm still runs on the real node. */
@@ -37,6 +43,7 @@ async function onNode26(engines: string): Promise<{ at: World; env: Record<strin
     files: {
       'lf-external.yaml': ['name: doc', 'kind: core', 'slot: ocr', `command: [node, node_modules/${PACKAGE}/dist/serve.js]`, 'settings:', '  - { name: watermark, label: text appended to each page }', ''].join('\n'),
       'dist/serve.js': startFile(log, join(FAKES, 'ocr_module/serve.ts')),
+      'dist/watch.js': WATCH,
     },
   });
   at.list.put('ocr=@acme/doc', JSON.stringify({ name: NAME, role: 'ocr', hosts: ['doc.example'], node: { package: PACKAGE, start: 'lf-external.yaml', versions: { '1.0.0': { ...facts(integrity), engines } } } }));
