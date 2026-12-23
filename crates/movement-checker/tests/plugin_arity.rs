@@ -81,19 +81,18 @@ const MISSING_TWO: &str = "'convert' is missing arguments 'target', 'date' — p
 const ROUNDED_THREE: &str = "'rounded' takes 1 or 2 arguments (the last, 'options', may be left out), got 3";
 
 /// Each place a plugin's call is written: a statement, inside a larger
-/// expression, a `through [ … ]` stage, a listen's filter, a wait's WHERE.
+/// expression, a listen's filter, a wait's WHERE.
 fn places(call: &str) -> Vec<(&'static str, String)> {
     vec![
         ("statement", format!("{IMPORTS}function go({RATE}): <boolean> {{\n  usd = {call}\n  return usd >= 5\n}}\n")),
         ("expression", format!("{IMPORTS}function go({RATE}): <boolean> {{\n  return {call} >= 5\n}}\n")),
-        ("stage", format!("{IMPORTS}function go(u: <text>, {RATE}) {{\n  found = extract from [u] {{\n    name: \"the name\"\n  }} through [{call}] {{\n    detail: \"more\"\n  }}\n  return found\n}}\n")),
         ("filter", format!("{IMPORTS}listen to co-[o:Orders WHERE {call} >= 5]-> fire f\n")),
         ("where", format!("{IMPORTS}function go(p: <co-[:Order]->>) {{\n  x = await new p-[i:Items WHERE {call} >= 5]->\n  return x.Note\n}}\n")),
     ]
 }
 
 /// What a place says of a plugin's count and of its arguments' types: what
-/// it says of anything else (a stage's keyword retired, a clock read in a
+/// it says of anything else (a clock read in a
 /// WHERE, a call that reads nothing of the record it filters) is another
 /// rule's.
 fn about_the_call(source: &str) -> Said {
@@ -226,14 +225,6 @@ fn too_many_is_one_diagnostic() {
     assert_eq!(found.said, vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 5"))]);
     let more = check("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"), 5, 6, 7)");
     assert_eq!(more.said, vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 7"))]);
-}
-
-#[test]
-fn a_through_stage_counts_in_the_same_words() {
-    let stage = |call: &str| about_the_call(&places(call).into_iter().find(|(place, _)| *place == "stage").unwrap().1);
-    assert_eq!(stage("convert(100, \"PLN\")"), vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 2")), said("MOV_CALL_ARG_MISSING", MISSING_TWO)]);
-    assert_eq!(stage("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"), 5)"), vec![said("MOV_CALL_ARITY", &format!("{FOUR}, got 5"))]);
-    assert_eq!(stage("rounded(1.5, { places: 1 }, 3)"), vec![said("MOV_CALL_ARITY", ROUNDED_THREE)]);
 }
 
 #[test]

@@ -60,8 +60,8 @@ fn stages_calls_and_annotations_say_what_the_typescript_says() {
             // partial) and not MOV_PLUGIN_ROW_UNDECLARED (22c3e889).
         ]
     );
-    assert_eq!(found[3].message, "'nubmer' is not a type — annotate with a primitive (text, number, boolean, date, datetime, file, json), a type you declare (`type nubmer = <\"A\" | \"B\">`), or another field's type by path (<crm-[:companies]->.`funding_stage`>) — did you mean 'number'?");
-    assert_eq!(found[5].message, "'extract': 'claude-opus-6' is not a model this deployment reaches — did you mean 'claude-opus-5'? — it reaches 'claude-opus-5'");
+    assert_eq!(found[2].message, "'nubmer' is not a type — annotate with a primitive (text, number, boolean, date, datetime, file, json), a type you declare (`type nubmer = <\"A\" | \"B\">`), or another field's type by path (<crm-[:companies]->.`funding_stage`>) — did you mean 'number'?");
+    assert_eq!(found[4].message, "'extract': 'claude-opus-6' is not a model this deployment reaches — did you mean 'claude-opus-5'? — it reaches 'claude-opus-5'");
 }
 
 /// A field written from an extraction is said where it lands, and its type is

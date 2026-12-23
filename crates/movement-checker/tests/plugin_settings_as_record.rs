@@ -87,24 +87,6 @@ fn an_optional_input_of_the_wrong_type_is_refused_as_a_functions_optional_member
     assert_eq!(plugin, function);
 }
 
-/// A through stage's settings member is the plain call's: `null` for an
-/// optional input is accepted in both, and a wrong type is told in the same
-/// words.
-#[test]
-fn a_through_stage_settings_member_is_told_as_a_plain_calls_is() {
-    let stage = |settings: &str| {
-        let program = format!(
-            "import {{ research }} from plugins\n\nfunction go(u: <text>, n: <text>) {{\n  found = extract from [u] {{\n    name: \"the name\"\n  }} through [research(n, {settings})] {{\n    detail: \"more\"\n  }}\n}}\n"
-        );
-        said_in(SETTINGS, &program).into_iter().filter(|(code, _, _)| code != "MOV_EXTRACT_KEYWORD_RETIRED").collect::<Said>()
-    };
-    let plain = |settings: &str| said_in(SETTINGS, &format!("import {{ research }} from plugins\n\nfunction go(n: <text>) {{\n  r = research(n, {settings})\n  return r\n}}\n"));
-    for settings in ["{ context: null }", "{ context: 5 }"] {
-        assert_eq!(stage(settings), plain(settings), "{settings}");
-    }
-    assert_eq!(stage("{ context: null }"), Said::new());
-}
-
 /// An input with no declared type (an open input) and one declared `json`
 /// take any value, as before: nothing about them has a type to hold the
 /// value to.
