@@ -118,3 +118,27 @@ fn a_links_warning_follows_the_writes_before_it() {
     let ran = run_answering(&format!("{NEEDS_BOTH}  link a -[:Notes]-> n\n"), Some("values"), |_, _, _| None, warned("linkRecords", json!(["late"])));
     assert_eq!(kinds_of(&ran), ["write", "write", "warning"], "{:?}", ran.trace);
 }
+
+#[test]
+fn two_writes_side_by_side_each_keep_their_own_warnings() {
+    let body = "  map([\"A\", \"B\", \"C\", \"D\", \"E\", \"F\"], (n) => {\n    write crm0-[:Deal]-> { unique by (Name), Name: n }\n  }, { concurrency: 3, initialConcurrency: 3 })\n";
+    let answer = |called: &str, args: &Json| {
+        let mut answer = landed(called, args);
+        if called == "createRecord" {
+            answer["warnings"] = json!([format!("about {}", args["fields"]["Name"].as_str().unwrap())]);
+        }
+        answer
+    };
+    let ran = run_answering(body, Some("values"), |_, _, _| None, answer);
+    assert!(ran.completed(), "{}", ran.done);
+    let placed: Vec<String> = ran
+        .trace
+        .iter()
+        .filter_map(|entry| match entry["kind"].as_str() {
+            Some("write") => Some(format!("write {}", entry["values"]["value"]["Name"].as_str().unwrap())),
+            Some("warning") => Some(entry["message"].as_str().unwrap().to_string()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(placed, ["A", "B", "C", "D", "E", "F"].iter().flat_map(|n| [format!("write {n}"), format!("crm Deal made-1: about {n}")]).collect::<Vec<_>>(), "{:?}", ran.trace);
+}

@@ -537,9 +537,6 @@ pub(crate) struct Run<'a> {
     pub(crate) unfetched_files: RefCell<Vec<String>>,
     /// Log lines not yet handed to the shim.
     pub(crate) log_lines: RefCell<Vec<Json>>,
-    /// Warnings a write's answer carried, held until the write's own trace
-    /// entry is made so they follow it.
-    pub(crate) held_warnings: RefCell<Vec<TraceEntry>>,
     /// The file's scope, which a callee's scope forks from.
     pub(crate) file_scope: RefCell<Option<Rc<Scope>>>,
     /// Each linked library's own scope, built once per path the first time
@@ -707,7 +704,6 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         extract_calls: Default::default(),
         unfetched_files: RefCell::default(),
         log_lines: RefCell::new(forgiven_note(&forgiven).into_iter().collect()),
-        held_warnings: RefCell::default(),
         file_scope: RefCell::default(),
         library_scopes: RefCell::default(),
         call_sites: RefCell::default(),
@@ -4614,7 +4610,6 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         extract_calls: Default::default(),
         unfetched_files: RefCell::default(),
         log_lines: RefCell::default(),
-        held_warnings: RefCell::default(),
         file_scope: RefCell::default(),
         library_scopes: RefCell::default(),
         call_sites: RefCell::default(),
