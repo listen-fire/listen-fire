@@ -17,7 +17,12 @@ Gates everything accumulated on local main since the last gate.
    `corepack pnpm --filter @listen-fire/pipedrive build:component` (gives
    `test-modules/pipedrive/dist/pipedrive.wasm`). CI builds them too. Locally
    nothing builds them before the gate, so the gate builds them first.
-1. Run these in parallel, in the background (independent processes):
+1. First, alone: `scripts/build-test-fixtures.sh`. It deletes every built test
+   fixture and builds it again from source. The tests read whatever built file
+   lies on disk and never check it against its source, so a stale one passes
+   (the 0.18.0 gate ran its limiter tests on a probe whose source no longer
+   built; caught 2026-12-22). A failure here is a gate failure.
+2. Then run these in parallel, in the background (independent processes):
    - Typecheck: `NODE_OPTIONS=--max-old-space-size=8192 pnpm -r code:type-check`.
      NEVER `pnpm -r tsc --noEmit` — no package defines a `tsc` script, so it
      matches nothing and exits 0 having checked NOTHING (caught 2026-08-02).
@@ -44,18 +49,23 @@ Gates everything accumulated on local main since the last gate.
      `git status --short packages/movement-lang/wasm` must be empty (the
      `rebuild-matches-committed` job in movement-wasm.yml).
    - `pnpm docs:build`.
-   - `node scripts/check-engine-boundary.cjs` and
-     `node scripts/check-module-boundary.cjs`: both exit 0.
+   - `node scripts/check-engine-boundary.cjs`,
+     `node scripts/check-module-boundary.cjs` and
+     `node scripts/check-email-shared.cjs`: all exit 0 (CI runs all three).
+   - The cli-only build CI runs, after the cargo tests (one cargo build at a
+     time): `cargo build --locked -p listen-fire --no-default-features --features cli`.
+     The default build does not prove it: code behind a feature can fail to
+     compile only without that feature.
    - The export scripts' tests: `node --test scripts/module-export/move-module.test.mjs < /dev/null`
      (the whole set; it holds the copies of the Rust limiter equal to their
      originals and its toolchain pin equal to the repository's).
-2. **Green** → report gate-passed; push only if the user has asked for a push,
+3. **Green** → report gate-passed; push only if the user has asked for a push,
    and only on the exact commit the gate passed.
-3. **Red** → dispatch a fix-up agent (the `implementer` agent) carrying ONLY:
+4. **Red** → dispatch a fix-up agent (the `implementer` agent) carrying ONLY:
    the verbatim failure output, the suspect files, and the constraint "fix the
    gate failure, change nothing else". Re-run the failed leg (scoped to the
    failing files first, then the full leg).
-4. Two failed fix-up rounds → stop and escalate to the user with the evidence.
+5. Two failed fix-up rounds → stop and escalate to the user with the evidence.
 
 ## Rules
 
