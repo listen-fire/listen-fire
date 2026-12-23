@@ -312,7 +312,7 @@ impl Checker<'_> {
 
     /// `checkCallArg`'s expression case.
     fn check_expr_arg(&mut self, fit: &ArgFit, expr: &ExprSlot, scope: ScopeId) -> Option<Handed> {
-        // The options record is held member by member (`refuse_options_at_the_wire`).
+        // The options record is held member by member (`hold_options_at_the_wire`).
         let held_takes = (fit.wire && !fit.param.is_some_and(|param| param.optional)).then(|| crate::families::plugin_calls::held_takes(fit.param.and_then(|param| param.plane.field.as_ref())));
         let typed = self.check_expr_slot_with(expr, scope, crate::checker::SlotOptions { held_takes, ..crate::checker::SlotOptions::default() });
         let arg_type = self.bare_slot_position_type(expr, scope);
@@ -328,7 +328,7 @@ impl Checker<'_> {
 
     /// One argument's value, however it is written, against its parameter:
     /// the function's fit, and for a plugin's argument what can cross to a
-    /// module, in the one order `hold_at_the_wire` keeps.
+    /// module, by the one rule `settle_at_the_wire` keeps.
     pub(crate) fn hold_to_param(&mut self, fit: &ArgFit, handed: &Handed, held: Option<crate::types::field::HeldHandle>, written: Option<Writing<'_>>, (raw, span): (&str, Span)) -> Option<Handed> {
         let Some(param) = fit.param.filter(|_| fit.wire) else { return self.fit_handed(fit, handed, written, (raw, span)) };
         if param.optional {
@@ -343,7 +343,6 @@ impl Checker<'_> {
             record: record.as_ref(),
             value: handed.value.as_ref(),
             held,
-            may_hold: handed.may_hold.as_ref(),
             span,
         };
         self.hold_at_the_wire(input, &mut |checker, sent| {
