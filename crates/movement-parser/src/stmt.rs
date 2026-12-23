@@ -5209,8 +5209,7 @@ impl Parser {
                         break;
                     }
                     let arg_start = self.pos;
-                    // A stage's arguments are by position, as a
-                    // call's are (crate::catalog::plugin_args binds them).
+                    // A stage's arguments are by position, as a call's are.
                     let arg_name = self.read_call_arg_name();
                     self.refuse_mixed_args(&plugin, marks.first().map(|m| m.1.is_some()), arg_name.as_deref(), arg_start)?;
                     marks.push((arg_start, arg_name.clone(), self.pos));

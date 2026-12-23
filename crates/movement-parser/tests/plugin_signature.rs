@@ -218,27 +218,3 @@ fn every_declaration_in_the_repository_reads_with_each_input_once() {
         assert_eq!(names, declared, "{at}: every declared input is a parameter or an options key, once");
     }
 }
-
-/// The reading as a function agrees with the one a plain call was bound by
-/// before it: the same parameters in the same order, and the options record
-/// holds exactly the inputs that call took in its settings.
-#[test]
-fn the_signature_agrees_with_the_positional_reading_for_every_declaration() {
-    use movement_parser::catalog::plugin_args::PluginCallSite;
-    for (at, spec) in &every_declaration() {
-        let signature = spec.signature();
-        let called = spec.as_called();
-        let positional = called.positional_params(PluginCallSite::Plain);
-        let params: Vec<&str> = signature.params.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(params, positional, "{at}: the same parameters, in the same order");
-        assert_eq!(signature.options.is_some(), called.takes_settings(PluginCallSite::Plain), "{at}: an options record exactly where the call took settings");
-        let mut keys: Vec<&str> = signature.options.iter().flat_map(|o| o.members.iter().map(|(name, _)| name.as_str())).collect();
-        let fed = called.fed_args.as_deref().unwrap_or_default();
-        let mut taken_in_settings: Vec<&str> =
-            called.args.iter().map(String::as_str).chain(fed.iter().map(|f| f.name.as_str())).filter(|name| !positional.contains(name)).collect();
-        keys.sort_unstable();
-        taken_in_settings.sort_unstable();
-        taken_in_settings.dedup();
-        assert_eq!(keys, taken_in_settings, "{at}: the options keys are the inputs the call wrote in its settings");
-    }
-}
