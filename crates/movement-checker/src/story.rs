@@ -84,12 +84,14 @@ pub(crate) enum What {
     Branch { arms: Vec<BranchArm>, otherwise: Option<(Span, ScopeId)> },
     Extract { binding: Option<String>, node: Option<Json> },
     Call { binding: Option<String>, callee: String, is_movement: bool, arg_params: Option<Vec<Option<String>>>, row: CalleeRow },
-    /// `fire Name(…)`: starts a run of its own, binds nothing, and adds
-    /// nothing to the caller's row.
+    /// `fire Name(…)`: starts a run of its own and binds nothing; the
+    /// caller's row names it under `fires` and takes on nothing it does.
     Fire { callee: String, arg_params: Option<Vec<Option<String>>> },
-    /// A function named where something else calls it (a combinator's arm,
-    /// a list operation's function): what it does is the caller's. Only
-    /// the rows read it; the story writes no node for it.
+    /// A name that holds something callable, read in a body as a value or
+    /// handed to something that calls it (a combinator's arm, a list
+    /// operation's function, any argument, a binding): it counts as a call
+    /// whether or not it is called. Only the rows read it; the story writes
+    /// no node for it.
     Reached { row: CalleeRow },
     CallReading { reading: Json },
     Traversal(Walked),
@@ -121,8 +123,10 @@ pub(crate) enum CalleeRow {
     Movement(SymbolId),
     /// A function whose body is not visible, and the row it declares.
     Declared(DeclaredEffectRow),
-    /// A closure bound to a name: its body is counted where it is written.
-    Closure(SymbolId),
+    /// A value that holds a closure: where each closure it may hold is
+    /// written (`None`: typed by an annotation, as a parameter is). A
+    /// function declared with a name is written at its declaration.
+    Closure { written: Vec<Option<Span>> },
     /// Nothing the check could look inside.
     Unknown,
 }
@@ -473,9 +477,27 @@ impl Checker<'_> {
         match symbol.kind {
             SymbolKind::Movement => CalleeRow::Movement(id),
             SymbolKind::Plugin => self.plugin_spec_of(id, callee).and_then(|spec| spec.effects).map_or(CalleeRow::Unknown, CalleeRow::Declared),
-            _ if self.calls_closure(symbol) => CalleeRow::Closure(id),
+            _ if self.calls_closure(symbol) => {
+                let written = self.called_closure(id).map_or_else(|| vec![None], |closure| closure.candidates().iter().map(|c| c.written_at).collect());
+                CalleeRow::Closure { written }
+            }
             _ => CalleeRow::Unknown,
         }
+    }
+
+    /// `name`, read at `span`, holds something callable: what calling it
+    /// does counts in the row of the function it is read in, called or not.
+    pub(crate) fn record_callable_named(&mut self, name: &str, span: Span, scope: ScopeId) {
+        if !self.recording() {
+            return;
+        }
+        let Resolution::Found(id) = self.scopes.resolve(scope, name) else { return };
+        let symbol = self.scopes.symbol(id);
+        if !(symbol.is_function() || self.calls_closure(symbol)) {
+            return;
+        }
+        let row = self.callee_row(name, scope);
+        self.record_node(span, scope, What::Reached { row });
     }
 
     /// A combinator's written arms: each closure's own scope, and whether its
@@ -973,7 +995,18 @@ pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording) -> std
                 What::Call { row: callee, .. } | What::Reached { row: callee } => match callee {
                     CalleeRow::Movement(callee) if movements.iter().any(|(m, _)| m == callee) => calls.push(*callee),
                     CalleeRow::Declared(declared) => row.absorb(&Row::declared(declared)),
-                    CalleeRow::Closure(closure) if within(&checker.scopes.symbol(*closure).span) => {}
+                    // A closure written in this function is counted where
+                    // it is written; one written anywhere else, or typed
+                    // only by an annotation, is not known here.
+                    CalleeRow::Closure { written } => {
+                        for at in written {
+                            match at.and_then(|at| movements.iter().find(|(_, span)| *span == at)) {
+                                Some((callee, _)) => calls.push(*callee),
+                                None if at.is_some_and(|at| within(&at)) => {}
+                                None => row.partial = true,
+                            }
+                        }
+                    }
                     _ => row.partial = true,
                 },
                 _ => {}

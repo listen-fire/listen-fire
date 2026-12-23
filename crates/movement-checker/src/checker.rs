@@ -824,7 +824,7 @@ impl<'c> Checker<'c> {
                 return SlotTyped { expr: None, ty: Some(ty), may_hold: None, held: None };
             }
             self.resolve_name_with_fields(trimmed, slot.span, scope, fields);
-            self.type_function_values([trimmed], scope);
+            self.type_function_values([trimmed], slot.span, scope);
             let bound = {
                 let env = self.typing_env(scope);
                 Typing::new(&env, slot.span).bare_name_type(trimmed)
@@ -864,7 +864,7 @@ impl<'c> Checker<'c> {
         }
         self.check_slot_expression(slot, scope, offered);
         self.report_block_read_back(&names, scope, slot.span);
-        self.type_function_values(names.distinct_refs(), scope);
+        self.type_function_values(names.distinct_refs(), slot.span, scope);
         let (ty, may_hold, held, diagnostics, watchable, observed) = {
             let env = self.typing_env(scope);
             let mut typing = Typing::new(&env, slot.span);
@@ -1076,7 +1076,7 @@ impl<'c> Checker<'c> {
                         self.resolve_name(name, slot.span, scope);
                     }
                 }
-                self.type_function_values(names.distinct_refs(), scope);
+                self.type_function_values(names.distinct_refs(), slot.span, scope);
                 let (ty, diagnostics, watchable, observed) = {
                     let env = self.typing_env(scope);
                     let mut typing = Typing::new(&env, slot.span);

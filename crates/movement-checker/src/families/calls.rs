@@ -2212,9 +2212,12 @@ impl Checker<'_> {
         Some(closure)
     }
 
-    /// Types each function among `names` the typing about to run reads as a value.
-    pub fn type_function_values<'n>(&mut self, names: impl IntoIterator<Item = &'n str>, scope: ScopeId) {
+    /// Types each function among `names` the typing about to run reads as a
+    /// value, at `span`; each name that holds something callable counts in
+    /// the story's rows as a call (crate::story::What::Reached).
+    pub fn type_function_values<'n>(&mut self, names: impl IntoIterator<Item = &'n str>, span: Span, scope: ScopeId) {
         for name in names {
+            self.record_callable_named(name, span, scope);
             if let Resolution::Found(id) = self.scopes.resolve(scope, name)
                 && self.scopes.symbol(id).kind == SymbolKind::Movement
             {

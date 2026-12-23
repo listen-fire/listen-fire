@@ -234,3 +234,74 @@ fn an_imported_function_named_as_a_list_operation_s_function_leaves_it_incomplet
     let source = "import { helper } from \"lib/a\"\n\nfunction each(xs: <text[]>) {\n  s = map(xs, helper)\n}\n";
     assert_eq!(effects(source, catalog, "each")["complete"], json!(false));
 }
+
+// A function reached through a value. The rule: an entry is complete only
+// when every call in the function has a known target. A declared function
+// named as a value counts as a call to it; a call through a value whose
+// closure is neither a declared function nor written in this function
+// leaves the entry incomplete.
+
+/// The answer's error diagnostics' codes, for a program that is refused.
+fn error_codes(answer: &Json) -> Vec<String> {
+    answer["diagnostics"].as_array().unwrap().iter().filter(|d| d.get("severity").is_none()).map(|d| d["code"].as_str().unwrap_or("").to_string()).collect()
+}
+
+const WRITES_CRM: fn(bool) -> Json = |complete| json!({ "suspends": false, "writes": ["crm"], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": complete });
+
+#[test]
+fn a_function_bound_to_a_name_and_called_through_it_counts() {
+    let source = crm(&format!("{WRITER}\nfunction go(t: <text>) {{\n  f = note\n  f(t)\n}}\n"));
+    assert_eq!(effects(&source, STORY_CATALOG, "go"), WRITES_CRM(true));
+}
+
+#[test]
+fn a_function_that_waits_bound_to_a_name_and_called_through_it_suspends() {
+    let source = "function wait_a_day() {\n  await sleep(1d)\n}\n\nfunction go() {\n  f = wait_a_day\n  f()\n}\n";
+    assert_eq!(effects(source, CURRENCY_CATALOG, "go")["suspends"], json!(true));
+}
+
+#[test]
+fn a_call_through_a_parameter_leaves_it_incomplete() {
+    let noted = "function noted(t: <text>): <text> {\n  write crm-[:Companies]-> { Name: t }\n  return t\n}\n";
+    let source = crm(&format!("{noted}\nfunction run(h: <(t: <text>) => <text>>) {{\n  return h(\"x\")\n}}\n\nfunction m() {{\n  run(noted)\n}}\n"));
+    assert_eq!(effects(&source, STORY_CATALOG, "run")["complete"], json!(false), "run calls what it is handed");
+    assert_eq!(effects(&source, STORY_CATALOG, "m"), WRITES_CRM(false), "m names noted, and folds run");
+}
+
+#[test]
+fn a_closure_bound_at_the_top_of_the_file_handed_on_leaves_it_incomplete() {
+    let source = crm("g = (t: <text>) => {\n  write crm-[:Companies]-> { Name: t }\n  return t\n}\n\nfunction run(h: <(t: <text>) => <text>>) {\n  return h(\"x\")\n}\n\nfunction m() {\n  run(g)\n}\n\nfunction k() {\n  f = g\n  f(\"y\")\n}\n");
+    assert_eq!(effects(&source, STORY_CATALOG, "m")["complete"], json!(false));
+    assert_eq!(effects(&source, STORY_CATALOG, "k")["complete"], json!(false), "the closure is written outside k");
+}
+
+#[test]
+fn a_closure_returned_by_a_call_and_called_leaves_it_incomplete() {
+    // The closure is written in `mk`, so `mk`'s entry counts its write; the
+    // caller cannot tell which closure the call hands back.
+    let source = crm("function mk() {\n  return () => {\n    write crm-[:Companies]-> { Name: \"x\" }\n    await sleep(1d)\n  }\n}\n\nfunction go() {\n  h = mk()\n  h()\n}\n");
+    assert_eq!(effects(&source, STORY_CATALOG, "go")["complete"], json!(false));
+    assert_eq!(effects(&source, STORY_CATALOG, "go")["writes"], json!(["crm"]));
+}
+
+#[test]
+fn a_closure_written_in_place_counts_called_or_not() {
+    let bound = crm("function keep() {\n  h = (t: <text>) => {\n    write crm-[:Companies]-> { Name: t }\n    return t\n  }\n}\n");
+    assert_eq!(effects(&bound, STORY_CATALOG, "keep"), WRITES_CRM(true), "bound and never called");
+    let called = crm("function call() {\n  h = (t: <text>) => {\n    write crm-[:Companies]-> { Name: t }\n    return t\n  }\n  x = h(\"y\")\n}\n");
+    assert_eq!(effects(&called, STORY_CATALOG, "call"), WRITES_CRM(true), "bound and called");
+}
+
+#[test]
+fn a_closure_written_in_place_that_waits_and_is_called_suspends() {
+    let source = "function go() {\n  h = () => {\n    await sleep(1d)\n  }\n  h()\n}\n";
+    assert_eq!(effects(source, CURRENCY_CATALOG, "go")["suspends"], json!(true));
+}
+
+#[test]
+fn a_built_in_called_as_a_statement_is_refused_and_bound_counts() {
+    let statement = "function look(p: <text>) {\n  File.read(p)\n}\n";
+    assert_eq!(error_codes(&answer(statement, CURRENCY_CATALOG, true)), ["MOV_BUILTIN_UNUSED"]);
+    let bound = "function look(p: <file>) {\n  x = File.read(p)\n}\n";
+    assert_eq!(effects(bound, CURRENCY_CATALOG, "look")["reads"], json!(["files"]));
+}
