@@ -428,7 +428,7 @@ test('a machine without node 24 is refused by name', { skip: SKIP }, async () =>
   chmodSync(npm, 0o755);
   const refused = await run(at, ['add', NAME, '--yes'], { PATH: bin, LF_NPM: npm });
   assert.equal(refused.code, 1, refused.out);
-  assert.match(refused.out, /@acme\/doc 1\.0\.0 runs on node >=24, and this machine has v22\.1\.0\. Install a node in that range, then run the command again\. Nothing was added\. \(NODE_MODULE_NODE_MISSING\)/);
+  assert.match(refused.out, /@acme\/doc 1\.0\.0 runs on node >=24, and this machine has v22\.1\.0, older than that range admits\. Install a newer node, then run the command again\. Nothing was added\. \(NODE_MODULE_NODE_MISSING\)/);
   nothingLeft(at, undefined);
 });
 

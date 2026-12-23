@@ -400,7 +400,7 @@ fn node_version(key: &str, facts: &Value, invalid: &dyn Fn(String) -> Refusal) -
         return Err(invalid(format!("its integrity for {key} is \"{}\", which is not sha512- and the base64 of a 64 byte checksum, as npm writes it", shown(&integrity))));
     }
     let engines = text("engines")?;
-    let engines = Engines::parse(&engines).ok_or_else(|| invalid(format!("its engines for {key} is \"{}\", which is not a Node version range such as >=24.20.0 <25", shown(&engines))))?;
+    let engines = Engines::parse(&engines).ok_or_else(|| invalid(format!("its engines for {key} is \"{}\", which is not a Node version range such as >=24.20.0", shown(&engines))))?;
     let packages = count("packages")?;
     let installed_bytes = count("installedBytes")?;
     let install_scripts = match fact("installScripts")? {

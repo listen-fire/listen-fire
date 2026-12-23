@@ -71,20 +71,21 @@ pub fn find_npm(install: &NodeInstall<'_>) -> Result<PathBuf, Refusal> {
     }
 }
 
-/// The Node on the path, the one the host starts the module with, must be in the version's `engines`.
+/// The Node on the path, the one the host starts the module with, must be at or above the lowest version the version's `engines` names.
 pub fn check_node(install: &NodeInstall<'_>) -> Result<(), Refusal> {
     let engines = install.pin.engines.text();
-    let refused = |why: String| Refusal {
+    let refused = |why: String, remedy: &str| Refusal {
         code: "NODE_MODULE_NODE_MISSING",
-        message: format!("{} {} runs on node {engines}, and {why}. Install a node in that range, then run the command again. {}", install.name, install.version, install.outcome),
+        message: format!("{} {} runs on node {engines}, and {why}. {remedy}, then run the command again. {}", install.name, install.version, install.outcome),
     };
-    let not_here = || refused("node is not on this machine's path".to_string());
+    let any_node = "Install a node that range admits";
+    let not_here = || refused("node is not on this machine's path".to_string(), any_node);
     let node = on_path("node").ok_or_else(not_here)?;
     match version_of(&node) {
         Err(_) => Err(not_here()),
-        Ok(Some(version)) if install.pin.engines.holds(&version) => Ok(()),
-        Ok(Some(version)) => Err(refused(format!("this machine has v{version}"))),
-        Ok(None) => Err(refused("`node --version` printed no version".to_string())),
+        Ok(Some(version)) if install.pin.engines.admits(&version) => Ok(()),
+        Ok(Some(version)) => Err(refused(format!("this machine has v{version}, older than that range admits"), "Install a newer node")),
+        Ok(None) => Err(refused("`node --version` printed no version".to_string(), any_node)),
     }
 }
 

@@ -7,7 +7,7 @@ use base64::Engine as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use semver::{Version, VersionReq};
+use semver::{Comparator, Op, Version, VersionReq};
 
 /// A program in a folder the path names by its full path: an entry such as `.` or `node_modules/.bin` would let
 /// the folder the command runs in, the project, choose the program.
@@ -68,16 +68,18 @@ pub fn is_integrity(text: &str) -> bool {
 
 /// A Node version range as a package's `engines.node` states it, such as `>=24.20.0 <25`: comparators
 /// joined by spaces, alternatives by `||`. Each comparator carries its operator, because a bare version
-/// means one thing to npm and another to Rust's semver.
+/// means one thing to npm and another to Rust's semver. The tool reads only the lowest version a range
+/// names: a package written for Node 24 is not known to break on 26, so an upper limit does not refuse a newer one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Engines {
     text: String,
-    alternatives: Vec<VersionReq>,
+    /// Each alternative as its lower bounds alone: a `<` or `<=` is dropped, and `^`, `~`, `=` give `>=`.
+    floors: Vec<VersionReq>,
 }
 
 impl Engines {
     pub fn parse(text: &str) -> Option<Engines> {
-        let alternatives = text
+        let floors = text
             .split("||")
             .map(|alternative| {
                 let comparators: Vec<&str> = alternative.split_whitespace().collect();
@@ -85,18 +87,30 @@ impl Engines {
                 if comparators.is_empty() || !operated {
                     return None;
                 }
-                VersionReq::parse(&comparators.join(", ")).ok()
+                let whole = VersionReq::parse(&comparators.join(", ")).ok()?;
+                let lower = whole.comparators.into_iter().filter_map(floor_of).collect();
+                Some(VersionReq { comparators: lower })
             })
             .collect::<Option<Vec<VersionReq>>>()?;
-        Some(Engines { text: text.to_string(), alternatives })
+        Some(Engines { text: text.to_string(), floors })
     }
 
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    pub fn holds(&self, version: &Version) -> bool {
-        self.alternatives.iter().any(|req| req.matches(version))
+    /// Whether `version` is at or above the lowest version some alternative names. An alternative with
+    /// no lower bound admits every version.
+    pub fn admits(&self, version: &Version) -> bool {
+        self.floors.iter().any(|floor| floor.matches(version))
+    }
+}
+
+fn floor_of(comparator: Comparator) -> Option<Comparator> {
+    match comparator.op {
+        Op::Less | Op::LessEq => None,
+        Op::Greater => Some(comparator),
+        _ => Some(Comparator { op: Op::GreaterEq, ..comparator }),
     }
 }
 
@@ -142,14 +156,20 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn engines_read_npms_comparators_and_alternatives() {
-        let holds = |range: &str, version: &str| Engines::parse(range).unwrap().holds(&Version::parse(version).unwrap());
-        assert!(holds(">=24.20.0 <25", "24.23.0"));
-        assert!(!holds(">=24.20.0 <25", "24.19.9"));
-        assert!(!holds(">=24.20.0 <25", "25.0.0"));
-        assert!(holds(">=24", "26.1.0"));
-        assert!(holds("^22.12.0 || >=24", "22.13.0"));
-        assert!(!holds("^22.12.0 || >=24", "23.0.0"));
+    fn engines_admit_every_node_at_or_above_their_floor() {
+        let admits = |range: &str, version: &str| Engines::parse(range).unwrap().admits(&Version::parse(version).unwrap());
+        assert!(admits(">=24.20.0 <25", "26.14.0"));
+        assert!(admits(">=24.20.0 <25", "24.23.0"));
+        assert!(!admits(">=24.20.0 <25", "24.19.9"));
+        assert!(admits(">=24", "26.1.0"));
+        assert!(admits("^22.12.0 || >=24", "22.13.0"));
+        assert!(admits("^22.12.0 || >=24", "23.0.0"));
+        assert!(!admits("^22.12.0 || >=24", "22.11.0"));
+        assert!(!admits(">=27", "26.14.0"));
+        assert!(admits("<25", "18.0.0"));
+        assert!(!admits(">24.20.0", "24.20.0"));
+        assert!(admits(">24.20.0", "24.20.1"));
+        assert!(admits("~24.20.0", "26.0.0"));
         for bad in ["", "24", ">=24 25", "node 24", ">=x", "||", ">=24 ||"] {
             assert!(Engines::parse(bad).is_none(), "{bad}");
         }
