@@ -6,11 +6,11 @@
 #![allow(dead_code)]
 
 /// The codes a value handed to a declared type is refused under.
-const FIT_CODES: [&str; 3] = ["MOV_CALL_ARG_TYPE", "MOV_BINDING_TYPE", "MOV_RETURN_TYPE"];
+const FIT_CODES: [&str; 4] = ["MOV_CALL_ARG_TYPE", "MOV_BINDING_TYPE", "MOV_RETURN_TYPE", "MOV_WRITE_FIELD_TYPE"];
 
 /// The words that open the type asked for, and those that open the type
 /// given, in a refusal that prints both.
-const TWO_SIDED: [(&str, &str); 7] = [
+const TWO_SIDED: [(&str, &str); 8] = [
     (" expects ", ", but this argument is "),
     (" is declared ", ", but this is "),
     (" returns ", ", but this value is "),
@@ -18,23 +18,24 @@ const TWO_SIDED: [(&str, &str); 7] = [
     (" expects ", ", but this is "),
     (" is declared ", ", but this value is "),
     (" returns ", ", but this is "),
+    (" is ", ", but this expression produces "),
 ];
 
 /// Words of a refusal that prints one type, or none: a key missing or
-/// lacked, a member or value that may be absent, a record or file a value
-/// type takes neither of, a brand, an option.
+/// lacked, a node's field it lacks, a member or value that may be absent,
+/// a record or file a value type takes neither of, a brand, an option.
 const ONE_SIDED: [&str; 16] = [
     " is missing the key",
-    " has no ",
+    " has no key",
+    ", and it has no `",
     " have no key",
     " whose keys are data",
     " may be absent",
-    " may be ",
     " may hold ",
     " is required, but ",
     " a record type takes a record",
     " is not one of ",
-    " is no ",
+    " such a union is no ",
     " not a value",
     " is absent, and this type may not be",
     " never returns a value",
