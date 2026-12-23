@@ -67,7 +67,7 @@ fn settings_type(declared: Option<&movement_parser::catalog::types::JsMap<Schema
 #[derive(Debug, Clone)]
 pub(crate) struct PendingPluginArg {
     callee: String,
-    spec: PluginSpec,
+    spec: std::rc::Rc<PluginSpec>,
     name: String,
     value: Option<Ty>,
     may_hold: Option<Ty>,
@@ -152,10 +152,11 @@ pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, (callee, spec)
         };
         typing.report(code, spec.count_message(callee, site, &problem));
     }
+    let shared = std::rc::Rc::new(spec.clone());
     for ((param, value), arg) in params.iter().zip(operands).zip(args) {
         let pending = PendingPluginArg {
             callee: callee.to_string(),
-            spec: spec.clone(),
+            spec: shared.clone(),
             name: (*param).to_string(),
             value: value.clone(),
             may_hold: typing.may_hold_type(arg),
@@ -486,7 +487,7 @@ impl Checker<'_> {
     pub(crate) fn judge_plugin_args(&mut self, pending: Vec<PendingPluginArg>, scope: crate::scope::ScopeId, span: Span) {
         for arg in pending {
             let PendingPluginArg { callee, spec, name, value, may_hold, written, seed } = arg;
-            let types = PluginArgTypes::of(Some(&spec), PluginCallSite::Plain);
+            let types = PluginArgTypes::of(Some(&*spec), PluginCallSite::Plain);
             let raw = crate::families::filter_split::spell(&written, seed.hop_alias());
             let parsed = ParsedValue { e: written, raw, scope, at: span, seed: Some(seed) };
             let arg = PluginArg { callee: &callee, types: &types, name: &name, record: None, value: value.as_ref(), held: None, may_hold: may_hold.as_ref(), written: Some(Writing::Parsed(&parsed)), call: None, span };
