@@ -50,6 +50,29 @@ describe('the function list on the check answer', () => {
     ]);
   });
 
+  it('follows a function called through a name it is bound to, and not one handed in', () => {
+    const source = [
+      'function wait_a_day() {',
+      '  await sleep(1d)',
+      '}',
+      '',
+      'function bound() {',
+      '  f = wait_a_day',
+      '  f()',
+      '}',
+      '',
+      'function handed(h: <(t: <text>) => <text>>) {',
+      '  return h("x")',
+      '}',
+      '',
+    ].join('\n');
+    const answer = checkAnswerInRust(source, SNAPSHOT, { languageVersion: LANGUAGE_VERSION, functions: true });
+    expect(answer.diagnostics.filter((d) => d.severity === undefined)).toEqual([]);
+    const effects = Object.fromEntries((answer.functions ?? []).map((f) => [f.name, f.effects]));
+    expect(effects.bound).toMatchObject({ suspends: true, complete: true });
+    expect(effects.handed).toMatchObject({ complete: false });
+  });
+
   it('is absent when not asked for', () => {
     const answer = checkAnswerInRust(SOURCE, SNAPSHOT, { languageVersion: LANGUAGE_VERSION });
     expect('functions' in answer).toBe(false);
