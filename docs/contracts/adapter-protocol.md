@@ -702,6 +702,7 @@ The `createRecord` input plus `externalId` →
 - `association` says what became of the `parentLinks`: `made`, `already`,
   `unsupported` (you cannot attach an existing record along that edge) or
   `none` (no parent was named). Omitted, it reads as `unsupported`.
+- The answer may carry `warnings` ([Warnings on a write](#warnings-on-a-write)).
 
 ### deleteRecord
 
@@ -714,9 +715,10 @@ an automation cannot delete any other.
 
 The answer to `createRecord`, `updateRecord`, `deleteRecord`, `linkRecords` and `unlinkRecords` may carry `warnings`: a list of plain texts, with no kind and no code. The write has landed; each text says what the module did short of what was asked, for example `"Affinity refused the domain 'acme..com'; the company was written without it"`.
 
-- Each text is a warning on the run, code `MOVENG_WRITE_WARNING`, whose message names the connection, the record type and the record: `crm Company company-1: <text>`. For a link or an unlink the record is the one the edge starts from. `listen-fire runs show` prints it under the write, and `--json` lists it in the run's trace.
+- Each text is a warning on the run, code `MOVENG_WRITE_WARNING`, whose message names the adapter, the record type and the record: `crm Company company-1: <text>`. For a link or an unlink the record is the one the edge starts from. `listen-fire runs show` prints it under the write, and `--json` lists it in the run's trace.
 - An empty list traces nothing.
-- A `warnings` that is not a list of text keeps the write and traces one warning saying the module's warnings could not be read.
+- A `warnings` that is not a list of text keeps the write, on either host: the wire passes it through unread, and the engine traces one warning, `the module answered warnings that are not a list of text`.
+- A host records what the module sends: there is no cap on the number of warnings or the length of one.
 - What a host does with them beyond the run is the host's. It may feed them to its own `system` unit as events.
 - A host that does not know the member ignores it, so a module states no minor for it.
 - A module that lets a write through partly and wants a way to refuse instead names its own setting. The contract defines none.
