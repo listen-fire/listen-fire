@@ -676,6 +676,16 @@ fn widen_tuple_in(
     // shares nothing, and a member that may be absent makes the shared
     // member one that may be.
     let present: Vec<Option<Ty>> = members.iter().filter(|m| !matches!(m, Some(Ty::Absent))).cloned().collect();
+    // Record values of differing keys are each their own type, so the list
+    // holds their union, as TypeScript reads `[{ a: 1 }, { a: 1, b: 2 }]`:
+    // a key one member lacks then reads as absent off it. A map of their
+    // values would know none of their keys.
+    if differ_in_keys(&present)
+        && let Some(typed) = members.iter().cloned().collect::<Option<Vec<Ty>>>()
+        && let Some(union) = value_union(&typed)
+    {
+        return Some(Ty::list(union));
+    }
     if let Some(shared) = unify_value_types_under(if present.is_empty() { &members } else { &present }, joins) {
         let absent = members.iter().flatten().any(|m| matches!(m, Ty::MaybeAbsent(_) | Ty::Absent));
         return Some(Ty::list(if absent { maybe_absent(shared) } else { shared }));
@@ -685,6 +695,17 @@ fn widen_tuple_in(
     }
     let typed: Option<Vec<Ty>> = members.into_iter().collect();
     value_union(&typed?).map(Ty::list)
+}
+
+/// Two or more record values (`{ … }`), every one typed, whose key sets are
+/// not all one.
+fn differ_in_keys(members: &[Option<Ty>]) -> bool {
+    let keys = |member: &Option<Ty>| match member.as_ref().map(strip_absent) {
+        Some(Ty::Dict { shape: Some(shape), .. }) => Some(shape.keys().cloned().collect::<BTreeSet<String>>()),
+        _ => None,
+    };
+    let Some(sets) = members.iter().map(keys).collect::<Option<Vec<_>>>() else { return false };
+    sets.len() > 1 && sets.iter().any(|set| set != &sets[0])
 }
 
 /// `tupleAsList`.

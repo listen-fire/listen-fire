@@ -75,25 +75,23 @@ fn a_list_of_plain_values_is_unchanged() {
 #[test]
 fn a_member_may_leave_out_a_key_the_declared_record_may_go_without() {
     clean_three_ways("<{ sku: text, note?: text }[]>", "[{ sku: \"a\" }]");
-    // Bound to a name, records of two shapes join into one whose keys are
-    // data (`unify_value_types`), which says nothing of 'sku': not this fix's.
-    let [in_place, named, typed] = three_ways("<{ sku: text, note?: text }[]>", "[{ sku: \"a\" }, { sku: \"b\", note: \"x\" }]");
-    assert_eq!([in_place, typed], [Vec::<String>::new(), Vec::new()]);
-    assert_eq!(named.len(), 1, "{named:?}");
-    assert!(named[0].ends_with("but a member of this argument is dict(text), whose keys are data — nothing says it has 'sku'"), "{named:?}");
+    // Bound to a name, records of two shapes are a list of their union, as
+    // TypeScript reads it, and each member fits.
+    clean_three_ways("<{ sku: text, note?: text }[]>", "[{ sku: \"a\" }, { sku: \"b\", note: \"x\" }]");
 }
 
 #[test]
-fn a_list_mixing_two_record_shapes_is_judged_member_by_member_in_place_and_whole_by_name() {
+fn a_list_mixing_two_record_shapes_is_judged_member_by_member_in_place_and_by_name() {
     // In place, each member meets the declared record: the second is refused for 'note'.
     let [in_place, named, typed] = three_ways("<{ sku: text }[]>", "[{ sku: \"a\" }, { sku: \"b\", note: \"x\" }]");
     for told in [&in_place, &typed] {
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].ends_with(", whose members have no key 'note'"), "{told:?}");
     }
-    // Bound to a name, the two shapes join into one record whose keys are data.
-    assert_eq!(named.len(), 1, "{named:?}");
-    assert!(named[0].ends_with("but a member of this argument is dict(text), whose keys are data — nothing says it has 'sku'"), "{named:?}");
+    // Bound to a name, the list holds the union of the two shapes, and each
+    // fits: a key the declared record lacks is refused only where it is
+    // written, as TypeScript's excess property check is.
+    assert_eq!(named, Vec::<String>::new());
     // Inside a record argument, in place or bound to a name, members meet the declared record one by one.
     clean_three_ways("<{ items: { sku: text, note?: text }[] }>", "{ items: [{ sku: \"a\" }, { sku: \"b\", note: \"x\" }] }");
 }

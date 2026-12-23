@@ -68,3 +68,15 @@ fn absence_of_a_key_a_member_lacks_narrows_the_ordinary_way() {
     }
 }
 
+
+/// A list of two record values of differing keys holds their union too, so
+/// a key one lacks may be absent, as it was when the list was a map of
+/// their values.
+#[test]
+fn a_key_read_off_a_list_of_two_shapes_may_be_absent() {
+    let two = "  xs = [{ a: 1 }, { a: 1, b: 2 }]\n";
+    let told = one(errors(&format!("{two}  y: <number[]> = map(xs, (x) => x.b)")), "MOV_BINDING_TYPE");
+    assert!(told.contains("may be absent"), "{told}");
+    assert_eq!(errors(&format!("{two}  y: <number[]> = map(xs, (x) => x.a)")), Vec::<String>::new());
+}
+
