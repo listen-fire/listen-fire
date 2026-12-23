@@ -287,18 +287,6 @@ impl Run<'_> {
         Ok(CallEvent { site: Some(site), index, replayed: None })
     }
 
-    /// The running statement's next `count` calls set apart for calls made
-    /// side by side (a list operation's members, a combinator's arms, each a
-    /// plugin): the first's number. Each takes the number of its place, so a
-    /// re-run of the statement numbers them as the first run did, in
-    /// whatever order they finished.
-    pub(crate) fn set_apart_calls(&self, count: usize) -> Option<(Rc<crate::flow::Site>, usize)> {
-        let site = self.call_sites.borrow().last().cloned()?;
-        let first = site.calls.borrow().next;
-        site.calls.borrow_mut().next += count;
-        Some((site, first))
-    }
-
     /// `finishCall`: what a call handed back, kept on its statement.
     pub(crate) fn finish_call(&self, event: &CallEvent, value: Option<&Binding>) {
         if let Some(site) = &event.site {

@@ -13,7 +13,7 @@ use super::*;
 /// `@words/w`: `initials(name; separator?)`, `stamp(; separator?)` (no
 /// required input), `join(acc, name; separator?)` for `reduce`,
 /// `size(name; unit?)` for a sort's key, `say(v)` to hand a value out of the
-/// run, and `fetch(url)`, which is priced. `initials` again under its bare
+/// run, and `fetch(url)`, `append(acc, url)` and `weigh(name)`, which are priced. `initials` again under its bare
 /// name, for an import of the plugin itself.
 const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
   "@words/w/initials": { "args": ["name", "separator"], "requiredArgs": ["name"], "argTypes": { "name": "text", "separator": "text" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "initials" },
@@ -23,6 +23,8 @@ const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
   "@words/w/pricey": { "args": ["separator"], "argTypes": { "separator": "text" }, "priced": true, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "pricey" },
   "@words/w/say": { "args": ["v"], "requiredArgs": ["v"], "argTypes": { "v": "json" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "say" },
   "@words/w/fetch": { "args": ["url"], "requiredArgs": ["url"], "argTypes": { "url": "text" }, "priced": true, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "fetch" },
+  "@words/w/append": { "args": ["acc", "url"], "requiredArgs": ["acc", "url"], "argTypes": { "acc": "text", "url": "text" }, "priced": true, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "append" },
+  "@words/w/weigh": { "args": ["name"], "requiredArgs": ["name"], "argTypes": { "name": "text" }, "priced": true, "effects": {}, "output": { "kind": "value", "type": "number" }, "package": "@words/w", "name": "weigh" },
   "initials": { "args": ["name", "separator"], "requiredArgs": ["name"], "argTypes": { "name": "text", "separator": "text" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "text" } }
 }}"#;
 
@@ -85,6 +87,8 @@ impl Modules for Words {
             "size" => value(Data::Number(text("name").len() as f64)),
             "say" => value(Data::text("said")),
             "fetch" => PluginReply { data: Some(Data::map([("value", Data::text(format!("page {}", text("url"))))])), cost: vec![Cost { source: "plugin:fetch".into(), microdollars: 600.0 }], ..PluginReply::default() },
+            "append" => PluginReply { data: Some(Data::map([("value", Data::text(format!("{}{}", text("acc"), text("url"))))])), cost: vec![Cost { source: "plugin:append".into(), microdollars: 600.0 }], ..PluginReply::default() },
+            "weigh" => PluginReply { data: Some(Data::map([("value", Data::Number(text("name").len() as f64))])), cost: vec![Cost { source: "plugin:weigh".into(), microdollars: 600.0 }], ..PluginReply::default() },
             "pricey" => PluginReply { data: Some(Data::map([("value", Data::text("p"))])), cost: vec![Cost { source: "plugin:pricey".into(), microdollars: 600.0 }], ..PluginReply::default() },
             other => panic!("no plugin {other}"),
         };
@@ -105,6 +109,8 @@ struct Parks {
     timers: Vec<TimerPark>,
     suspended: Vec<(String, ParkedState)>,
     sources: Vec<String>,
+    joins: Vec<(String, i64)>,
+    exports: Vec<(String, BranchExport)>,
 }
 
 impl Store for Parks {
@@ -118,6 +124,29 @@ impl Store for Parks {
     fn commit_suspension(&mut self, address: &str, state: ParkedState) -> HostFuture<()> {
         self.suspended.push((address.to_string(), state));
         ready(Ok(()))
+    }
+    fn record_join(&mut self, frame: &str, parked_children: i64) -> HostFuture<()> {
+        match self.joins.iter_mut().find(|(f, _)| f == frame) {
+            Some(join) => join.1 = parked_children,
+            None => self.joins.push((frame.into(), parked_children)),
+        }
+        ready(Ok(()))
+    }
+    fn decrement_join(&mut self, frame: &str, _branch: &str, _leaf: &str) -> HostFuture<bool> {
+        ready(match self.joins.iter_mut().find(|(f, _)| f == frame) {
+            Some(join) => {
+                join.1 -= 1;
+                Ok(join.1 == 0)
+            }
+            None => Err("no such join".into()),
+        })
+    }
+    fn persist_branch_export(&mut self, frame: &str, export: BranchExport) -> HostFuture<()> {
+        self.exports.push((frame.into(), export));
+        ready(Ok(()))
+    }
+    fn collect_branch_exports(&mut self, frame: &str) -> HostFuture<Vec<BranchExport>> {
+        ready(Ok(self.exports.iter().filter(|(f, _)| f == frame).map(|(_, e)| e.clone()).collect()))
     }
     fn save_source(&mut self, source: &str) -> HostFuture<String> {
         self.sources.push(source.to_string());
@@ -402,13 +431,16 @@ fn a_run_paused_at_its_cap_inside_map_resumes_without_asking_the_answered_member
     let (outcome, words) = capped(&source, Some(&mut parks));
     assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
     assert_eq!(words.configs("fetch"), vec![json!({ "url": "a" })]);
-    let (address, state) = parks.suspended.pop().expect("the run suspends before the statement that would spend");
-    assert_eq!(address, "s0");
-    // The operator's resume, the usage reset: the statement runs again.
-    let (mut words, mut parks) = (Words::default(), Parks::default());
+    // The second member parks at its own call, as a function written in
+    // place would; the op is a join holding its source and the first answer.
+    let (address, state) = parks.suspended.pop().expect("the member suspends before the call that would spend");
+    assert_eq!(address, "s0.c0.i1.s0");
+    assert_eq!(parks.joins, vec![("s0.c0".to_string(), 1)]);
+    // The operator's resume, the usage reset: the member's call runs again.
+    let mut words = Words::default();
     let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input(&source), &state, Wake::Arrival)).unwrap();
     assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
-    assert_eq!(words.configs("fetch"), vec![json!({ "url": "b" })], "the first member's answer is handed back");
+    assert_eq!(words.configs("fetch"), vec![json!({ "url": "b" })], "the first member's answer is kept with the op");
     assert_eq!(words.said(), vec![json!(["page a", "page b"])]);
 }
 
@@ -425,8 +457,9 @@ fn members_in_flight_together_each_keep_their_own_answer_across_a_pause_at_the_c
     assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
     let first_run: Vec<Json> = words.configs("fetch");
     assert!(first_run.contains(&json!({ "url": "a" })) && first_run.contains(&json!({ "url": "b" })) && !first_run.contains(&json!({ "url": "c" })), "{first_run:?}");
-    let (_, state) = parks.suspended.pop().expect("the run suspends");
-    let (mut words, mut parks) = (Words::default(), Parks::default());
+    let (address, state) = parks.suspended.pop().expect("the run suspends");
+    assert_eq!(address, "s0.c0.i2.s0");
+    let mut words = Words::default();
     let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input(&source), &state, Wake::Arrival)).unwrap();
     assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
     assert_eq!(words.configs("fetch"), vec![json!({ "url": "c" })], "an answered member is not asked again");
@@ -472,5 +505,169 @@ fn a_call_through_a_plugin_value_is_traced_as_a_statement_call_is() {
         "  r = map([\"Vireo Robotics\", \"Ada Lovelace\"], words.initials)\n",
     ] {
         assert_eq!(plugin_entries(&program("", through)), by_statement, "{through}");
+    }
+}
+
+// ── a resume whose source reads differently ──
+
+const CRM_CATALOG: &str = r#"{
+  "adapters": { "crm": { "constructionArgs": [], "canFire": true, "schemas": { "": {
+    "positions": { "Company": { "properties": { "Name": "text" }, "edges": {} } },
+    "collections": { "Companies": { "target": "Company" } }
+  } } } },
+  "credentials": {},
+  "plugins": {}
+}"#;
+
+/// `CATALOG`'s plugins with `crm`, a system whose `Companies` it reads.
+fn crm_catalog() -> Catalog {
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    let crm: Json = serde_json::from_str(CRM_CATALOG).unwrap();
+    catalog["adapters"] = crm["adapters"].clone();
+    Catalog::from_json(&catalog.to_string()).unwrap()
+}
+
+/// A system whose `Companies` answer the names it is given, in that order,
+/// so a second read can answer them in another.
+struct Crm {
+    names: Vec<&'static str>,
+    reads: usize,
+}
+
+impl Adapters for Crm {
+    fn resolve(&mut self, request: AdapterRequest) -> HostFuture<AdapterInstance> {
+        assert_eq!(request.adapter_type, "crm");
+        ready(Ok(AdapterInstance { id: "crm".into(), methods: ["resolveEntity", "getFieldValue", "getRelated", "describe"].map(String::from).to_vec() }))
+    }
+
+    fn call(&mut self, call: AdapterCall) -> HostFuture<AdapterReply> {
+        ready(Ok(match call.method.as_str() {
+            "getRelated" => {
+                self.reads += 1;
+                AdapterReply::ok(Data::List(
+                    self.names
+                        .iter()
+                        .map(|name| {
+                            Data::map([(
+                                "position",
+                                Data::map([
+                                    ("recordType", Data::text("Company")),
+                                    ("identity", Data::map([("kind", Data::text("stable")), ("recordId", Data::text(*name)), ("data", Data::map([("Name", Data::text(*name))]))])),
+                                ]),
+                            )])
+                        })
+                        .collect(),
+                ))
+            }
+            "getFieldValue" => {
+                let field = call.args.get("fieldId").and_then(Data::as_text).unwrap_or_default().to_string();
+                let data = call.args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("data")).cloned();
+                AdapterReply::ok(data.and_then(|d| d.get(&field).cloned()).unwrap_or(Data::Null))
+            }
+            "describe" => AdapterReply::ok(Data::Null),
+            "resolveEntity" => AdapterReply::ok(Data::map([("candidates", Data::List(Vec::new()))])),
+            other => AdapterReply::error("adapter_error", format!("crm does not answer {other}")),
+        }))
+    }
+}
+
+/// What a run paused at its cap and then resumed did.
+struct Resumed {
+    /// Where the run suspended.
+    address: String,
+    /// What the module was asked before the pause, and on the resume.
+    before: Vec<(String, Json)>,
+    after: Vec<(String, Json)>,
+    /// What `say` was handed on the resume.
+    said: Vec<Json>,
+    /// How many times the resume read `crm`.
+    reads: usize,
+}
+
+/// `body` in `m()` over `crm`: run under the cap until it pauses (the first
+/// read of `Companies` answers `first`), then resumed with the cap lifted
+/// against the same store (the second read answers `second`).
+fn paused_then_resumed_over_a_reordered_read(body: &str, first: Vec<&'static str>, second: Vec<&'static str>) -> Resumed {
+    let source = format!("import {{ `@words/w` as words }} from plugins\nimport {{ crm }} from adapters\n\ncrm0 = connect crm\n\nfunction m() {{\n{body}}}\n");
+    let problems: Vec<String> = check(&source, &crm_catalog(), LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).map(|p| format!("{} {}", p.code, p.message)).collect();
+    assert_eq!(problems, Vec::<String>::new(), "{source}");
+    let mut input = RunInput::new(source.clone(), Event::new("none", Data::Null), NOW).function("m").catalog(crm_catalog());
+    input.args = Some(Vec::new());
+    let (mut words, mut parks, mut crm) = (Words::default(), Parks::default(), Crm { names: first, reads: 0 });
+    let mut capped = input.clone();
+    capped.cost_cap_microdollars = Some(500.0);
+    let outcome = block_on(run(&mut Hosts::new().modules(&mut words).adapters(&mut crm).store(&mut parks), &capped)).unwrap();
+    assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}\n{body}");
+    let before = words.asked;
+    let (address, state) = parks.suspended.pop().expect("the run suspends at its cap");
+    let (mut words, mut crm) = (Words::default(), Crm { names: second, reads: 0 });
+    let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).adapters(&mut crm).store(&mut parks), &input, &state, Wake::Arrival)).unwrap();
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}\n{body}");
+    Resumed { address, before, said: words.said(), after: words.asked.into_iter().filter(|(plugin, _)| !plugin.ends_with("/say")).collect(), reads: crm.reads }
+}
+
+fn asked(plugin: &str, config: Json) -> (String, Json) {
+    (format!("@words/w/{plugin}"), config)
+}
+
+/// The review's case: a member stopped at the cap parks at its own call, as
+/// a member of a function written in place does, and its op keeps the
+/// source it read and the members already answered. So the resume reads
+/// nothing again, hands each member its own answer, and asks the module
+/// only for the member that was stopped. Before, the statement ran again,
+/// read the source again (`b`, `a`) and handed member 0 the answer of `a`:
+/// `["page a", "page a"]`, with `a` asked twice.
+#[test]
+fn a_resume_after_the_cap_hands_each_member_of_a_reread_source_its_own_answer() {
+    for function in ["words.fetch", "(n) => { return words.fetch(n) }"] {
+        let resumed = paused_then_resumed_over_a_reordered_read(&format!("  r = map(crm0-[c:Companies]->.Name, {function})\n  out = words.say(r)\n"), vec!["a", "b"], vec!["b", "a"]);
+        assert_eq!(resumed.address, "s0.c0.i1.s0", "{function}");
+        assert_eq!(resumed.before, vec![asked("fetch", json!({ "url": "a" }))], "{function}");
+        assert_eq!(resumed.after, vec![asked("fetch", json!({ "url": "b" }))], "{function}");
+        assert_eq!(resumed.said, vec![json!(["page a", "page b"])], "{function}");
+        assert_eq!(resumed.reads, 0, "the source is kept with the op: {function}");
+    }
+}
+
+/// `reduce` keeps its source and each member's answer as `map` does: the
+/// second member is handed what the first carried. (A fold asks its source
+/// for an order, so the read is ordered here.)
+#[test]
+fn a_resumed_reduce_over_a_plugin_carries_the_kept_answer_to_the_kept_member() {
+    for function in ["words.append", "(acc, n) => { return words.append(acc, n) }"] {
+        let resumed = paused_then_resumed_over_a_reordered_read(&format!("  r = reduce(crm0-[c:Companies ORDER BY c.Name]->.Name, {function}, \"\")\n  out = words.say(r)\n"), vec!["a", "b"], vec!["b", "a"]);
+        assert_eq!(resumed.address, "s0.c0.i1.s0", "{function}");
+        assert_eq!(resumed.before, vec![asked("append", json!({ "acc": "", "url": "a" }))], "{function}");
+        assert_eq!(resumed.after, vec![asked("append", json!({ "acc": "a", "url": "b" }))], "{function}");
+        assert_eq!(resumed.said, vec![json!("ab")], "{function}");
+        assert_eq!(resumed.reads, 0, "{function}");
+    }
+}
+
+/// A sort's key over a plugin: each member keeps its own weight, so the
+/// order is the members' own whatever a second read would answer.
+#[test]
+fn a_resumed_sort_by_a_plugin_keeps_each_members_own_key() {
+    for function in ["words.weigh", "(n) => { return words.weigh(n) }"] {
+        let resumed = paused_then_resumed_over_a_reordered_read(&format!("  r = Number.sort(crm0-[c:Companies]->.Name, {function})\n  out = words.say(r)\n"), vec!["aaa", "b"], vec!["b", "aaa"]);
+        assert_eq!(resumed.address, "s0.c0.i1.s0", "{function}");
+        assert_eq!(resumed.before, vec![asked("weigh", json!({ "name": "aaa" }))], "{function}");
+        assert_eq!(resumed.after, vec![asked("weigh", json!({ "name": "b" }))], "{function}");
+        assert_eq!(resumed.said, vec![json!(["b", "aaa"])], "{function}");
+        assert_eq!(resumed.reads, 0, "{function}");
+    }
+}
+
+/// A combinator's plugin arm stopped at the cap parks at its own call, as a
+/// closure arm does: the arm already answered is kept, and is not asked
+/// again.
+#[test]
+fn a_resumed_combinator_keeps_its_answered_plugin_arm() {
+    for arms in ["words.pricey, words.stamp, words.pricey", "() => { return words.pricey() }, () => { return words.stamp() }, () => { return words.pricey() }"] {
+        let resumed = paused_then_resumed_over_a_reordered_read(&format!("  r = all({arms}, {{ concurrency: 1 }})\n  out = words.say(r)\n"), vec![], vec![]);
+        assert_eq!(resumed.address, "s0.b2.s0", "{arms}");
+        assert_eq!(resumed.before, vec![asked("pricey", json!({})), asked("stamp", json!({}))], "{arms}");
+        assert_eq!(resumed.after, vec![asked("pricey", json!({}))], "{arms}");
+        assert_eq!(resumed.said, vec![json!(["p", "stamp", "p"])], "{arms}");
     }
 }

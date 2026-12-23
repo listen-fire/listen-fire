@@ -283,7 +283,7 @@ impl Run<'_> {
                     .op_in_statement(&container, &format!("{}/{index}", caller.path), &op_json, &caller.scope)?
                     .ok_or_else(|| malformed(&format!("its collection op at call {descent_index} is not in its statement")))?;
                 let spelling = crate::collection::spelling(&op);
-                let function = self.collection_function(&op.r#fn, spelling, &caller.scope, &origin_fn_path(&origin))?;
+                let function = self.collection_function(&op, &caller.scope, &origin_fn_path(&origin))?;
                 let (on_error, concurrency, initial) = crate::collection::settings(op.config.as_ref()).map_err(|problem| {
                     runtime(format!("'{spelling}' was given settings it cannot run with — the checker should have caught this: {problem}"))
                 })?;
@@ -310,8 +310,6 @@ impl Run<'_> {
                     initial: crate::collection::width(initial),
                     // This member entered when it started.
                     entries: crate::waits::ParamEntries::default(),
-                    // A member that parked ran code: a plugin's never parks.
-                    member_calls: None,
                 };
                 let boundary = Boundary::Member { site: site.clone(), index: descent_index, next, member, op: run.op.clone() };
                 spine.push(Spine::Member { caller, boundary, site, index: descent_index, next, member, run, scope: member_scope.clone() });
@@ -443,9 +441,10 @@ impl Run<'_> {
             let body = match &combinator.arms {
                 CombinatorArms::Literal { arms, .. } | CombinatorArms::Arguments { arms, .. } => match arms.get(index) {
                     Some(movement_parser::ast::ArmExpression::Closure { closure, .. }) => Some((closure.body.clone(), format!("{combinator_path}/arms/arms/{index}/closure/body"))),
-                    Some(movement_parser::ast::ArmExpression::Ref { name, .. }) => match scope.resolve(name) {
+                    Some(movement_parser::ast::ArmExpression::Ref { name, span }) => match scope.resolve(name) {
                         Some(Binding::Movement(declared)) => self.declaration(&declared).ok().map(|(d, path)| (d.body, path)),
                         Some(Binding::Closure(closure)) => Some((closure.code.ast.body.clone(), format!("{}/body", closure.code.path))),
+                        Some(Binding::Plugin(registered)) => Some((self.plugin_as_closure(name, &registered, 0, *span).body, format!("{combinator_path}/arms/arms/{index}/closure/body"))),
                         _ => None,
                     },
                     None => None,

@@ -19,7 +19,7 @@ use movement_parser::catalog::types::{Composite, FieldType, JsMap, PluginOutput,
 use crate::bindings::{Binding, Node, Scope};
 use crate::env::{Trail, ValueBinding};
 use crate::js::{Js, JsObject};
-use movement_parser::ast::CallArg;
+use movement_parser::ast::{CallArg, CallStatement, ClosureExpression, ExprSlot, MovementParam, RValue, ReturnStatement, Span, Statement};
 use serde_json::Value as Json;
 
 use crate::host;
@@ -110,26 +110,36 @@ impl Run<'_> {
         }
     }
 
-    /// A plugin a list operation's member or a combinator's arm calls as its
-    /// function: `call` is the running statement and the number of this call
-    /// among the calls set apart for it, so a re-run of the statement (a
-    /// resume once the cost cap is lifted) hands back what was answered
-    /// instead of asking the module again.
-    pub(crate) async fn plugin_value_call(&self, call: Option<(&Rc<crate::flow::Site>, usize)>, registered: &str, written: &str, values: Vec<Binding>) -> Result<Binding, Stop> {
-        if let Some((site, index)) = call {
-            let replayed = site.calls.borrow().replay.iter().find(|(i, _)| *i == index).map(|(_, record)| record.clone());
-            if let Some(replayed) = replayed {
-                let value = replayed.value.clone().unwrap_or_else(crate::call::absent_binding);
-                site.calls.borrow_mut().complete(index, replayed);
-                return Ok(value);
+    /// A plugin handed where a function runs (a list operation's member, a
+    /// combinator's arm) is the function it is: `(a, b) => plugin(a, b)`,
+    /// one parameter for each of the `handed` values, named as the plugin
+    /// names its own. So it runs, parks and resumes as a function written in
+    /// place does: a member stopped inside it parks at its one call, and its
+    /// operation keeps its source and the members already answered.
+    pub(crate) fn plugin_as_closure(&self, written: &str, registered: &str, handed: usize, span: Span) -> ClosureExpression {
+        let declared: Vec<String> = self.plugin_spec(registered).map(|spec| spec.signature().params.into_iter().map(|param| param.name).collect()).unwrap_or_default();
+        // A parameter must not hide the name the call is made by.
+        let head = written.split('.').next().unwrap_or(written);
+        let mut names: Vec<String> = Vec::with_capacity(handed);
+        for position in 0..handed {
+            let mut name = declared.get(position).cloned().unwrap_or_else(|| "value".to_string());
+            while name == head || names.contains(&name) {
+                name.push('_');
             }
+            names.push(name);
         }
-        let bound = self.invoke_plugin_with(registered, written, values).await?;
-        if let Some((site, index)) = call {
-            let next = site.calls.borrow().next;
-            site.calls.borrow_mut().complete(index, crate::flow::CallRecord { value: Some(bound.clone()), next });
+        let call = CallStatement {
+            callee: written.to_string(),
+            args: names.iter().map(|name| CallArg::Expr { name: None, expr: ExprSlot::plain(name.clone(), span) }).collect(),
+            expression: None,
+            span,
+        };
+        ClosureExpression {
+            params: names.into_iter().map(|name| MovementParam { name, type_: None, optional: false, span }).collect(),
+            return_type: None,
+            body: vec![Statement::Return(ReturnStatement { value: RValue::Call { call }, span, concise: false })],
+            span,
         }
-        Ok(bound)
     }
 
     /// A plugin called with `values` by position (options last): named by its
