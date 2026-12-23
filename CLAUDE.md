@@ -53,7 +53,7 @@ This project uses TypeScript strictly. Before submitting changes:
 Broad runs do not block the inner loop:
 
 - **Done** (subagent tier): the change should be right — reasoned through, consistent with surrounding code. The ceiling is the scoped test set for the area you touched (`cargo test -p <crate>`, or the package's own `pnpm test` with a path pattern) plus the type-check of the packages you touched.
-- **Shippable** (top-level tier, batched): before pushing or releasing, run the ship gate once — `pnpm -r code:type-check`, the cargo tests, the package test sets, `pnpm docs:build` and the boundary scripts, in parallel (independent processes).
+- **Shippable** (top-level tier, batched): before pushing or releasing, run the ship gate once, first running `scripts/build-test-fixtures.sh` (tests read whatever built fixture file lies on disk and never check it against its source, so a stale one passes) and then `pnpm -r code:type-check`, the cargo tests, the package test sets, `pnpm docs:build` and the boundary scripts, in parallel (independent processes).
 - **Gate failure → dispatch a fix-up agent** with just the failure evidence (error output + suspect files), not the builder's history. Bounded retries: two fix-up rounds, then escalate to a maintainer with the evidence.
 - Local main may carry done-but-ungated commits; the invariant is **never push ungated**.
 

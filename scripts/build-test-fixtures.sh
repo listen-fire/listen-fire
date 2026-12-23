@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Deletes every built test fixture and builds it again from source, one at a
+# time, then prints one line per fixture. Exits non zero if any build failed.
+#
+# Tests read whatever built file lies on disk; they never check it against its
+# source. A gate that reuses a file built before the source last built at all
+# passes on code that no longer builds (release 0.18.0 did exactly that for the
+# limiter tests). Run this before the tests of a gate.
+#
+# Fixtures are found by rule:
+#  - every tracked build.mjs under a test fixture folder, run with `node`;
+#  - every test-modules/*/package.json with a build:component script, run with
+#    pnpm.
+# And named, because they sit outside a fixture folder:
+#  - role-modules/limiter-postgres (node build.mjs).
+#
+# Left out on purpose: packages/module-kit/__test__/fixtures/loaddraw. Its
+# build takes a variant and an output path and is DESIGNED to print the error
+# it fails with and exit 0; its tests run it themselves and leave no file.
+#
+# What is removed first: the untracked, git-ignored *.wasm, *.wasm.* and
+# kit-report.json files under the fixture's folder (not under target or
+# node_modules, which are caches the build itself checks). A path git tracks is
+# never removed: the script stops instead.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT_DIR"
+
+# Cargo's incremental cache can hand back a file built from older source.
+export CARGO_INCREMENTAL=0
+
+if command -v pnpm >/dev/null 2>&1; then
+  PNPM=(pnpm)
+else
+  PNPM=(corepack pnpm)
+fi
+
+NAMED_NODE_FIXTURES=(
+  role-modules/limiter-postgres
+)
+
+SKIPPED_FIXTURES=(
+  packages/module-kit/__test__/fixtures/loaddraw
+)
+
+is_skipped() {
+  local dir="$1" skipped
+  for skipped in "${SKIPPED_FIXTURES[@]}"; do
+    [[ "$dir" == "$skipped" ]] && return 0
+  done
+  return 1
+}
+
+remove_built_output() {
+  local dir="$1" file
+  while IFS= read -r file; do
+    if [[ -n "$(git ls-files -- "$file")" ]]; then
+      echo "REFUSED $file is tracked by git; not removing it" >&2
+      return 1
+    fi
+    if ! git check-ignore -q -- "$file"; then
+      echo "REFUSED $file is not git-ignored; not removing it" >&2
+      return 1
+    fi
+    rm -f -- "$file"
+  done < <(find "$dir" \( -name target -o -name node_modules \) -prune -o -type f \
+    \( -name '*.wasm' -o -name '*.wasm.*' -o -name kit-report.json \) -print)
+}
+
+BUILD_DIRS=()
+BUILD_KINDS=()
+
+while IFS= read -r build; do
+  dir="$(dirname "$build")"
+  is_skipped "$dir" && continue
+  BUILD_DIRS+=("$dir")
+  BUILD_KINDS+=(node)
+done < <(git ls-files -co --exclude-standard -- \
+  '*/__test__/*build.mjs' '*/tests/fixture/*build.mjs' | sort -u)
+
+for dir in "${NAMED_NODE_FIXTURES[@]}"; do
+  BUILD_DIRS+=("$dir")
+  BUILD_KINDS+=(node)
+done
+
+while IFS= read -r manifest; do
+  if grep -q '"build:component"' "$manifest"; then
+    BUILD_DIRS+=("$(dirname "$manifest")")
+    BUILD_KINDS+=(pnpm)
+  fi
+done < <(git ls-files -co --exclude-standard -- 'test-modules/*/package.json' | sort -u)
+
+failed=0
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+
+for i in "${!BUILD_DIRS[@]}"; do
+  dir="${BUILD_DIRS[$i]}"
+  kind="${BUILD_KINDS[$i]}"
+  if ! remove_built_output "$dir" >"$log" 2>&1; then
+    echo "FAILED $dir"
+    tail -n 20 "$log"
+    failed=$((failed + 1))
+    continue
+  fi
+  if [[ "$kind" == pnpm ]]; then
+    command=("${PNPM[@]}" build:component)
+  else
+    command=(node build.mjs)
+  fi
+  if (cd "$dir" && "${command[@]}") >"$log" 2>&1; then
+    echo "built $dir"
+  else
+    echo "FAILED $dir"
+    tail -n 20 "$log"
+    failed=$((failed + 1))
+  fi
+done
+
+if ((failed > 0)); then
+  echo "$failed of ${#BUILD_DIRS[@]} fixtures failed to build" >&2
+  exit 1
+fi
+echo "${#BUILD_DIRS[@]} fixtures built"
