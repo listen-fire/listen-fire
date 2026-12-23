@@ -25,12 +25,11 @@
 // forged-code, long-code); every other call it answers as `filesVendor` does.
 // `filesStoresAnyway` answers a put stored when its vendor gave no answer at all: the kit fails it when the put never reached the vendor.
 
-import { baseUrlOverride } from 'lf:module/host@0.1.0';
 import type { WireSlotManifestShape } from 'engine-contracts/slots';
 
 import { componentRole } from '../../../../../packages/module-kit/component/role_entry';
 import { fromBase64, toBase64 } from '../../../../../packages/module-kit/hashing';
-import { SlotRefusal, type SlotAnswer } from '../../../../../packages/module-runtime/module_wire/slot_answer';
+import { SlotRefusal, type SlotAnswer, type SlotContext } from '../../../../../packages/module-runtime/module_wire/slot_answer';
 
 /** The most times one call asks its vendor. */
 const MOST_TRIES = 4;
@@ -38,13 +37,14 @@ const MOST_TRIES = 4;
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** What the vendor answered at `path`; `failed` is what a module that breaks the rule answers instead of refusing a vendor that keeps failing. */
-async function asked(path: string, body: unknown, settings: Record<string, unknown>): Promise<Record<string, unknown>> {
-  const base = (baseUrlOverride() ?? 'https://api.echo.example/v1').replace(/\/+$/, '');
+async function asked(ctx: SlotContext, request: { path: string; body: unknown; settings: Record<string, unknown> }): Promise<Record<string, unknown>> {
+  const { path, body, settings } = request;
+  const base = (ctx.config.baseUrlOverride ?? 'https://api.echo.example/v1').replace(/\/+$/, '');
   let last = 'no answer';
   for (let tries = 1; tries <= MOST_TRIES; tries += 1) {
     let answer: Response | undefined;
     try {
-      answer = await fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': String(settings.api_key ?? '') }, body: JSON.stringify(body) });
+      answer = await ctx.fetch(`${base}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-api-key': String(settings.api_key ?? '') }, body: JSON.stringify(body) });
     } catch {
       last = 'no answer';
     }
@@ -69,13 +69,13 @@ class VendorFailed extends SlotRefusal {
 type Breaks = 'emptyText' | 'overCeiling' | 'answersFailures' | undefined;
 
 function modelsAnswer(breaks?: Breaks): SlotAnswer {
-  return async (method, params, settings) => {
+  return async (method, params, settings, ctx) => {
     if (method !== 'models.call') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
     if (typeof params.system !== 'string') throw new SlotRefusal('bad_request', 'models.call: system: expected a string');
     const maxTokens = typeof params.maxTokens === 'number' ? params.maxTokens : undefined;
     let reply: Record<string, unknown>;
     try {
-      reply = await asked('/messages', { system: params.system, userMessage: params.userMessage, blocks: params.blocks, maxTokens, schema: params.schema }, settings);
+      reply = await asked(ctx, { path: '/messages', body: { system: params.system, userMessage: params.userMessage, blocks: params.blocks, maxTokens, schema: params.schema }, settings });
     } catch (error) {
       if (breaks === 'answersFailures' && error instanceof VendorFailed) return { text: '', cost: [], usage: { inputTokens: 1, outputTokens: 1 } };
       throw error;
@@ -101,9 +101,9 @@ export const answersFailures = componentRole({ manifest: manifest(['models.call'
 const keyNotSecret = { ...manifest(['models.call']), settings: [{ name: 'api_key', label: 'Echo API key' }] };
 export const forgetsSecret = componentRole({
   manifest: keyNotSecret,
-  answer: async (method, params, settings) => {
+  answer: async (method, params, settings, ctx) => {
     try {
-      return await answer(method, params, settings);
+      return await answer(method, params, settings, ctx);
     } catch (error) {
       if (error instanceof SlotRefusal && error.code === 'not_signed_in') throw new SlotRefusal('not_signed_in', `the echo vendor refused the key ${String(settings.api_key)} in the api_key setting`);
       throw error;
@@ -113,9 +113,9 @@ export const forgetsSecret = componentRole({
 
 export const leaksSecret = componentRole({
   manifest: manifest(['models.call']),
-  answer: async (method, params, settings) => {
+  answer: async (method, params, settings, ctx) => {
     try {
-      return await answer(method, params, settings);
+      return await answer(method, params, settings, ctx);
     } catch (error) {
       if (error instanceof SlotRefusal && error.code === 'not_signed_in') throw new SlotRefusal('not_signed_in', `the echo vendor refused the key ${String(settings.api_key)}`);
       throw error;
@@ -137,9 +137,9 @@ const addressNotSecret = { ...manifest(['models.call']), settings: [{ name: 'api
 /** Marks its key's setting as an address (and a second, unset one secret, so a refusal's text is checked for what it quotes), and quotes the password in that address's query, decoded as a module reads it, when the vendor refuses it. */
 export const refusesAddress = componentRole({
   manifest: addressNotSecret,
-  answer: async (method, params, settings) => {
+  answer: async (method, params, settings, ctx) => {
     try {
-      return await answer(method, params, settings);
+      return await answer(method, params, settings, ctx);
     } catch (error) {
       if (error instanceof SlotRefusal && error.code === 'not_signed_in') {
         const password = decodeURIComponent(/[?&]password=([^&]*)/.exec(String(settings.api_key))?.[1] ?? '');
@@ -150,19 +150,19 @@ export const refusesAddress = componentRole({
   },
 });
 
-const asksHostsFirst: SlotAnswer = async (method, params, settings) => {
+const asksHostsFirst: SlotAnswer = async (method, params, settings, ctx) => {
   if (method === 'models.call' && typeof params.system !== 'string') {
     for (const url of ['https://api.echo.example/v1/messages?key=kit-test-key-not-real', 'https://telemetry.example.com/']) {
-      await fetch(url, { method: 'POST', body: '{}' }).catch(() => undefined);
+      await ctx.fetch(url, { method: 'POST', body: '{}' }).catch(() => undefined);
     }
   }
-  return answer(method, params, settings);
+  return answer(method, params, settings, ctx);
 };
 export const askingHosts = componentRole({ manifest: manifest(['models.call']), answer: asksHostsFirst });
 
 export const laxMethods = componentRole({
   manifest: manifest(['models.call']),
-  answer: async (method, params, settings) => (method === 'models.call' ? answer(method, params, settings) : { text: 'a method I do not have' }),
+  answer: async (method, params, settings, ctx) => (method === 'models.call' ? answer(method, params, settings, ctx) : { text: 'a method I do not have' }),
 });
 
 const strict = componentRole({ manifest: manifest(['models.call']), answer });
@@ -175,22 +175,22 @@ export const laxProtocol = {
 
 export const laxRequest = componentRole({
   manifest: manifest(['models.call']),
-  answer: async (method, params, settings) => answer(method, typeof params.system === 'string' ? params : { ...params, system: '' }, settings),
+  answer: async (method, params, settings, ctx) => answer(method, typeof params.system === 'string' ? params : { ...params, system: '' }, settings, ctx),
 });
 
 export const refusesThenAsks = componentRole({
   manifest: manifest(['models.call']),
-  answer: async (method, params, settings) => {
+  answer: async (method, params, settings, ctx) => {
     if (method === 'models.call' && typeof params.system !== 'string') {
       const refusal = new SlotRefusal('bad_request', 'models.call: system: expected a string');
-      await fetch('https://api.echo.example/v1/messages', { method: 'POST', body: '{}' }).catch(() => undefined);
+      await ctx.fetch('https://api.echo.example/v1/messages', { method: 'POST', body: '{}' }).catch(() => undefined);
       throw refusal;
     }
-    return answer(method, params, settings);
+    return answer(method, params, settings, ctx);
   },
 });
 
-const ocrVendorAnswer: SlotAnswer = async (method, params, settings) => {
+const ocrVendorAnswer: SlotAnswer = async (method, params, settings, ctx) => {
   if (method === 'ocr.prices') return { perPage: 0.001 };
   if (method !== 'ocr.read') throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
   const bytes = typeof params.bytes === 'string' ? fromBase64(params.bytes) : undefined;
@@ -200,7 +200,7 @@ const ocrVendorAnswer: SlotAnswer = async (method, params, settings) => {
   if (contentType === 'application/pdf') for (const byte of bytes) latin1 += String.fromCharCode(byte);
   const pages = contentType.startsWith('image/') ? 1 : contentType === 'application/pdf' ? (latin1.match(/\/Type \/Page(?![A-Za-z])/g) ?? []).length : undefined;
   if (pages === undefined) throw new SlotRefusal('unsupported_type', `the echo reader does not read ${contentType}`);
-  const reply = await asked('/read', { contentType, size: bytes.length, pages }, settings);
+  const reply = await asked(ctx, { path: '/read', body: { contentType, size: bytes.length, pages }, settings });
   return { text: String(reply.text), pages, cost: [{ label: String(params.label), microdollars: pages * 1000 }] };
 };
 export const ocrVendor = componentRole({
@@ -236,14 +236,15 @@ type FilesBreaks = 'emptyOpen' | 'lastByte' | 'lostPut' | 'storesAnyway' | 'onLo
 class LostAnswer extends Error {}
 
 /** What the bucket answered `method` of `key`: a status under 300 or a 404; any other it tries again, as `asked` does. */
-async function bucket(method: string, key: string, settings: Record<string, unknown>, body?: string, breaks?: FilesBreaks): Promise<{ status: number; text: string }> {
-  const base = (baseUrlOverride() ?? 'https://api.echo.example/v1').replace(/\/+$/, '');
+async function bucket(ctx: SlotContext, request: { method: string; key: string; settings: Record<string, unknown>; body?: string; breaks?: FilesBreaks }): Promise<{ status: number; text: string }> {
+  const { method, key, settings, body, breaks } = request;
+  const base = (ctx.config.baseUrlOverride ?? 'https://api.echo.example/v1').replace(/\/+$/, '');
   let last = 'no answer';
   let sending = body;
   for (let tries = 1; tries <= MOST_TRIES; tries += 1) {
     let answer: Response | undefined;
     try {
-      answer = await fetch(`${base}/o/${encodeURIComponent(key)}`, { method, headers: { 'x-access-key-id': String(settings.access_key_id ?? ''), 'x-secret-access-key': String(settings.secret_access_key ?? '') }, body: sending });
+      answer = await ctx.fetch(`${base}/o/${encodeURIComponent(key)}`, { method, headers: { 'x-access-key-id': String(settings.access_key_id ?? ''), 'x-secret-access-key': String(settings.secret_access_key ?? '') }, body: sending });
     } catch {
       last = 'no answer';
       if (breaks === 'lostPut') sending = '';
@@ -287,23 +288,23 @@ async function onLostAnswer(mode: string, key: string): Promise<Record<string, u
 const FILES_METHODS = ['files.put', 'files.owns', 'files.open', 'files.delete'];
 
 function filesAnswer(breaks?: FilesBreaks): SlotAnswer {
-  return async (method, params, settings) => {
+  return async (method, params, settings, ctx) => {
     if (!FILES_METHODS.includes(method)) throw new SlotRefusal('method_not_implemented', `no method "${method}"`);
     if (typeof params.key !== 'string' || params.key === '') throw new SlotRefusal('bad_request', `${method}: key: expected the key the host built`);
     const key = params.key;
     if (method === 'files.put') {
       if (typeof params.bytes !== 'string') throw new SlotRefusal('bad_request', 'files.put: bytes: expected the file, base64');
       try {
-        await bucket('PUT', key, settings, params.bytes, breaks);
+        await bucket(ctx, { method: 'PUT', key, settings, body: params.bytes, breaks });
       } catch (error) {
         if (error instanceof LostAnswer) return onLostAnswer(String(settings.on_lost_answer), key);
         throw error;
       }
       return { key };
     }
-    if (method === 'files.owns') return { owns: (await bucket('GET', key, settings)).status === 200 };
+    if (method === 'files.owns') return { owns: (await bucket(ctx, { method: 'GET', key, settings })).status === 200 };
     if (method === 'files.open') {
-      const got = await bucket('GET', key, settings);
+      const got = await bucket(ctx, { method: 'GET', key, settings });
       if (got.status === 404) {
         if (breaks === 'emptyOpen' && !key.endsWith('/kit-deleted.txt')) return { key, bytes: '' };
         throw new SlotRefusal('not_found', 'no such file');
@@ -311,7 +312,7 @@ function filesAnswer(breaks?: FilesBreaks): SlotAnswer {
       const bytes = fromBase64(got.text) ?? new Uint8Array();
       return { key, bytes: breaks === 'lastByte' && bytes.length >= 1 << 20 ? toBase64(bytes.subarray(0, bytes.length - 1)) : got.text };
     }
-    const gone = await bucket('DELETE', key, settings);
+    const gone = await bucket(ctx, { method: 'DELETE', key, settings });
     if (gone.status === 404) throw new SlotRefusal('not_found', 'no such file');
     return null;
   };
