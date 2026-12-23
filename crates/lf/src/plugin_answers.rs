@@ -15,7 +15,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use movement_engine::listen_judge::{PluginAnswer, PluginAnswers, PluginQuestion};
-use movement_parser::catalog::plugin_args::PluginCallSite;
 use movement_parser::catalog::types::{FieldType, PluginOutput, PluginSpec, Scalar};
 use serde_json::Value as Json;
 
@@ -223,7 +222,10 @@ impl HostFunctions<'_> {
             Ok(None) => return Ok(PluginAnswer::Unreachable("no plugin module in this project serves it".into())),
             Err(why) => return refused(why),
         };
-        let config: serde_json::Map<String, Json> = spec.as_called().positional_params(PluginCallSite::Plain).into_iter().map(str::to_string).zip(question.args.iter().cloned()).collect();
+        let config = match config_of(&spec, &question.args) {
+            Ok(config) => config,
+            Err(why) => return refused(why),
+        };
         let params = serde_json::json!({ "name": declared, "config": config, "extractedContext": {} });
         let credential = crate::secrets::credential_for(self.credentials, &running.external.manifest.name);
         let call = ModuleCall { credentials: self.credentials, credential, tenant: self.tenant, method: "invokePlugin", params, settings: None, origin: self.origin };
@@ -243,6 +245,17 @@ impl HostFunctions<'_> {
         let spec = spec_of(running, &declared)?;
         Some((running, declared, spec))
     }
+}
+
+/// A question's arguments (by position, options last) as the config a module
+/// is handed, named by the plugin's signature. The record an extraction feeds
+/// goes in the config as it always has on this path.
+fn config_of(spec: &PluginSpec, args: &[Json]) -> Result<serde_json::Map<String, Json>, String> {
+    let inputs = spec.signature().named(args.to_vec(), |value| value.as_object().map(|members| members.iter().map(|(key, member)| (key.clone(), member.clone())).collect())).map_err(|misfit| {
+        let counts = if misfit.required == misfit.total { misfit.total.to_string() } else { format!("{} to {}", misfit.required, misfit.total) };
+        format!("a question of it carries {} argument(s), and it takes {counts}", misfit.got)
+    })?;
+    Ok(inputs.extracted_record.into_iter().map(|record| (movement_parser::catalog::plugin_args::EXTRACTED_RECORD_PARAM.to_string(), record)).chain(inputs.named).collect())
 }
 
 /// The spec `running` declares its plugin `declared` with, as the catalog reads it.
@@ -323,6 +336,20 @@ pub fn answer(module: &str, body: &Js) -> (u16, Js) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn spec(json: &str) -> PluginSpec {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_question_with_a_trailing_options_record_is_asked_with_the_spread_config() {
+        let pure = spec(r#"{ "args": ["q", "rank", "tag"], "requiredArgs": ["q"], "priced": false, "pure": true }"#);
+        let asked = |args: Vec<Json>| config_of(&pure, &args).map(|config| Json::Object(config).to_string());
+        assert_eq!(asked(vec![Json::String("Ada".into())]), Ok(r#"{"q":"Ada"}"#.to_string()));
+        assert_eq!(asked(vec![Json::String("Ada".into()), serde_json::json!({ "rank": "master", "undeclared": 1, "tag": null })]), Ok(r#"{"q":"Ada","rank":"master","tag":null}"#.to_string()));
+        assert_eq!(asked(vec![Json::String("Ada".into()), Json::Null]), Ok(r#"{"q":"Ada"}"#.to_string()));
+        assert!(asked(vec![]).unwrap_err().contains("takes 1 to 2"));
+    }
 
     fn member(email: &str) -> PluginQuestion {
         PluginQuestion { plugin: "@lf-platform/team/isMember".into(), args: vec![Json::String(email.into())] }

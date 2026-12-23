@@ -730,17 +730,13 @@ fn plugins_of(running: &RunningExternal) -> Vec<Plugin> {
         .collect()
 }
 
-/// `render(text, { pageSize?, margin? })`: a plugin called by `name`, the arguments it takes by position,
-/// then the settings it may go without as the one record a call writes them in.
+/// `render(text, options?: { pageSize?, margin?, name? })`: a plugin called by
+/// `name`, as a function with that signature is.
 pub(crate) fn plugin_call(name: &str, spec: &Js) -> String {
-    let required: Vec<&str> = spec.get("requiredArgs").and_then(Js::as_array).unwrap_or_default().iter().filter_map(Js::as_str).collect();
-    let args: Vec<&str> = spec.get("args").and_then(Js::as_array).unwrap_or_default().iter().filter_map(Js::as_str).collect();
-    let mut written: Vec<String> = args.iter().filter(|arg| required.contains(arg)).map(|arg| arg.to_string()).collect();
-    let settings: Vec<String> = args.iter().filter(|arg| !required.contains(arg)).map(|arg| format!("{arg}?")).collect();
-    if !settings.is_empty() {
-        written.push(format!("{{ {} }}", settings.join(", ")));
+    match serde_json::from_str::<movement_parser::catalog::types::PluginSpec>(&spec.to_json()) {
+        Ok(spec) => spec.signature().describe(name),
+        Err(_) => format!("{name}(…)"),
     }
-    format!("{name}({})", written.join(", "))
 }
 
 /// What `connect --yes` cannot choose a default for. The webhook secret is generated when not given.
