@@ -125,19 +125,16 @@ fn a_plugin_call_is_told_what_its_twin_function_call_is_told() {
     }
 }
 
-/// The cases that check clean, and those that do not: so the table compares
-/// refusals, not two silences.
+/// The cases that check clean, and those that do not, for the plugin and for
+/// its twin each: so the table compares refusals, not two silences.
 #[test]
 fn the_table_holds_clean_calls_and_refused_ones() {
-    let clean: Vec<&str> = CASES
-        .iter()
-        .filter(|(_, setup, call)| both(&places(setup, call)[0].1).1.iter().all(|(_, error, ..)| !error))
-        .map(|(case, ..)| *case)
-        .collect();
-    assert_eq!(
-        clean,
-        ["options left out", "options as a literal", "options held in a name", "options empty", "options with a spread", "options with a string key", "an options value that may be absent"]
-    );
+    let clean = |side: fn(&(Said, Said)) -> &Said| -> Vec<&str> {
+        CASES.iter().filter(|(_, setup, call)| side(&both(&places(setup, call)[0].1)).iter().all(|(_, error, ..)| !error)).map(|(case, ..)| *case).collect()
+    };
+    let expected = ["options left out", "options as a literal", "options held in a name", "options empty", "options with a spread", "options with a string key", "an options value that may be absent"];
+    assert_eq!(clean(|(plugin, _)| plugin), expected);
+    assert_eq!(clean(|(_, function)| function), expected);
 }
 
 fn codes(said: &Said) -> Vec<&str> {
