@@ -1941,6 +1941,7 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
 /// whose every value fits what it holds.
 fn record_of_values_fits((source_of, given): (&Ty, Option<&JsMap<Option<Ty>>>), (target_of, asked): (&Ty, Option<&JsMap<Option<Ty>>>)) -> bool {
     match (given, asked) {
+        (Some(given), Some(asked)) if shares_no_optional_key(given, asked) => false,
         (Some(given), Some(asked)) => asked.0.iter().all(|(key, asked)| match (asked, given.0.get(key)) {
             (Some(asked), Some(Some(given))) => (!may_be_absent(given) || may_be_absent(asked)) && field_assignable(given, asked),
             (Some(asked), None) => may_be_absent(asked),
@@ -1952,6 +1953,16 @@ fn record_of_values_fits((source_of, given): (&Ty, Option<&JsMap<Option<Ty>>>), 
         // Keys that are data say nothing of the keys a declared record names.
         (None, Some(_)) => false,
     }
+}
+
+/// TypeScript's weak type check: a declared record whose every key is
+/// optional takes no record that has keys and shares none of them
+/// (`{ b: 1 }` for `{ a?: number }`). An empty record still fits it.
+pub fn shares_no_optional_key(given: &JsMap<Option<Ty>>, asked: &JsMap<Option<Ty>>) -> bool {
+    !asked.0.is_empty()
+        && !given.0.is_empty()
+        && asked.0.values().all(|asked| asked.as_ref().is_some_and(may_be_absent))
+        && !given.0.keys().any(|key| asked.0.contains_key(key))
 }
 
 /// A record of values, or a list of them at any depth.

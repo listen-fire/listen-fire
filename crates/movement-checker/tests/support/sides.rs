@@ -24,8 +24,9 @@ const TWO_SIDED: [(&str, &str); 8] = [
 /// Words of a refusal that prints one type, or none: a key missing or
 /// lacked, a node's field it lacks, a member or value that may be absent,
 /// a record or file a value type takes neither of, a brand, an option.
-const ONE_SIDED: [&str; 16] = [
+const ONE_SIDED: [&str; 17] = [
     " is missing the key",
+    " has none of its keys",
     " has no key",
     ", and it has no `",
     " have no key",
