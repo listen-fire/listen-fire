@@ -444,7 +444,7 @@ impl Run<'_> {
                     Some(movement_parser::ast::ArmExpression::Ref { name, span }) => match scope.resolve(name) {
                         Some(Binding::Movement(declared)) => self.declaration(&declared).ok().map(|(d, path)| (d.body, path)),
                         Some(Binding::Closure(closure)) => Some((closure.code.ast.body.clone(), format!("{}/body", closure.code.path))),
-                        Some(Binding::Plugin(registered)) => Some((self.plugin_as_closure(name, &registered, 0, *span).body, format!("{combinator_path}/arms/arms/{index}/closure/body"))),
+                        Some(Binding::Plugin(registered)) => Some((self.plugin_as_closure(name, &registered, 0, *span).closure.body, format!("{combinator_path}/arms/arms/{index}/closure/body"))),
                         _ => None,
                     },
                     None => None,

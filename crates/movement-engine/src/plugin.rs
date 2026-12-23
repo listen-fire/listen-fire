@@ -16,7 +16,7 @@ use std::rc::Rc;
 use movement_parser::catalog::plugin_signature::EXTRACTED_RECORD_PARAM;
 use movement_parser::catalog::types::{Composite, FieldType, JsMap, PluginOutput, PluginSpec, Scalar, SchemaFieldType};
 
-use crate::bindings::{Binding, Node, Scope};
+use crate::bindings::{Binding, Node, Scope, WrittenType};
 use crate::env::{Trail, ValueBinding};
 use crate::js::{Js, JsObject};
 use movement_parser::ast::{CallArg, CallStatement, ClosureExpression, ExprSlot, MovementParam, RValue, ReturnStatement, Span, Statement};
@@ -120,8 +120,9 @@ impl Run<'_> {
     /// runs, parks and resumes as a function written in place does: a member
     /// stopped inside it parks at its one call, and its operation keeps its
     /// source and the members already answered.
-    pub(crate) fn plugin_as_closure(&self, written: &str, registered: &str, handed: usize, span: Span) -> ClosureExpression {
-        let required = self.plugin_spec(registered).map_or(handed, |spec| spec.signature().params.len());
+    pub(crate) fn plugin_as_closure(&self, written: &str, registered: &str, handed: usize, span: Span) -> PluginFunction {
+        let declared = self.plugin_spec(registered).map(|spec| spec.signature().params);
+        let required = declared.as_ref().map_or(handed, Vec::len);
         let names = parameter_names(written, handed.min(required));
         let call = CallStatement {
             callee: written.to_string(),
@@ -129,12 +130,26 @@ impl Run<'_> {
             expression: None,
             span,
         };
-        ClosureExpression {
+        // No text declares these parameters, so the check types none of
+        // them. Each holds what the check found fits the plugin's input it is
+        // handed on to, so a park saves it as that input's declared type, and
+        // a resume's check reads it as it reads a written parameter's. A
+        // plugin the catalog does not describe leaves them to the check,
+        // which then checks the whole text.
+        let held = (0..names.len())
+            .map(|position| match declared.as_ref().map(|params| &params[position].type_) {
+                Some(Some(type_)) => WrittenType::Saved(Some(serde_json::json!({ "field": type_ }))),
+                Some(None) => WrittenType::Saved(Some(serde_json::json!({ "field": null }))),
+                None => WrittenType::Checked,
+            })
+            .collect();
+        let closure = ClosureExpression {
             params: names.into_iter().map(|name| MovementParam { name, type_: None, optional: false, span }).collect(),
             return_type: None,
             body: vec![Statement::Return(ReturnStatement { value: RValue::Call { call }, span, concise: false })],
             span,
-        }
+        };
+        PluginFunction { closure, held }
     }
 
     /// A plugin called with `values` by position (options last): named by its
@@ -278,6 +293,13 @@ impl Run<'_> {
         }
         Ok(binding)
     }
+}
+
+/// The function the engine writes for a plugin handed where a function runs,
+/// with what a park saves as each of its parameters' types, in order.
+pub(crate) struct PluginFunction {
+    pub(crate) closure: ClosureExpression,
+    pub(crate) held: Vec<WrittenType>,
 }
 
 /// `count` parameter names by position, `p0`, `p1`, …: ordinary names, so

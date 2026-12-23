@@ -871,6 +871,135 @@ fn a_member_parked_inside_a_plugin_the_catalog_no_longer_has_fails_its_resume_na
     }
 }
 
+/// The same refusal where the engine alone judges: the host answers the check
+/// clean, so the resume reaches the engine's own lookup of the plugin the
+/// parked member was calling, which must name it and ask nothing.
+#[test]
+fn a_member_parked_inside_a_plugin_the_catalog_no_longer_has_is_refused_by_the_engine_naming_it() {
+    // By its import the callee is looked up by the program's own name; held
+    // in a name, by the registered name the park wrote.
+    for (body, refused) in [(FETCHED, "'words.fetch' is not in scope"), ("  f = words.fetch\n  r = map([\"a\", \"b\"], f)\n  out = words.say(r)\n", "holds the plugin '@words/w/fetch', which the catalog no longer has")] {
+        let source = program("", body);
+        let mut parks = Parks::default();
+        let (outcome, _) = capped(&source, Some(&mut parks));
+        assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
+        let (_, state) = parks.suspended.pop().unwrap();
+        let (done, asked) = resumed_past_a_clean_check(&source, &state, catalog_without(&["@words/w/fetch"]));
+        let failure = done.to_string();
+        assert!(failure.contains("MOVENG_RUNTIME") && failure.contains(refused), "{failure}\n{body}");
+        assert!(asked.is_empty(), "{asked:?}\n{body}");
+    }
+}
+
+/// A plugin handed where a function with a different number of required
+/// arguments is expected is refused in the function's words, as a function
+/// written in place would be, and nothing is asked: the member is neither
+/// dropped nor shifted into the plugin's options.
+#[test]
+fn a_plugin_with_no_required_argument_or_with_two_is_refused_as_map_s_function() {
+    for (body, words_of_the_function) in [
+        ("words.stamp", "MOV_CALL_ARG_TYPE 'words.stamp' expects { separator?: text } | null for 'options' (argument 1), but each member 'map' hands it is text"),
+        ("words.join", "MOV_COLLECTION_OP_ARITY 'map' calls its function with one member at a time, and this one takes 2 or 3"),
+    ] {
+        let source = program("", &format!("  r = map([\"a\", \"b\"], {body})\n  out = words.say(r)\n"));
+        let found = errors(&source);
+        assert!(found.len() == 1 && found[0].starts_with(words_of_the_function), "{body}: {found:?}");
+        let mut words = Words::default();
+        let outcome = block_on(run(&mut Hosts::new().modules(&mut words), &input(&source))).unwrap();
+        let Outcome::Failed(failure) = outcome else { panic!("{outcome:?}") };
+        assert_eq!(failure.code.as_deref(), Some("MOVENG_CHECK"), "{failure:?}");
+        assert!(words.asked.is_empty(), "{body}: {:?}", words.asked);
+    }
+}
+
+/// The function a parameter typed as a function receives is the one that call
+/// handed, so a member parked inside the first call resumes into its plugin,
+/// not the second call's.
+#[test]
+fn a_function_handed_two_different_plugins_runs_each_call_with_its_own_and_resumes_into_the_first() {
+    let each = "function each(g: <(n: <text>) => <text>>): <text[]> {\n  return map([\"a\", \"b\"], g)\n}\n";
+    let source = program(each, "  x = each(words.fetch)\n  y = each(words.initials)\n  out = words.say([x, y])\n");
+    let mut parks = Parks::default();
+    let (outcome, words) = capped(&source, Some(&mut parks));
+    assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
+    assert_eq!(words.asked.len(), 1, "{:?}", words.asked);
+    let (_, state) = parks.suspended.pop().unwrap();
+    let mut words = Words::default();
+    let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input(&source), &state, Wake::Arrival)).unwrap();
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    assert_eq!(words.configs("fetch"), vec![json!({ "url": "b" })]);
+    assert_eq!(words.configs("initials"), vec![json!({ "name": "a" }), json!({ "name": "b" })]);
+    assert_eq!(words.said(), vec![json!([["page a", "page b"], ["a", "b"]])]);
+}
+
+/// `statement` (binding `r`) after `a = words.size("x")` and `n = a + 1`, run
+/// to its pause at the cap, then resumed under a catalog where `size` now
+/// outputs text, so `n = a + 1`, code the run has passed, no longer checks:
+/// whether the park said the type of every value it holds (`heldTypes`), how
+/// the resume ended, and what the module was asked on it.
+fn resumed_after_passed_code_changed(statement: &str) -> (bool, Outcome, Words) {
+    let source = program("", &format!("  a = words.size(\"x\")\n  n = a + 1\n  r = {statement}\n  out = words.say([n, r])\n"));
+    let mut parks = Parks::default();
+    let (outcome, _) = capped(&source, Some(&mut parks));
+    assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}\n{statement}");
+    let (_, state) = parks.suspended.pop().unwrap();
+    let typed = plain(&state)["heldTypes"] == json!(1);
+    let mut changed: Json = serde_json::from_str(CATALOG).unwrap();
+    changed["plugins"]["@words/w/size"]["output"]["type"] = json!("text");
+    let mut words = Words::default();
+    let input = input(&source).catalog(Catalog::from_json(&changed.to_string()).unwrap());
+    let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input, &state, Wake::Arrival)).unwrap();
+    (typed, outcome, words)
+}
+
+/// A plugin handed as a function resumes as the function written in place
+/// for it does: its park says the type of every value it holds, so the
+/// resume's check is the one that forgives code the run has passed, and the
+/// run finishes asking only the member that was stopped.
+#[test]
+fn a_member_parked_after_the_catalog_changed_code_the_run_had_passed_resumes_in_either_form() {
+    let cases = [
+        ("map([\"a\", \"b\"], (x) => words.fetch(x))", "map([\"a\", \"b\"], words.fetch)", "fetch"),
+        ("reduce([\"a\", \"b\"], (acc, x) => words.append(acc, x), \"\")", "reduce([\"a\", \"b\"], words.append, \"\")", "append"),
+        ("Number.sort([\"aaa\", \"b\"], (x) => words.weigh(x))", "Number.sort([\"aaa\", \"b\"], words.weigh)", "weigh"),
+        ("all(() => { return words.pricey() }, () => { return words.pricey() }, { concurrency: 1 })", "all(words.pricey, words.pricey, { concurrency: 1 })", "pricey"),
+    ];
+    let mut differ = Vec::new();
+    for (in_place, plugin, priced) in cases {
+        let ended = |statement: &str| {
+            let (typed, outcome, words) = resumed_after_passed_code_changed(statement);
+            let ended = match outcome {
+                Outcome::Finished(_) => "Finished".to_string(),
+                other => format!("{other:?}"),
+            };
+            (typed, ended, words.configs(priced), words.said())
+        };
+        let written = ended(in_place);
+        assert_eq!((written.0, written.1.as_str()), (true, "Finished"), "{in_place}");
+        let handed = ended(plugin);
+        if handed != written {
+            differ.push(format!("{plugin}: {handed:?}\n  where {in_place}: {written:?}"));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+/// What the park of a member stopped inside a plugin saves for the engine's
+/// parameter: declared where the program wrote the plugin as the function,
+/// with the type of the plugin's input it is handed on to.
+#[test]
+fn a_plugin_members_parameter_is_saved_where_the_plugin_is_written_as_its_input_type() {
+    let source = program("", FETCHED);
+    let mut parks = Parks::default();
+    let (outcome, _) = capped(&source, Some(&mut parks));
+    assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
+    let (_, state) = parks.suspended.pop().unwrap();
+    let state = plain(&state);
+    let declared: Vec<Json> = held(&state, "p0").iter().map(|p0| p0["declared"].clone()).collect();
+    assert_eq!(declared, vec![json!({ "at": [5, 23], "type": { "field": "text" } })], "{state}");
+    assert_eq!(state["heldTypes"], json!(1));
+}
+
 /// What a reader of the run sees of a plugin member, recorded with values:
 /// the member's parameter set under the engine's name (`p0`), then the
 /// plugin's own entry, its arguments under the plugin's names.

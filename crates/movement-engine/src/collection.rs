@@ -58,6 +58,10 @@ pub(crate) struct Function {
     /// it is written in, held by REFERENCE, as every other closure holds
     /// its scope.
     by_reference: bool,
+    /// What a park saves as each parameter's type (crate::plugin
+    /// `PluginFunction`): none, for parameters the program's text declares,
+    /// which the check types.
+    held: Vec<crate::bindings::WrittenType>,
 }
 
 impl Function {
@@ -104,6 +108,7 @@ impl Function {
             closure: self.closure.clone(),
             self_name: self.self_name.clone(),
             by_reference: self.by_reference,
+            held: self.held.clone(),
         }
     }
 }
@@ -113,7 +118,7 @@ impl Function {
 /// body returns chains up to the live scope, not to a flat copy that no park
 /// can tell from a file's.
 fn written_in_place(params: Vec<MovementParam>, body: Vec<Statement>, scope: &Rc<Scope>, fn_path: &str) -> Function {
-    Function { params, body, captured: scope.written_scope(), path: format!("{fn_path}/closure/body"), named: None, closure: None, self_name: None, by_reference: true }
+    Function { params, body, captured: scope.written_scope(), path: format!("{fn_path}/closure/body"), named: None, closure: None, self_name: None, by_reference: true, held: Vec::new() }
 }
 
 impl CollectionRun {
@@ -653,7 +658,11 @@ impl Run<'_> {
             // Recorded, each parameter is set in the member's own scope, as
             // a walk's name is in its iteration's.
             self.record_within(&address, |recorder| TraceEntry::Assign { name: param.name.clone(), value: recorder.admitted(recorder.value(&bound)) });
-            at.declare_at(param.name.clone(), bound, Some(crate::bindings::Declared::at(at.written_in(), param.span.start)));
+            let mut declared = crate::bindings::Declared::at(at.written_in(), param.span.start);
+            if let Some(held) = run.function.held.get(position) {
+                declared.written = held.clone();
+            }
+            at.declare_at(param.name.clone(), bound, Some(declared));
         }
         self.enter_parameters(run.entries.clone(), &run.function.params, &at).await?;
         let body = async {
@@ -730,6 +739,7 @@ impl Run<'_> {
                     self_name: closure.self_name.clone(),
                     closure: Some(closure),
                     by_reference: false,
+                    held: Vec::new(),
                 }),
                 Some(Binding::Movement(declared)) => {
                     let (declaration, path) = self.declaration(&declared)?;
@@ -742,12 +752,13 @@ impl Run<'_> {
                         closure: None,
                         self_name: None,
                         by_reference: false,
+                        held: Vec::new(),
                     })
                 }
                 Some(Binding::Plugin(registered)) => {
                     let handed = if op.op == CollectionOp::Reduce { 2 } else { 1 };
-                    let closure = self.plugin_as_closure(name, &registered, handed, *span);
-                    Ok(written_in_place(closure.params, closure.body, scope, fn_path))
+                    let function = self.plugin_as_closure(name, &registered, handed, *span);
+                    Ok(Function { held: function.held, ..written_in_place(function.closure.params, function.closure.body, scope, fn_path) })
                 }
                 other => {
                     let what = other.as_ref().map_or_else(|| "not in scope".to_string(), crate::write::describe_binding);
