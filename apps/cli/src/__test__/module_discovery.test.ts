@@ -130,7 +130,7 @@ test('listen-fire modules show says what a module writes, and that a module with
 
   const pdf = lfSync(dir, 'modules', 'show', '@lf/pdf');
   assert.equal(pdf.code, 0, pdf.out);
-  assert.match(pdf.out, /pdf\.render\(text, pageSize\?, margin\?, name\?\)/);
+  assert.match(pdf.out, /pdf\.render\(text, \{ pageSize\?, margin\?, name\? \}\)/);
 
   const unknown = lfSync(dir, 'modules', 'show', '@lf/nope');
   assert.equal(unknown.code, 1);
