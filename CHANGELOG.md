@@ -58,12 +58,16 @@ A patch of the 0.18 key. A text written between double quotes in a statement is 
 - **Narrow break, from 0.18.1: a record that shares no key with a declared record whose keys are all optional is refused.** TypeScript refuses it too (its weak type check). 0.18.0 took it:
 
   ```
-  function f(v: <{ a?: number }>): <number> { return 1 }
-  x = { b: 1 }
-  f(x)
+  function f(v: <{ a?: number }>): <number> {
+    return 1
+  }
+  function g(): <number> {
+    x = { b: 1 }
+    return f(x)
+  }
   ```
 
-  Now the call is refused (`MOV_CALL_ARG_TYPE`): `… but this argument has none of its keys: it names only the optional key 'a', and this argument has the key 'b'`. The same holds wherever a record is handed to a declared record: a function's or a plugin's argument, a member of a plugin's settings, a `return`, a typed variable, and a record inside a record or a list. An empty record (`{}`) still fits, and so does a record that shares one key. A declared record with a required key, or with no keys, is not changed. Who is affected: a program that hands such a type a record none of whose keys it declares. What to do: give the record a key the type declares, or declare its keys in the type.
+  Now the call is refused (`MOV_CALL_ARG_TYPE`): `… but this argument has none of its keys: it names only the key 'a', which may be left out, and this argument has the key 'b'`. The same holds wherever a record is handed to a declared record: a function's or a plugin's argument, a member of a plugin's settings, a `return`, a typed variable, and a record inside a record or a list. An empty record (`{}`) still fits, and so does a record that shares one key. A declared record with a required key, or with no keys, is not changed. Who is affected: a program that hands such a type a record none of whose keys it declares. What to do: give the record a key the type declares, or declare its keys in the type.
 - **The adapter protocol page says a module may send a write the vendor refused again.** Inside one call, when the vendor's answer says nothing was applied, a module may wait and send the request again; it never does after a server error or a lost answer. Documentation only: no code changed.
 - Messages that name a text choice, a listen's alias or an extract's tier print it as a string literal, so a value with a quote, a backslash or `${` is shown the way a program writes it. So does the alias in the `listens` command's lines. Other messages that quote a text, such as an import path or a dict key, still print it between plain quotes. Only the text of a message changes, never its code.
 

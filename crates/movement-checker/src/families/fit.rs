@@ -346,7 +346,9 @@ impl Checker<'_> {
         };
         let (named, has): (Vec<&String>, Vec<&String>) = (keys.0.keys().collect(), supplied.0.keys().collect());
         let key = |names: &[&String]| format!("{} {}", if names.len() == 1 { "key" } else { "keys" }, quoted(names));
-        self.report(code, format!("{opening}, but {this} has none of its keys: it names only the optional {}, and {this} has the {}", key(&named), key(&has)), span);
+        // Not "optional": a key declared `T | null` may be left out as one written `a?: T` may.
+        let left_out = if named.len() == 1 { "which may be left out" } else { "each of which may be left out" };
+        self.report(code, format!("{opening}, but {this} has none of its keys: it names only the {}, {left_out}, and {this} has the {}", key(&named), key(&has)), span);
     }
 
     /// The one refusal of a key a declared record type does not name: on a

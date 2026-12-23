@@ -22,12 +22,15 @@ fn catalog() -> CatalogSnapshot {
         let arg_types: serde_json::Map<String, serde_json::Value> = args.iter().map(|arg| (arg.to_string(), if *arg == "n" { json!("number") } else { weak.clone() })).collect();
         json!({ "args": args, "priced": false, "requiredArgs": required, "argTypes": arg_types, "effects": {}, "output": { "kind": "value", "type": "number" }, "package": "@acme/rules", "name": name, "pure": true })
     };
+    let declared = |name: &str, arg: serde_json::Value| json!({ "args": ["w"], "priced": false, "requiredArgs": ["w"], "argTypes": { "w": arg }, "effects": {}, "output": { "kind": "value", "type": "number" }, "package": "@acme/rules", "name": name, "pure": true });
     let catalog = json!({
         "adapters": {},
         "credentials": {},
         "plugins": {
             "@acme/rules/weak": plugin("weak", &["w"], &["w"]),
-            "@acme/rules/tagged": plugin("tagged", &["n", "w"], &["n"])
+            "@acme/rules/tagged": plugin("tagged", &["n", "w"], &["n"]),
+            "@acme/rules/loose": declared("loose", json!({ "kind": "dict", "of": "json", "shape": { "a": { "kind": "union", "of": ["absent", "number"] }, "c": { "kind": "union", "of": ["absent", "number"] } } })),
+            "@acme/rules/pick": declared("pick", json!({ "kind": "union", "of": [weak.clone(), { "kind": "dict", "of": "json", "shape": { "c": "number" } }] }))
         }
     });
     CatalogSnapshot::load(&catalog.to_string()).unwrap()
@@ -52,7 +55,7 @@ fn one(told: Vec<String>, code: &str) -> String {
     told.into_iter().next().unwrap_or_default()
 }
 
-const NONE_SHARED: &str = "has none of its keys: it names only the optional key 'a', and";
+const NONE_SHARED: &str = "has none of its keys: it names only the key 'a', which may be left out, and";
 
 #[test]
 fn a_named_record_that_shares_no_key_is_refused_for_a_function_argument() {
@@ -122,4 +125,52 @@ fn a_record_as_a_member_of_a_record_or_of_a_list_is_held_to_it() {
     for line in ["  x = { o: { a: 1, b: 2 } }\n  return h(x)", "  x = { o: {} }\n  return h(x)", "  xs = [{ a: 1 }, {}]\n  return l(xs)"] {
         assert_eq!(call(line), Vec::<String>::new(), "{line}");
     }
+}
+
+
+#[test]
+fn keys_declared_nullable_may_be_left_out_and_are_told_so_as_optional_keys_are() {
+    let told = one(body("  x = { b: 1 }\n  return r.loose(x)"), "MOV_CALL_ARG_TYPE");
+    assert!(told.contains("it names only the keys 'a', 'c', each of which may be left out, and"), "{told}");
+    assert!(told.ends_with("this argument has the key 'b'"), "{told}");
+    assert_eq!(body("  x = { c: 1 }\n  return r.loose(x)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_value_that_is_a_union_of_records_is_refused_when_a_member_shares_no_key() {
+    let told = one(body("  x = n > 1 ? { b: 1 } : { a: 1 }\n  return f(x)"), "MOV_CALL_ARG_TYPE");
+    assert!(told.ends_with("but this argument is { a: number } | { b: number }"), "{told}");
+    assert_eq!(body("  x = n > 1 ? { a: 1 } : { a: 2 }\n  return f(x)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_declared_union_with_an_all_optional_record_takes_a_value_another_member_takes() {
+    for line in ["  x = { c: 1 }\n  return r.pick(x)", "  x = { a: 1 }\n  return r.pick(x)", "  x = {}\n  return r.pick(x)"] {
+        assert_eq!(body(line), Vec::<String>::new(), "{line}");
+    }
+    let told = one(body("  x = { b: 1 }\n  return r.pick(x)"), "MOV_CALL_ARG_TYPE");
+    assert!(told.contains("{ b: number }"), "{told}");
+}
+
+/// A write's field cannot name keys (the catalog refuses it at load,
+/// `write_field_record_shape.rs`), so the rule never meets one: a record
+/// that shares no key with anything is a `json` field's value.
+#[test]
+fn a_record_written_into_a_json_field_names_no_key_to_share() {
+    let catalog = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{"Company":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"}},"writableRoots":{"Company":{"fields":{"Name":"text","Rule":"json"},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}},"credentials":{},"plugins":{}}"#;
+    let catalog = CatalogSnapshot::load(catalog).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let source = "import { crm } from adapters\nc = connect crm\nfunction g(n: <number>) {\n  x = { b: 1 }\n  write c-[:Companies]-> { Name: \"a\", Rule: x }\n}\n";
+    let told: Vec<String> = sides::check_source(source, &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).map(|d| d.code).collect();
+    assert_eq!(told, Vec::<String>::new());
+}
+
+/// The program the CHANGELOG shows for this refusal, word for word.
+#[test]
+fn the_changelogs_sample_is_refused_in_the_words_it_quotes() {
+    let sample = "function f(v: <{ a?: number }>): <number> {\n  return 1\n}\nfunction g(): <number> {\n  x = { b: 1 }\n  return f(x)\n}\n";
+    let told = one(errors(sample), "MOV_CALL_ARG_TYPE");
+    assert!(told.ends_with("but this argument has none of its keys: it names only the key 'a', which may be left out, and this argument has the key 'b'"), "{told}");
+    let changelog = include_str!("../../../CHANGELOG.md");
+    assert!(changelog.contains(&sample.lines().map(|line| format!("  {line}")).collect::<Vec<_>>().join("\n")), "the CHANGELOG shows another program");
 }
