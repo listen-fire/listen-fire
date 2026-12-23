@@ -220,6 +220,7 @@ fn a_check_on_a_key_path_narrows_the_read_of_that_path() {
             assert!(told.contains("may be absent"), "{body}\n{told}");
         }
     }
+    // `r.b`, one key off one record, was narrowed before paths were: it guards that narrowing; `s.a.b` is the path.
     for (head, path) in [(single, "r.b"), (single, "s.a.b")] {
         for body in narrowed("", path) {
             assert_eq!(declared(head, &body), Vec::<String>::new(), "{body}");
