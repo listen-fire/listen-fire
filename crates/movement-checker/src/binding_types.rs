@@ -183,7 +183,10 @@ impl Checker<'_> {
             && let Some(start) = root.and_then(|r| env.resolve_root(r))
         {
             let one_record = typing.starts_at_one_record(root);
-            if let Some(landed) = typing.walk_steps(Some(start), steps, false) {
+            let landed = typing.walk_steps(Some(start), steps, false);
+            // Reads a type only: the slot is checked where it is written (`check_expr_slot_with`).
+            typing.drop_plugin_args();
+            if let Some(landed) = landed {
                 let pos = match (one_record.then_some(typing.last_holds), picked) {
                     (Some(crate::types::field::WalkHolds::One), _) => Some(landed),
                     (Some(crate::types::field::WalkHolds::OneOrZero), _) | (_, true) => Some(Position::MaybeEmpty(Box::new(landed))),
@@ -211,6 +214,8 @@ impl Checker<'_> {
         }
         let ty = if holds_value { typing.infer_exact(&expr) } else { typing.infer(&expr) };
         let may_hold = typing.may_hold_type(&expr);
+        // Reads a type only: the slot is checked where it is written (`check_expr_slot_with`).
+        typing.drop_plugin_args();
         // The arms a value was built of travel with it where its type no
         // longer shows an engine object they hold.
         let may_hold = may_hold.filter(|held| crate::types::field::shows_more_handles(held, ty.as_ref()));

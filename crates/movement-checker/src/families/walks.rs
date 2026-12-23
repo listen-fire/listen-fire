@@ -2075,7 +2075,7 @@ impl crate::checker::Checker<'_> {
                 ordering: typing.last_ordering,
             };
             let landings = recorded_start.is_some().then(|| typing.last_landings.clone());
-            (walk, std::mem::take(&mut typing.diagnostics), std::mem::take(&mut typing.watchable_reads), landings, typing.observed.take(), std::mem::take(&mut typing.plugin_args))
+            (walk, std::mem::take(&mut typing.diagnostics), std::mem::take(&mut typing.watchable_reads), landings, typing.observed.take(), typing.plugin_args.drain())
         };
         if let (Some(start), Some(landings)) = (recorded_start, landings) {
             self.record_landings(head.span, &start, &landings);

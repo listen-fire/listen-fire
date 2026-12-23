@@ -310,7 +310,7 @@ pub struct Typing<'a> {
     /// Each argument of a plugin called inside the expression (a listen's
     /// filter, a wait's WHERE), for the checker to hold to what the plugin
     /// declares by the routine a plain call's argument meets.
-    pub(crate) plugin_args: Vec<crate::families::plugin_calls::PendingPluginArg>,
+    pub(crate) plugin_args: crate::families::plugin_calls::PendingPluginArgs,
     /// Each record literal the text typed hands a call as its only argument,
     /// its members as written (`lone_record_arguments`): what a message
     /// about a plugin's call shows of it. Empty where the text is not known.
@@ -403,10 +403,20 @@ impl<'a> Typing<'a> {
             observed: None,
             written: None,
             hoisted: HashMap::new(),
-            plugin_args: Vec::new(),
+            plugin_args: Default::default(),
             lone_records: Vec::new(),
             seeded_position: None,
         }
+    }
+
+    /// Drops the plugin arguments this typing found, unjudged. Only for a
+    /// typing that reads names or a type off an expression checked in full
+    /// elsewhere: a wait's, a listen's or a block's walk by `walk_steps_of`,
+    /// which judges them; any other expression by its slot's check, which
+    /// refuses a plugin call nested in it (`MOV_CALL_NESTED`) until it is
+    /// bound first. Each caller says which.
+    pub(crate) fn drop_plugin_args(&mut self) {
+        drop(self.plugin_args.drain());
     }
 
     /// The members as written of the record literal `written`, where the text

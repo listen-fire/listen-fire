@@ -652,6 +652,8 @@ impl<'c> Checker<'c> {
         let refused = {
             let mut typing = Typing::new(&env, message.span);
             typing.infer(&expr);
+            // Asks only whether it refuses: the message's slot was checked above (`check_expr_slot_as`).
+            typing.drop_plugin_args();
             typing.diagnostics.iter().any(|d| d.severity.is_none())
         };
         let Some(one) = crate::families::members::one_value_handed_on(&env, &expr, typed.ty.as_ref(), refused) else { return };
@@ -875,6 +877,8 @@ impl<'c> Checker<'c> {
             let may_hold = typing.may_hold_type(&parsed);
             let held = slot_held_walk(held_takes, inspect_held, ty.as_ref().or(may_hold.as_ref()))
                 .and_then(|walk| typing.handle_held_by(&parsed, &walk).or_else(|| crate::types::field::handle_within(ty.as_ref(), &walk)));
+            // A plugin call nested in this slot is refused (`MOV_CALL_NESTED`, `check_slot_expression`); bound first, it is judged as a call.
+            typing.drop_plugin_args();
             (ty, may_hold, held, typing.diagnostics, typing.watchable_reads, typing.observed)
         };
         self.record_observed(slot.span, scope, observed);
@@ -1085,6 +1089,8 @@ impl<'c> Checker<'c> {
                     typing.hoisted = self.nested_call_texts.borrow().clone();
             typing.hoisted = self.nested_call_texts.borrow().clone();
                     let ty = typing.infer(expr);
+                    // A plugin call nested in this slot is refused (`MOV_CALL_NESTED`, `check_slot_expression`); bound first, it is judged as a call.
+                    typing.drop_plugin_args();
                     (ty, typing.diagnostics, typing.watchable_reads, typing.observed)
                 };
                 self.record_observed(slot.span, scope, observed);
