@@ -409,7 +409,7 @@ For a `LegalHold` the host's answer to `adapters.call` is:
 
 ### What a function may do
 
-A host that runs a program's functions directly, for instance as a check that decides whether a button is enabled, needs to know what each one may do before it runs it. Ask the check for the list: `checkAnswerInRust(source, snapshot, { languageVersion, functions: true }).functions`, from `@listen-fire/movement-lang`. Without `functions: true` the answer has no `functions` member.
+A host that runs a program's functions directly, for instance as a check that decides whether a button is enabled, needs to know what each one may do before it runs it. Ask the check for the list through the function "Check a program" above names: `checkAnswerInRust({ source, catalog, languageVersion: ENGINE_VERSION, functions: true }).functions`, from `public/movement-engine`. Without `functions: true` the answer has no `functions` member. The language package's own `checkAnswerInRust(source, snapshot, { languageVersion, functions: true })` takes the same option. From Rust, `embed::functions(source, &catalog, LANGUAGE_VERSION)` answers the list, or the problems `embed::check` gives when the check has an error. From the command line, `listen-fire check --functions` prints it, and with `--json` it is a top level `functions` array ([lf-json](lf-json.md)).
 
 Each entry is one top level function of the program, in source order:
 
