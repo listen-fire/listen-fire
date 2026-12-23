@@ -516,7 +516,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     await store.runHost.parks.commitSegment({ runId: run.runId, teamId: run.tenant, resumed: null, joins: [], parks: [], settle });
   };
 
-  const settled = (status: 'completed' | 'failed', outcome: EmbeddedRunOutcome['outcome']): RunSettle => ({ status, outcome, at: now().toISOString() });
+  /** What the store keeps of a run's end: never what its function returned,
+   *  which only the caller of the call that ran it is handed. */
+  const settled = (status: 'completed' | 'failed', outcome: EmbeddedRunOutcome['outcome']): RunSettle => ({ status, outcome: keptOf(outcome), at: now().toISOString() });
 
   const runHost: RunHost = {
     store: store.runHost,
@@ -1718,6 +1720,13 @@ function fail(message: string): never {
 
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** An outcome without what the function returned, as a store keeps it. */
+function keptOf(outcome: EmbeddedRunOutcome['outcome']): EmbeddedRunOutcome['outcome'] {
+  if (!outcome.ok) return outcome;
+  const { returned: _returned, returnedUnwritable: _unwritable, ...kept } = outcome;
+  return kept;
 }
 
 function namesOf(run: EmbeddedRun): Pick<EmbeddedRunOutcome, 'runId' | 'tenant' | 'program' | 'movement'> {

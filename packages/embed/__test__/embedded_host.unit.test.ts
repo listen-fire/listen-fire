@@ -551,7 +551,7 @@ listen to manual-[:Invocations]-> fire file
     expect(await host.run('globex', { program: 'file' })).toEqual([]);
   });
 
-  it("hands a manual run that asks what its function returned", async () => {
+  it("hands a manual run that asks what its function returned, and keeps it in no store", async () => {
     const store = memoryEmbeddedHostStore();
     const committed: unknown[] = [];
     const commit = store.runHost.parks.commitSegment.bind(store.runHost.parks);
@@ -579,6 +579,11 @@ listen to manual-[:Invocations]-> fire go
 
     const [done] = await host.run('acme', { program: 'done', readsReturned: true });
     expect(done?.outcome).toMatchObject({ ok: true, parked: false, returned: 'done' });
+    // The same run's end, as the store was handed it and as it reads back, holds no value.
+    expect(committed).toHaveLength(1);
+    expect(JSON.stringify(committed)).not.toContain('returned');
+    expect(committed[0]).toMatchObject({ status: 'completed', outcome: { ok: true, parked: false } });
+    expect(JSON.stringify(await store.runs.get(done?.runId ?? ''))).not.toContain('returned');
 
     // Not asked: nothing of it.
     const [unasked] = await host.run('acme', { program: 'done' });
