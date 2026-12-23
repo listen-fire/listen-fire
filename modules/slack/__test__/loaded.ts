@@ -3,7 +3,7 @@
 // that lends whole files, which a module that declares `files` is not).
 
 import type { ModuleFileStreams } from 'module-kit/define';
-import { lentContext, type ModuleHost } from 'module-kit/in_process';
+import { lentContext, type ContextHost } from 'module-kit/in_process';
 import { loadedModule, moduleManifest } from 'module-kit/manifest';
 
 import type { slackModule } from '../index';
@@ -21,7 +21,7 @@ export function refusingStreams(reason: string): ModuleFileStreams {
 }
 
 /** Results are checked against their schemas, as in production; a test that must hand back a result off its schema says so with `validateResults: false` and why. */
-export function loadedSlack(definition: typeof slackModule, host: Omit<ModuleHost<ModuleFileStreams>, 'validateResults'> & { validateResults?: boolean }) {
+export function loadedSlack(definition: typeof slackModule, host: Omit<ContextHost<ModuleFileStreams>, 'validateResults'> & { validateResults?: boolean }) {
   const ctx = lentContext({ validateResults: true, ...host });
   return { adapter: definition.create(ctx), manifest: moduleManifest(loadedModule(definition, ctx)) };
 }
