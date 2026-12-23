@@ -504,6 +504,8 @@ function segmentInput(
       ...(input.movementName !== undefined ? { movementName: input.movementName } : {}),
       event,
       ...(args !== undefined ? { args } : {}),
+      // A host reads what the function returned, on the segment that finishes it.
+      recordsReturned: true,
       // The segment the run host opened: every host request names it.
       segmentId: context.segmentId,
       ...(input.credentialIds !== undefined ? { credentialIds: input.credentialIds } : {}),
@@ -581,7 +583,7 @@ export function readRunResult(
   throw new RustShimError(`the Rust engine finished with ${Object.keys(outcome).join(', ') || 'nothing'}, which this shim does not decode`);
 }
 
-const RESULT_KEYS: ReadonlySet<string> = new Set(['movementName', 'writes', 'extractionSites', 'parked', 'parkedAddress', 'cancelled', 'deferredRaceFrames']);
+const RESULT_KEYS: ReadonlySet<string> = new Set(['movementName', 'writes', 'extractionSites', 'parked', 'parkedAddress', 'cancelled', 'deferredRaceFrames', 'returned', 'returnedUnwritable']);
 
 function resultOf(value: unknown, trace: MovementRunResult['trace'], wire: WireOut): MovementRunResult {
   const result = record(value, 'the Rust engine result');
@@ -596,6 +598,9 @@ function resultOf(value: unknown, trace: MovementRunResult['trace'], wire: WireO
   if (!Array.isArray(writes) || !writes.every(isWriteRecord)) throw new RustShimError('the Rust engine result writes are write records');
   const extractionSites = result.extractionSites === undefined ? {} : wire.read(result.extractionSites);
   if (!isSiteTable(extractionSites)) throw new RustShimError('the Rust engine result extractionSites are site summaries');
+  if (result.returned !== undefined && result.returnedUnwritable !== undefined) {
+    throw new RustShimError('a result carries returned or returnedUnwritable, not both');
+  }
   // The spend fields are the run host's to add, read off the run's account
   // once the segment closes (segment_context.ts `inRunContext`).
   return {
@@ -605,6 +610,8 @@ function resultOf(value: unknown, trace: MovementRunResult['trace'], wire: WireO
     trace,
     ...(result.parked === true ? { parked: true, parkedAddress: string(result.parkedAddress, 'the parked address') } : {}),
     ...(result.cancelled === true ? { cancelled: true } : {}),
+    ...(result.returned !== undefined ? { returned: wire.read(result.returned) } : {}),
+    ...(result.returnedUnwritable !== undefined ? { returnedUnwritable: string(result.returnedUnwritable, 'the Rust engine result returnedUnwritable') } : {}),
     ...(result.deferredRaceFrames !== undefined ? { deferredRaceFrames: deferredFrames(result.deferredRaceFrames) } : {}),
   };
 }

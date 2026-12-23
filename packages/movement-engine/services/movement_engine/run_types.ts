@@ -201,6 +201,17 @@ export interface MovementRunResult {
    * cancelled.
    */
   cancelled?: boolean;
+  /** What the function returned, when it finished with a value. A boolean, a
+   *  number, text or null is itself; a date or a time is its ISO text, as the
+   *  language holds it; a record is a plain object of its fields, in their
+   *  order, read down to plain data; a list is an array; a file is the file
+   *  the host made, as in `writes`. Absent when the function returned nothing,
+   *  parked, or was cancelled. */
+  returned?: unknown;
+  /** The function finished with a value that has no plain form (a function,
+   *  or one nested past the engine's limit): why. The run completed; there is
+   *  then no `returned`. */
+  returnedUnwritable?: string;
   /**
    * Race frames whose settlement was DEFERRED under batch resume (asks-as-adapter
    * chunk C, F18/F21): a branch completed but the race was not settled inline, so
