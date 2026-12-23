@@ -7,7 +7,8 @@
 // ends the process. When `members.json` changes, the module tells its host
 // that its answers changed (`ctx.host.invalidatePluginAnswers`). It answers
 // an error of its own for `broken@acme.com`. Every question it is asked is
-// logged to `asked.jsonl`.
+// logged to `asked.jsonl`. `convert` takes ONE record input and answers the
+// text `converted`: the test of a record input reads what it was handed there.
 
 const { appendFileSync, existsSync, readFileSync, watchFile } = require('node:fs');
 const { join } = require('node:path');
@@ -67,12 +68,38 @@ module.exports = defineModule({
         },
       },
     },
+    {
+      priced: false,
+      signature: {
+        name: 'convert',
+        description: 'Converts an amount from one currency to another.',
+        params: [
+          {
+            name: 'input',
+            type: {
+              kind: 'record',
+              fields: { amount: { kind: 'number' }, base: { kind: 'string' }, target: { kind: 'string' }, date: { kind: 'date' }, note: { kind: 'string' } },
+              optional: ['note'],
+            },
+            required: true,
+          },
+        ],
+        dataDependency: 'none',
+        additions: {},
+        effects: {},
+        output: { kind: 'value', type: { kind: 'string' } },
+      },
+    },
   ],
   create: (ctx: { host: NonNullable<typeof host> }) => {
     host = ctx.host;
     return {
       invokePlugin: async ({ name, config }: { name: string; config: Record<string, unknown> }) => {
         if (existsSync(DOWN)) process.exit(1);
+        if (name === 'convert') {
+          appendFileSync(join(__dirname, 'asked.jsonl'), `${JSON.stringify({ convert: config })}\n`);
+          return { data: { value: 'converted' } };
+        }
         const email = name === 'user-for' ? config.claim : config.email;
         appendFileSync(join(__dirname, 'asked.jsonl'), `${JSON.stringify(name === 'user-for' ? { userFor: email } : { email })}\n`);
         if (email === 'broken@acme.com') throw new Error('the directory refused this address');
