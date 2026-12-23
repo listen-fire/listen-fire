@@ -536,6 +536,12 @@ pub(crate) fn scoped_at(landing: &Binding) -> Scoped {
 pub(crate) struct MemberGate {
     member_type: String,
     declared_target: String,
+    /// The hop's WHERE with the literal tests that select the member moved
+    /// first, where they are not first already: what a record not stamped as
+    /// the member is tested by. The checker types the alias as the member for
+    /// the whole WHERE, so a record of another member must fail the selecting
+    /// test before any other part reads it as the member.
+    selecting_first: Option<Expression>,
 }
 
 /// `hopMemberGate`: a record of another member than the one a WHERE
@@ -554,16 +560,40 @@ fn selection(filter: &Expression, step: &EdgeStep, origin: &Landed) -> Option<Me
         .read_as()
         .and_then(|from| schema.positions.get(&from)?.edges.get(&step.edge_type_id).map(|e| e.target.clone()))
         .or_else(|| schema.collections.get(&step.edge_type_id).map(|c| c.target.clone()))?;
-    let member = movement_checker::types::pinned_member::selected_member(schema, &declared, filter)?.member?;
-    Some(MemberGate { member_type: member, declared_target: declared })
+    let (selected, tests) = movement_checker::types::pinned_member::selected_by(schema, &declared, filter)?;
+    let member = selected.member?;
+    Some(MemberGate { member_type: member, declared_target: declared, selecting_first: selecting_first(filter, &tests) })
+}
+
+/// `filter`'s top level AND with `tests`, conjuncts of it, first; None where
+/// they lead it already (or there are none). For a pure filter a top level
+/// AND is the same test in any order; only what is read before a false part
+/// changes.
+fn selecting_first(filter: &Expression, tests: &[&Expression]) -> Option<Expression> {
+    let conjuncts = crate::unique::and_conjuncts(filter);
+    let is_test = |conjunct: &&Expression| tests.iter().any(|test| std::ptr::eq(*test, *conjunct));
+    if conjuncts.iter().take(tests.len()).all(is_test) {
+        return None;
+    }
+    let (first, rest): (Vec<&Expression>, Vec<&Expression>) = conjuncts.into_iter().partition(is_test);
+    let operands = first.into_iter().chain(rest).cloned().collect();
+    Some(Expression::Logical { op: movement_parser::lowering::expression::LogicalOp::And, operands })
 }
 
 impl MemberGate {
-    pub(crate) fn admits(&self, schema: Option<&InstanceSchema>, landed: &Js) -> bool {
+    /// The WHERE `written` a record the hop reached is tested by, None where
+    /// the gate drops it: a record stamped as another member is dropped; one
+    /// stamped as the member is tested as written; one with no stamp, or
+    /// stamped as the type the edge lands on, is tested with the selecting
+    /// tests first. A selection the host's narrowing made names no test, so
+    /// such a record is tested as written.
+    pub(crate) fn where_for<'w>(&'w self, schema: Option<&InstanceSchema>, landed: &Js, written: &'w Expression) -> Option<&'w Expression> {
+        let not_known = || Some(self.selecting_first.as_ref().unwrap_or(written));
         match stamped_position_name(schema, landed) {
-            None => true,
-            Some(stamped) if stamped == self.declared_target => true,
-            Some(stamped) => stamped == self.member_type,
+            None => not_known(),
+            Some(stamped) if stamped == self.declared_target => not_known(),
+            Some(stamped) if stamped == self.member_type => Some(written),
+            Some(_) => None,
         }
     }
 }
@@ -1496,12 +1526,7 @@ impl Run<'_> {
     /// own WHERE holds of the path it ends.
     async fn settles(&self, deciding: &Deciding<'_>, step: &EdgeStep, landed: &Rc<Landed>, span: &Js) -> Result<bool, Failure> {
         let binding = Binding::Landed(landed.clone());
-        if let Some((gate, read)) = deciding.gate
-            && !gate.admits(read.graph.schema.as_ref(), &landed.position())
-        {
-            return Ok(false);
-        }
-        if !self.hop_keeps_binding(step, &binding, deciding.at, span).await? {
+        if !self.gated_keeps_binding(step, deciding.gate, &binding, deciding.at, span).await? {
             return Ok(false);
         }
         let Some(where_) = deciding.where_ else { return Ok(true) };
@@ -1561,9 +1586,13 @@ impl Run<'_> {
         scope: &Rc<Scope>,
         span: &Js,
     ) -> Result<bool, Failure> {
-        if gate.is_some_and(|gate| !gate.admits(read.graph.schema.as_ref(), &position)) {
-            return Ok(false);
-        }
+        let filter = match (gate, step.expression_filter.as_deref()) {
+            (Some(gate), Some(written)) => match gate.where_for(read.graph.schema.as_ref(), &position, written) {
+                Some(filter) => Some(filter),
+                None => return Ok(false),
+            },
+            (_, written) => written,
+        };
         let edge_properties = match get(item, "edgeProperties") {
             Js::Undefined => None,
             properties => Some(properties),
@@ -1571,7 +1600,7 @@ impl Run<'_> {
         let landed = Rc::new(Landed::new(position, edge_properties, read.clone()));
         landed.declare(landing.map(str::to_string));
         landed.carry(Carried::of_item(item));
-        if let Some(filter) = step.expression_filter.as_deref()
+        if let Some(filter) = filter
             && !self.hop_keeps(filter, step, landed.clone(), scope, span).await?
         {
             return Ok(false);

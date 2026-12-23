@@ -10,7 +10,9 @@
 //! `selected_member` is that order, once: the checker types the hop by it,
 //! and the engine reads the hop's records by it and drops another member's
 //! record by it, so the three cannot disagree about which member a WHERE
-//! chose.
+//! chose. The checker types the alias as the member for the whole WHERE, in
+//! any order, so the engine tests the literal that pins it first on a record
+//! not stamped as the member (`selected_by` names that test).
 //!
 //! The question "which members admit this written text in this field" is
 //! `admitting`'s, here and wherever a value that is one of several records is
@@ -25,7 +27,7 @@
 use movement_parser::catalog::types::{DiscriminatedWriteShape, InstanceSchema};
 use movement_parser::lowering::expression::Expression;
 
-use super::event_address::conjunct_pins;
+use super::event_address::conjunct_pins_at;
 use super::field::{Ty, is_maybe_absent, strip_absent};
 use super::position::{Position, lookup_property_type};
 use super::unions::{join_positions, residual_union};
@@ -88,26 +90,38 @@ pub struct Selected {
 /// (`pinned_member`). `None` where it selects nothing: the hop lands on
 /// `declared`.
 pub fn selected_member(schema: &InstanceSchema, declared: &str, filter: &Expression) -> Option<Selected> {
+    selected_by(schema, declared, filter).map(|(selected, _)| selected)
+}
+
+/// `selected_member`, with the conjuncts of `filter` that select it: the
+/// literal tests that pin the member, in the order written. None where the
+/// host's narrowing selects: the engine has no test of its own to apply.
+pub fn selected_by<'f>(schema: &InstanceSchema, declared: &str, filter: &'f Expression) -> Option<(Selected, Vec<&'f Expression>)> {
     let key = movement_parser::catalog::helpers::refinement_key(declared, &serde_json::to_value(filter).ok()?);
     let filed = |table: &Option<movement_parser::catalog::types::JsMap<String>>| table.as_ref().and_then(|table| table.get(&key)).cloned();
     let described = |name: &String| schema.positions.contains_key(name) || schema.unions.as_ref().is_some_and(|unions| unions.contains_key(name));
     if let Some(reads_as) = filed(&schema.refinements).filter(described) {
-        return Some(Selected { reads_as, member: filed(&schema.selected_members) });
+        return Some((Selected { reads_as, member: filed(&schema.selected_members) }, Vec::new()));
     }
-    pinned_member(schema, declared, filter).map(|member| Selected { reads_as: member.clone(), member: Some(member) })
+    pinned_by(schema, declared, filter).map(|(member, tests)| (Selected { reads_as: member.clone(), member: Some(member) }, tests))
 }
 
 /// The position of the member `filter` pins a hop landing on `declared` to.
 pub fn pinned_member(schema: &InstanceSchema, declared: &str, filter: &Expression) -> Option<String> {
+    pinned_by(schema, declared, filter).map(|(member, _)| member)
+}
+
+/// `pinned_member`, with the conjuncts that pin it.
+fn pinned_by<'f>(schema: &InstanceSchema, declared: &str, filter: &'f Expression) -> Option<(String, Vec<&'f Expression>)> {
     let discriminated = discriminated_shape(schema, declared)?;
-    let mut literals = conjunct_pins(filter).into_iter().filter(|(key, _)| *key == discriminated.discriminant).map(|(_, literal)| literal);
-    let literal = literals.next()?;
-    if literals.any(|other| other != literal) {
+    let pins: Vec<_> = conjunct_pins_at(filter).into_iter().filter(|(_, key, _)| *key == discriminated.discriminant).collect();
+    let (_, _, literal) = pins.first()?;
+    if pins.iter().any(|(_, _, other)| other != literal) {
         return None;
     }
     let variants = discriminated.variants.iter().map(|(value, variant)| (variant, Some(Ty::Enum { options: vec![value.clone()], open: None })));
-    let member = admitting(variants, &literal, true)?.into_iter().next()?.position.clone()?;
-    schema.positions.contains_key(&member).then_some(member)
+    let member = admitting(variants, literal, true)?.into_iter().next()?.position.clone()?;
+    schema.positions.contains_key(&member).then(|| (member, pins.iter().map(|(conjunct, _, _)| *conjunct).collect()))
 }
 
 /// The write shape that says which value picks which member of `position`.

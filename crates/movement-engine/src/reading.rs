@@ -544,6 +544,24 @@ impl Run<'_> {
     /// naming the record, scoped at it.
     pub(crate) async fn hop_keeps_binding(&self, step: &EdgeStep, landed: &Binding, scope: &Rc<Scope>, span: &Js) -> Result<bool, Failure> {
         let Some(filter) = step.expression_filter.as_deref() else { return Ok(true) };
+        self.where_keeps_binding(step, filter, landed, scope, span).await
+    }
+
+    /// `hop_keeps_binding` behind the hop's member gate, for a record a
+    /// module answered: dropped where the gate drops it, else tested by the
+    /// WHERE the gate gives it (`MemberGate::where_for`).
+    pub(crate) async fn gated_keeps_binding(&self, step: &EdgeStep, gate: Option<&(crate::traverse::MemberGate, Rc<crate::traverse::Read>)>, landed: &Binding, scope: &Rc<Scope>, span: &Js) -> Result<bool, Failure> {
+        let (Some((gate, read)), Binding::Landed(record), Some(written)) = (gate, landed, step.expression_filter.as_deref()) else {
+            return self.hop_keeps_binding(step, landed, scope, span).await;
+        };
+        match gate.where_for(read.graph.schema.as_ref(), &record.position(), written) {
+            Some(filter) => self.where_keeps_binding(step, filter, landed, scope, span).await,
+            None => Ok(false),
+        }
+    }
+
+    /// `filter`, a hop's WHERE, over a record in hand.
+    async fn where_keeps_binding(&self, step: &EdgeStep, filter: &Expression, landed: &Binding, scope: &Rc<Scope>, span: &Js) -> Result<bool, Failure> {
         let at = match &step.alias {
             Some(alias) => {
                 let child = scope.child();
@@ -666,12 +684,7 @@ impl Run<'_> {
                     cut = cut.or(stepped.cut);
                     let mut kept = Vec::new();
                     for landed in stepped.reached {
-                        if let (Some((gate, read)), Binding::Landed(l)) = (&gate, &landed)
-                            && !gate.admits(read.graph.schema.as_ref(), &l.position())
-                        {
-                            continue;
-                        }
-                        if self.hop_keeps_binding(step, &landed, &at, span).await? {
+                        if self.gated_keeps_binding(step, gate.as_ref(), &landed, &at, span).await? {
                             self.hold_one(&held, step)?;
                             kept.push(landed);
                         }

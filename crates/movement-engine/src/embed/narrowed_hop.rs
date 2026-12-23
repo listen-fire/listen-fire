@@ -70,7 +70,10 @@ fn schema_with(filed: Json) -> Json {
 }
 
 fn catalog_with(filed: Json) -> Catalog {
-    let schema = schema_with(filed);
+    catalog_of(schema_with(filed))
+}
+
+fn catalog_of(schema: Json) -> Catalog {
     let json = json!({
         "adapters": { "affinity": { "constructionArgs": [], "canFire": true, "schemas": { "": schema } } },
         "credentials": {},
@@ -98,19 +101,26 @@ struct Affinity {
     companies: usize,
     stamp: &'static str,
     portfolio: bool,
+    /// More entries, answered before the Deals entry: none holds a company.
+    others: Vec<Data>,
     calls: Vec<(String, Data)>,
 }
 
 impl Affinity {
     fn new(companies: usize) -> Affinity {
-        Affinity { companies, stamp: DEALS, portfolio: false, calls: Vec::new() }
+        Affinity { companies, stamp: DEALS, portfolio: false, others: Vec::new(), calls: Vec::new() }
     }
 
     fn entries(&self) -> Data {
-        let entry = |id: &str, list: &str| Data::map([("position", position(self.stamp, id, Data::map([("listName", Data::text(list)), ("Status", Data::text("Open"))])))]);
+        let entry = |id: &str, list: &str| other_entry(id, self.stamp, Data::map([("listName", Data::text(list)), ("Status", Data::text("Open"))]));
         let portfolio = self.portfolio.then(|| entry("portfolio-1", "Portfolio"));
-        Data::List(portfolio.into_iter().chain([entry("deals-1", "Master Deals List")]).collect())
+        Data::List(portfolio.into_iter().chain(self.others.iter().cloned()).chain([entry("deals-1", "Master Deals List")]).collect())
     }
+}
+
+/// An entry the module answers, stamped `stamp`, with `data`.
+fn other_entry(id: &str, stamp: &str, data: Data) -> Data {
+    Data::map([("position", position(stamp, id, data))])
 }
 
 impl Adapters for Affinity {
@@ -124,7 +134,7 @@ impl Adapters for Affinity {
         let edge = call.args.get("fieldId").and_then(Data::as_text).unwrap_or_default().to_string();
         ready(Ok(match call.method.as_str() {
             "getRelated" if edge == "List Entries" => AdapterReply::ok(self.entries()),
-            "getRelated" if call.args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("recordId")).and_then(Data::as_text) == Some("portfolio-1") => AdapterReply::ok(Data::List(Vec::new())),
+            "getRelated" if call.args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("recordId")).and_then(Data::as_text).is_some_and(|id| id.starts_with("portfolio")) => AdapterReply::ok(Data::List(Vec::new())),
             "getRelated" => AdapterReply::ok(Data::List(
                 ["Veltha", "Second"][..self.companies].iter().map(|name| Data::map([("position", position("Organization", &format!("org-{name}"), Data::map([("Name", Data::text(*name))])))])).collect(),
             )),
@@ -243,6 +253,22 @@ fn an_entry_of_another_list_stamped_as_the_general_type_does_not_fail_the_run() 
     assert_eq!(ran_against(read, truthful, catalog()).0, Ok(json!("Open")));
 }
 
+/// The checker types the hop's alias as the member for the whole WHERE, in
+/// any order, so the engine tests the pin first wherever it is written: the
+/// Portfolio entry is dropped before the step off it, and the run asks the
+/// module exactly what it asks with the pin written first.
+#[test]
+fn the_pin_written_last_is_tested_first() {
+    let truthful = || Affinity { stamp: ENTRY, portfolio: true, ..Affinity::new(1) };
+    let first = "  v = only(o-[le:`List Entries` WHERE le.listName == \"Master Deals List\" AND le-[:Company]->.Name == \"Veltha\"]->)?.Status\n";
+    let last = "  v = only(o-[le:`List Entries` WHERE le-[:Company]->.Name == \"Veltha\" AND le.listName == \"Master Deals List\"]->)?.Status\n";
+    let (pin_first, first_calls) = ran_against(first, truthful(), catalog());
+    let (pin_last, last_calls) = ran_against(last, truthful(), catalog());
+    assert_eq!(pin_last, Ok(json!("Open")));
+    assert_eq!(pin_last, pin_first);
+    assert_eq!(last_calls, first_calls);
+}
+
 /// The hop of `hop_where` off an organisation: its WHERE as the engine runs it.
 fn filter_of(hop_where: &str) -> movement_parser::lowering::expression::Expression {
     let hop = format!("-[le:`List Entries` WHERE {hop_where}]->");
@@ -314,4 +340,168 @@ fn a_host_narrowing_to_a_union_is_read_as_the_union() {
     let filed = || catalog_with(filed(pinned, "Deal or Pipeline", None));
     assert_eq!(ran_against(&read, Affinity::new(2), filed()).0, Ok(json!(true)));
     assert_eq!(ran_against(&read, Affinity::new(1), filed()).0, Ok(json!(false)));
+}
+
+/// The hop off an organisation with `rest`, then the pin, joined by AND.
+fn pin_last(rest: &str) -> String {
+    format!("  v = only(o-[le:`List Entries` WHERE {rest} AND le.listName == \"Master Deals List\"]->)?.Status\n")
+}
+
+fn pin_first(rest: &str) -> String {
+    format!("  v = only(o-[le:`List Entries` WHERE le.listName == \"Master Deals List\" AND {rest}]->)?.Status\n")
+}
+
+const COMPANY_IS_VELTHA: &str = "le-[:Company]->.Name == \"Veltha\"";
+
+/// What the run asked of the record `id`, in order: each call's method and field.
+fn asked(calls: &[(String, Data)], id: &str) -> Vec<String> {
+    let of = |args: &Data| args.get("position").and_then(|p| p.get("identity")).and_then(|i| i.get("recordId")).and_then(Data::as_text).map(str::to_string);
+    calls
+        .iter()
+        .filter(|(_, args)| of(args).as_deref() == Some(id))
+        .map(|(method, args)| format!("{method} {}", args.get("fieldId").and_then(Data::as_text).unwrap_or_default()))
+        .collect()
+}
+
+/// An entry stamped as the member is tested by the WHERE as written: the
+/// pin is read where it stands, after the step, once.
+#[test]
+fn an_entry_stamped_as_the_member_is_tested_as_written() {
+    let (written, calls) = ran_against(&pin_last(COMPANY_IS_VELTHA), Affinity::new(1), catalog());
+    assert_eq!(written, Ok(json!("Open")));
+    assert_eq!(asked(&calls, "deals-1")[..2], ["getRelated Company", "getFieldValue listName"]);
+}
+
+/// An entry stamped as another member is dropped before its WHERE reads it.
+#[test]
+fn an_entry_stamped_as_another_member_is_dropped_unread() {
+    let portfolio = other_entry("portfolio-1", "List Entry — Portfolio", Data::map([("listName", Data::text("Portfolio"))]));
+    let (written, calls) = ran_against(&pin_last(COMPANY_IS_VELTHA), Affinity { others: vec![portfolio], ..Affinity::new(1) }, catalog());
+    assert_eq!(written, Ok(json!("Open")));
+    assert_eq!(asked(&calls, "portfolio-1"), Vec::<String>::new());
+}
+
+/// An entry with no stamp the schema knows is kept by the pin alone: one
+/// whose list is the pinned one is read as the member, and held to the
+/// member's count; one of another list, or with no list, null or absent, is
+/// dropped after the one read of its list, never an error.
+#[test]
+fn an_entry_with_no_stamp_is_kept_by_the_pin() {
+    let unstamped = |companies| Affinity { stamp: "entry", ..Affinity::new(companies) };
+    assert_eq!(ran_against(&pin_last(COMPANY_IS_VELTHA), unstamped(1), catalog()).0, Ok(json!("Open")));
+    let two = ran_against(&pin_last(COMPANY_IS_VELTHA), unstamped(2), catalog()).0;
+    assert!(two.as_ref().is_err_and(|e| e.contains("answered 2 records") && e.contains("exactly one record")), "{two:?}");
+    let others = vec![
+        other_entry("portfolio-1", "entry", Data::map([("listName", Data::text("Portfolio"))])),
+        other_entry("portfolio-2", ENTRY, Data::map([("listName", Data::Null)])),
+        other_entry("portfolio-3", "entry", Data::map([("Status", Data::text("Open"))])),
+    ];
+    let (written, calls) = ran_against(&pin_last(COMPANY_IS_VELTHA), Affinity { others, ..Affinity::new(1) }, catalog());
+    assert_eq!(written, Ok(json!("Open")));
+    for id in ["portfolio-1", "portfolio-2", "portfolio-3"] {
+        assert_eq!(asked(&calls, id), ["getFieldValue listName"], "{id}");
+    }
+}
+
+/// A host's narrowing to a union names no member, so no gate: every entry
+/// reaches the WHERE as written, read as the union, and a step off one holds
+/// any number of records, as the checker types it.
+#[test]
+fn a_host_narrowing_to_a_union_with_the_pin_last_does_not_fail_the_run() {
+    let hop_where = "List.includes(le-[:Company]->.Name, \"Veltha\") AND le.listName == \"Master Deals List\"";
+    let read = format!("  v = only(o-[le:`List Entries` WHERE {hop_where}]->)?.Status\n");
+    let truthful = Affinity { stamp: ENTRY, portfolio: true, ..Affinity::new(1) };
+    assert_eq!(ran_against(&read, truthful, catalog_with(filed(hop_where, "Deal or Pipeline", None))).0, Ok(json!("Open")));
+}
+
+/// The tests that select a member are the literal ones at the top level of
+/// the WHERE's AND, wherever written; none inside OR or NOT, and none where
+/// the host's narrowing selects.
+#[test]
+fn the_tests_that_select_a_member() {
+    use movement_checker::types::pinned_member::selected_by;
+    let schema = |filed: Json| -> movement_parser::catalog::types::InstanceSchema { serde_json::from_value(schema_with(filed)).unwrap() };
+    let tests = |filed: Json, hop_where: &str| {
+        let filter = filter_of(hop_where);
+        selected_by(&schema(filed), ENTRY, &filter).map(|(selected, tests)| (selected.member, tests.into_iter().cloned().collect::<Vec<_>>()))
+    };
+    let pin = filter_of("le.listName == \"Master Deals List\"");
+    let deals = Some(DEALS.to_string());
+    assert_eq!(tests(json!({}), &format!("{COMPANY_IS_VELTHA} AND le.listName == \"Master Deals List\"")), Some((deals.clone(), vec![pin.clone()])));
+    assert_eq!(tests(json!({}), &format!("le.listName == \"Master Deals List\" AND {COMPANY_IS_VELTHA}")), Some((deals.clone(), vec![pin.clone()])));
+    assert_eq!(tests(json!({}), "le.listName == \"Master Deals List\" AND le.Status == \"Open\" AND le.listName == \"Master Deals List\""), Some((deals.clone(), vec![pin.clone(), pin])));
+    assert_eq!(tests(json!({}), "le.listName == \"Master Deals List\" || le.listName == \"Pipeline\""), None);
+    assert_eq!(tests(json!({}), "NOT (le.listName != \"Master Deals List\")"), None);
+    assert_eq!(tests(json!({}), "le.Status == \"Open\" AND NOT (le.listName == \"Portfolio\")"), None);
+    let open = "le.listName IN [\"Master Deals List\"]";
+    assert_eq!(tests(filed(open, DEALS, Some(DEALS)), open), Some((deals, Vec::new())));
+}
+
+/// The pin written twice, once after the step: moving the pins first asks
+/// the module no more than the WHERE as written does. An entry the pin drops
+/// is asked its list once; the Deals entry is asked the same calls as the
+/// WHERE as written asks of an entry stamped as the member, in another order.
+#[test]
+fn moving_the_pin_first_adds_no_call() {
+    let hop_where = format!("le.listName == \"Master Deals List\" AND {COMPANY_IS_VELTHA} AND le.listName == \"Master Deals List\"");
+    let read = format!("  v = only(o-[le:`List Entries` WHERE {hop_where}]->)?.Status\n");
+    let (moved, moved_calls) = ran_against(&read, Affinity { stamp: ENTRY, portfolio: true, ..Affinity::new(1) }, catalog());
+    let (as_written, written_calls) = ran_against(&read, Affinity { portfolio: true, ..Affinity::new(1) }, catalog());
+    assert_eq!(moved, Ok(json!("Open")));
+    assert_eq!(moved, as_written);
+    assert_eq!(asked(&moved_calls, "portfolio-1"), ["getFieldValue listName"]);
+    let sorted = |mut calls: Vec<String>| {
+        calls.sort();
+        calls
+    };
+    assert_eq!(asked(&written_calls, "deals-1")[..3], ["getFieldValue listName", "getRelated Company", "getFieldValue listName"]);
+    assert_eq!(sorted(asked(&moved_calls, "deals-1")), sorted(asked(&written_calls, "deals-1")));
+}
+
+/// Where the module filters by the pinned field itself, the WHERE it is sent
+/// is the one written, and the answer and the calls are those of the pin
+/// written first, but for the order of the sent WHERE's parts.
+#[test]
+fn a_where_the_module_applies_is_sent_as_written() {
+    let mut schema = schema_with(json!({}));
+    schema["positions"]["Organization"]["edges"]["List Entries"]["capability"] = json!({ "filter": "native", "supportsLimit": false });
+    let rest = "le.Status == \"Open\"";
+    let truthful = || Affinity { stamp: ENTRY, portfolio: true, ..Affinity::new(1) };
+    let (last, last_calls) = ran_against(&pin_last(rest), truthful(), catalog_of(schema.clone()));
+    let (first, first_calls) = ran_against(&pin_first(rest), truthful(), catalog_of(schema));
+    assert_eq!(last, Ok(json!("Open")));
+    assert_eq!(last, first);
+    let methods = |calls: &[(String, Data)]| calls.iter().map(|(method, _)| method.clone()).collect::<Vec<_>>();
+    assert_eq!(methods(&last_calls), methods(&first_calls));
+    let sent = |calls: &[(String, Data)]| {
+        let (_, args) = calls.iter().find(|(_, args)| args.get("fieldId").and_then(Data::as_text) == Some("List Entries")).unwrap();
+        let tested = args.get("where").map(Data::to_json).unwrap_or(Json::Null);
+        tested["operands"].as_array().unwrap().iter().map(|test| test["left"]["propertyTypeId"].clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(sent(&last_calls), [json!("Status"), json!("listName")]);
+    assert_eq!(sent(&first_calls), [json!("listName"), json!("Status")]);
+}
+
+/// A host's narrowing to one member names no test the engine can apply, so
+/// only the stamp tells another member's entry apart: one stamped as another
+/// member is dropped before the step. (One stamped as the general type is
+/// not: the open case in the report of this fix.)
+#[test]
+fn a_host_narrowing_drops_an_entry_stamped_as_another_member() {
+    let hop_where = "le-[:Company]->.Name == \"Veltha\" AND le.listName IN [\"Master Deals List\"]";
+    let read = format!("  v = only(o-[le:`List Entries` WHERE {hop_where}]->)?.Status\n");
+    let portfolio = other_entry("portfolio-1", "List Entry — Portfolio", Data::map([("listName", Data::text("Portfolio"))]));
+    let (written, calls) = ran_against(&read, Affinity { others: vec![portfolio], ..Affinity::new(1) }, catalog_with(filed(hop_where, DEALS, Some(DEALS))));
+    assert_eq!(written, Ok(json!("Open")));
+    assert_eq!(asked(&calls, "portfolio-1"), Vec::<String>::new());
+}
+
+/// An EXISTS over the hop tests the pin first too, as its records arrive
+/// and as it keeps them for a hop after it.
+#[test]
+fn an_exists_tests_the_pin_written_last_first() {
+    let truthful = || Affinity { stamp: ENTRY, portfolio: true, ..Affinity::new(1) };
+    let hop = format!("o-[le:`List Entries` WHERE {COMPANY_IS_VELTHA} AND le.listName == \"Master Deals List\"]->");
+    assert_eq!(ran_against(&format!("  v = exists({hop})\n"), truthful(), catalog()).0, Ok(json!(true)));
+    assert_eq!(ran_against(&format!("  v = exists({hop}-[:Company]->)\n"), truthful(), catalog()).0, Ok(json!(true)));
 }

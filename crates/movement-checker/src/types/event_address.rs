@@ -52,7 +52,12 @@ fn collect_pins(expr: &Expression, into: &mut Vec<(String, String)>) -> bool {
 /// The `` `key` == "literal" `` conjuncts of a WHERE, in the order written,
 /// beside whatever else it tests: each holds of every record the WHERE admits.
 pub fn conjunct_pins(filter: &Expression) -> Vec<(String, String)> {
-    conjuncts(filter).into_iter().filter_map(pin_of).collect()
+    conjunct_pins_at(filter).into_iter().map(|(_, key, literal)| (key, literal)).collect()
+}
+
+/// `conjunct_pins`, each with the conjunct of `filter` that states it.
+pub fn conjunct_pins_at(filter: &Expression) -> Vec<(&Expression, String, String)> {
+    conjuncts(filter).into_iter().filter_map(|conjunct| pin_of(conjunct).map(|(key, literal)| (conjunct, key, literal))).collect()
 }
 
 /// A WHERE's top-level `AND`s, flattened.
