@@ -501,3 +501,37 @@ fn a_wait_in_a_closure_written_in_place_counts_through_an_alias() {
     let never = "function go() {\n  h = () => {\n    await sleep(1d)\n  }\n}\n";
     assert_eq!(effects(never, CURRENCY_CATALOG, "go")["suspends"], json!(true), "written in place and never called, as a write is counted");
 }
+/// A chat whose messages a run may wait on, and two plugins of one package
+/// a wait's `WHERE` may call, which the host judges: one declares a write,
+/// one declares nothing.
+fn judging_catalog() -> String {
+    let schema = json!({
+        "positions": { "Message": { "properties": { "Text": "text" }, "edges": {} } },
+        "collections": { "Messages": { "target": "Message" } },
+        "writableRoots": {}
+    });
+    let judge = |effects: Option<Json>| {
+        let mut plugin = json!({ "args": ["t"], "priced": false, "requiredArgs": ["t"], "argTypes": { "t": "text" }, "output": { "kind": "value", "type": "boolean" }, "package": "@test/judge" });
+        if let Some(effects) = effects {
+            plugin["effects"] = effects;
+        }
+        plugin
+    };
+    json!({
+        "adapters": { "chat": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } },
+        "credentials": {},
+        "plugins": { "writes_ledger": judge(Some(json!({ "writes": ["ledger"] }))), "says_nothing": judge(None) }
+    })
+    .to_string()
+}
+
+#[test]
+fn a_plugin_called_in_a_wait_s_where_counts() {
+    let catalog = judging_catalog();
+    let source = |member: &str| format!("import {{ `@test/judge` as j }} from plugins\nimport {{ chat }} from adapters\nc = connect chat\n\nfunction f() {{\n  a = await c-[m:Messages WHERE j.{member}(m.Text)]->\n}}\n");
+    let writes = effects(&source("writesLedger"), &catalog, "f");
+    assert_eq!(writes["writes"], json!(["ledger"]), "a plugin that declares a write: {writes}");
+    let unknown = effects(&source("saysNothing"), &catalog, "f");
+    assert_eq!(unknown["complete"], json!(false), "a plugin that declares nothing: {unknown}");
+}
+

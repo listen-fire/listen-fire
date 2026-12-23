@@ -1615,8 +1615,13 @@ impl Checker<'_> {
                 }
                 MExpr::Member { object, property, .. } => match self.package_member_callee(callee, scope) {
                     // A pure one is the host's to judge in a WHERE it judges,
-                    // and any other is refused there by the purity rule.
-                    Some(member) if judged => self.note_callee(&member, at_.start_of(*at), scope),
+                    // and any other is refused there by the purity rule. The
+                    // host runs it for the function, so what it declares is
+                    // the function's.
+                    Some(member) if judged => {
+                        self.note_callee(&member, at_.start_of(*at), scope);
+                        self.record_callable_named(&member, at_.span_of(*at), scope);
+                    }
                     Some(member) => self.check_call_in_expression(expr, &member, args, at_, scope),
                     None => {
                         match object.as_ref() {
