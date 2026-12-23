@@ -315,3 +315,16 @@ fn text_that_is_not_ascii_before_the_call_in_a_where_does_not_move_its_text() {
     let said = about_the_call(&waiting("i.Note == \"é\" AND convert({ amount: 1, base: \"é\", target: \"USD\", date: Date.today(\"UTC\") }) >= 5"));
     assert_eq!(said, vec![record_said("convert(1, \"é\", \"USD\", Date.today(\"UTC\"))")]);
 }
+
+/// An error inside a record's own member is not dropped when the call is
+/// told to be written by position: it is told beside it, as it is once the
+/// call is written by position.
+#[test]
+fn an_error_inside_the_record_is_told_beside_the_one_diagnostic() {
+    let inside = check("convert({ amount: nope, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })").said;
+    assert_eq!(inside.len(), 2, "{inside:?}");
+    assert_eq!(inside[0].0, "MOV_THROUGH_ARG_MISSING");
+    assert_eq!(inside[1].0, "MOV_NAME_UNRESOLVED");
+    let by_position = check("convert(nope, \"PLN\", \"USD\", Date.today(\"UTC\"))").said;
+    assert_eq!(by_position.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["MOV_NAME_UNRESOLVED"]);
+}
