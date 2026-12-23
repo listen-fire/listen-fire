@@ -27,7 +27,6 @@ pub struct ArgsTo<'a> {
     pub callee: &'a str,
     pub params: Option<&'a [ClosureParam]>,
     pub wire: bool,
-    pub fields: Option<&'a crate::families::extraction::ThroughFields>,
 }
 
 /// `ArgFit`: whose argument this is, the parameter it binds, and its place.
@@ -39,9 +38,6 @@ pub struct ArgFit<'a> {
     /// The callee is a plugin's function: its arguments cross to a module
     /// (`hold_at_the_wire`).
     pub wire: bool,
-    /// The fields of a `through [ … ]` stage's extraction, which its
-    /// arguments read.
-    pub fields: Option<&'a crate::families::extraction::ThroughFields>,
     /// Who makes the call and what it hands, where no author wrote a call:
     /// a collection op hands each member to its function.
     pub caller: Option<ArgCaller>,
@@ -200,7 +196,7 @@ impl Checker<'_> {
                 let name = arg.name().or_else(|| params.get(index).map(|p| p.name.as_str()))?;
                 params.iter().find(|p| p.name == name)
             });
-            let fit = ArgFit { callee: to.callee, param, index, positional: arg.name().is_none(), wire: to.wire, fields: to.fields, caller: None };
+            let fit = ArgFit { callee: to.callee, param, index, positional: arg.name().is_none(), wire: to.wire, caller: None };
             handed.push(self.check_call_arg(&fit, arg, scope));
         }
         handed
@@ -318,7 +314,7 @@ impl Checker<'_> {
     fn check_expr_arg(&mut self, fit: &ArgFit, expr: &ExprSlot, scope: ScopeId) -> Option<Handed> {
         // The options record is held member by member (`refuse_options_at_the_wire`).
         let held_takes = (fit.wire && !fit.param.is_some_and(|param| param.optional)).then(|| crate::families::plugin_calls::held_takes(fit.param.and_then(|param| param.plane.field.as_ref())));
-        let typed = self.check_expr_slot_with(expr, scope, crate::checker::SlotOptions { held_takes, fields: fit.fields, ..crate::checker::SlotOptions::default() });
+        let typed = self.check_expr_slot_with(expr, scope, crate::checker::SlotOptions { held_takes, ..crate::checker::SlotOptions::default() });
         let arg_type = self.bare_slot_position_type(expr, scope);
         let handed = Handed {
             record: crate::binding_types::held_record_of(arg_type.as_ref(), typed.ty.as_ref()),

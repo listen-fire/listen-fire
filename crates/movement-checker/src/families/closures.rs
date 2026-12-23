@@ -933,7 +933,6 @@ impl Checker<'_> {
                 index,
                 positional: true,
                 wire: false,
-                fields: None,
                 caller: Some(crate::families::arg_fit::ArgCaller { callee: callee.to_string(), argument: format!("{argument} '{spelling}' hands it") }),
             };
             let record = crate::types::field::record_in(ty).flatten();

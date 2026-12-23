@@ -50,7 +50,6 @@ fn stages_calls_and_annotations_say_what_the_typescript_says() {
         vec![
             // Under 5 the keyword itself is retired, its tree still checked.
             ("MOV_EXTRACT_KEYWORD_RETIRED", (10, 11), (14, 4)),
-            ("MOV_CALL_ARITY", (12, 14), (12, 42)),
             ("MOV_THROUGH_FORWARD_REF", (12, 21), (12, 27)),
             ("MOV_UNKNOWN_TYPE_NAME", (13, 5), (13, 28)),
             ("MOV_EXTRACT_CONFIG", (15, 44), (15, 87)),

@@ -250,24 +250,17 @@ impl Checker<'_> {
         shape
     }
 
-    /// `checkPluginCall`: one `through` stage — a plugin, called on what the
-    /// extraction feeds it and the arguments written, checked as a call of
-    /// its function is, its arguments reading the extraction's fields.
+    /// `checkPluginCall`: one `through` stage of the retired keyword. The
+    /// plugin must be a plugin, and the names its arguments read must exist
+    /// by the stage's order; the call itself is not judged, because the
+    /// keyword is refused whole (MOV_EXTRACT_KEYWORD_RETIRED) and a plugin is
+    /// called as a function everywhere else.
     fn check_plugin_stage(&mut self, plugin: &PluginCall, scope: ScopeId, fields: &ThroughFields) {
         let function = match self.scopes.resolve(scope, &plugin.plugin) {
             Resolution::Found(id) => {
                 let symbol = self.scopes.symbol(id);
                 if symbol.kind == SymbolKind::Plugin {
-                    self.plugin_function(id, &plugin.plugin).map(|mut function| {
-                        // The extraction feeds the leading inputs (the record,
-                        // then each fed one); the stage writes the rest.
-                        let fed = self.catalog.plugin(self.plugin_name_of(id, &plugin.plugin)).map_or(0, |spec| {
-                            let signature = spec.signature();
-                            usize::from(signature.extracted_record) + spec.fed_args.iter().flatten().filter(|fed| fed.required == Some(true)).count()
-                        });
-                        function.params.drain(..fed.min(function.params.len()));
-                        function
-                    })
+                    self.plugin_function(id, &plugin.plugin)
                 } else {
                     let kind = symbol.kind.describe();
                     self.report(
@@ -292,15 +285,10 @@ impl Checker<'_> {
         if let Some(crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. }) = function.as_ref().map(|function| &function.origin) {
             self.absorb_suspend(effects.suspend == Some(true));
         }
-        let positional = plugin.positional.iter().map(|slot| movement_parser::ast::CallArg::Expr { name: None, expr: slot.clone() });
-        let named = plugin.args.iter().map(|arg| movement_parser::ast::CallArg::Expr { name: Some(arg.name.clone()), expr: arg.value.clone() });
-        let call = movement_parser::ast::CallStatement { callee: plugin.plugin.clone(), args: positional.chain(named).collect(), expression: None, span: plugin.span };
-        let params = function.as_ref().map(|function| function.params.as_slice());
-        self.note_arg_order(&call.args, params);
-        let held = params.filter(|params| self.report_call_arity(&call, &[params], scope));
-        self.check_argument_bindings(&call.callee, &call.args, held, call.span, false);
-        let to = crate::families::arg_fit::ArgsTo { callee: &call.callee, params: held, wire: true, fields: Some(fields) };
-        self.check_call_args(&to, &call.args, scope);
+        let arguments = plugin.positional.iter().chain(plugin.args.iter().map(|arg| &arg.value));
+        for slot in arguments {
+            self.check_expr_slot_with(slot, scope, SlotOptions { fields: Some(fields), ..SlotOptions::default() });
+        }
     }
 }
 

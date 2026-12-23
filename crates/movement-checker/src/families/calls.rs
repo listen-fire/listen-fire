@@ -2249,7 +2249,7 @@ impl Checker<'_> {
         let judged_by_old = matches!(reach, Reach::Fired) && self.resume.is_some();
         let params = if judged_by_old || takes.by_position { None } else { takes.params };
         self.check_argument_bindings(&call.callee, &call.args, params.as_deref(), call.span, false);
-        let to = crate::families::arg_fit::ArgsTo { callee: &call.callee, params: params.as_deref(), wire: takes.wire, fields: None };
+        let to = crate::families::arg_fit::ArgsTo { callee: &call.callee, params: params.as_deref(), wire: takes.wire };
         let handed = self.check_call_args(&to, &call.args, scope);
         (value, handed)
     }
@@ -2274,7 +2274,7 @@ impl Checker<'_> {
             _ => None,
         };
         self.check_argument_bindings(movement, args, params.as_deref(), span, true);
-        let to = crate::families::arg_fit::ArgsTo { callee: movement, params: params.as_deref(), wire: false, fields: None };
+        let to = crate::families::arg_fit::ArgsTo { callee: movement, params: params.as_deref(), wire: false };
         self.check_call_args(&to, args, scope);
     }
 

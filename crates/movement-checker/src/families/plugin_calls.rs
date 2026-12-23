@@ -135,7 +135,7 @@ pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, (callee, spec)
 impl Checker<'_> {
     /// The plugin a callable symbol names, by its catalog name.
     pub fn plugin_spec_of(&self, id: SymbolId, written: &str) -> Option<PluginSpec> {
-        self.catalog.plugin(self.plugin_name_of(id, written)).map(|spec| spec.as_called())
+        self.catalog.plugin(self.plugin_name_of(id, written)).cloned()
     }
 
     pub(crate) fn plugin_name_of<'w>(&'w self, id: SymbolId, written: &'w str) -> &'w str {
@@ -165,7 +165,7 @@ impl Checker<'_> {
             }
             self.report_missing_arguments(&call.callee, &function.params, call.args.len(), span);
             for (index, arg) in call.args.into_iter().enumerate() {
-                let fit = ArgFit { callee: &call.callee, param: function.params.get(index), index, positional: true, wire: true, fields: None, caller: None };
+                let fit = ArgFit { callee: &call.callee, param: function.params.get(index), index, positional: true, wire: true, caller: None };
                 let raw = crate::families::filter_split::spell(&arg.written, call.seed.hop_alias());
                 let parsed = crate::families::plain_text::ParsedValue { e: arg.written, raw, scope, at: span, seed: Some(call.seed.clone()) };
                 let record = crate::types::field::record_in(arg.value.as_ref()).flatten();
