@@ -129,10 +129,7 @@ impl Checker<'_> {
                 }
                 PresenceProof::Field { path, .. } => {
                     let field = symbol.types.field.as_ref().filter(|_| symbol.types.pos.is_none());
-                    let member = match path.as_slice() {
-                        [property] => field.and_then(|f| crate::types::infer::dict_with_member_present(f, property)),
-                        _ => None,
-                    };
+                    let member = field.and_then(|f| crate::types::infer::dict_with_path_present(f, path));
                     if let Some(map) = member {
                         narrowed.types.field = Some(map);
                     } else if let Some(Ty::HeldRecord(held)) = field.map(strip_absent) {

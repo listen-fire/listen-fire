@@ -177,3 +177,69 @@ fn a_key_read_off_a_union_with_a_member_that_is_not_a_record_is_refused() {
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
     assert_eq!(sides::check_source(source, &catalog, options).unwrap().into_iter().filter(|d| d.is_error()).count(), 0);
 }
+
+/// A check on a key path (`x.b != null`, `x.a.b == null`) narrows the name
+/// it starts at along that path, through the one narrowing a check on a
+/// name uses, so every form that narrows a name narrows such a path: the
+/// branch, the else branch, an early return, `&&`, a conditional. Off a
+/// union, a member that lacks a key along the path is no longer what the
+/// name holds, since a read off it would be absent (TypeScript's `in`).
+#[test]
+fn a_check_on_a_key_path_narrows_the_read_of_that_path() {
+    let single = "function g(n: <number>, r: <{ a: number, b?: number }>, s: <{ a: { b?: number } }>): <number> {\n";
+    let narrowed = |head: &str, path: &str| {
+        vec![
+            format!("{head}  if ({path} != null) {{\n    y: <number> = {path}\n  }}"),
+            format!("{head}  if ({path} == null) {{\n    return 0\n  }}\n  y: <number> = {path}"),
+            format!("{head}  if ({path} == null) {{\n    return 0\n  }} else {{\n    y: <number> = {path}\n  }}"),
+            format!("{head}  if ({path} != null && {path} > 1) {{\n    y: <number> = {path}\n  }}"),
+            format!("{head}  y: <number> = {path} != null ? {path} : 0"),
+        ]
+    };
+    let unnarrowed = |head: &str, path: &str| {
+        vec![
+            format!("{head}  y: <number> = {path}"),
+            format!("{head}  if ({path} == null) {{\n    y: <number> = {path}\n  }}"),
+            format!("{head}  if ({path} != null) {{\n    z = 1\n  }}\n  y: <number> = {path}"),
+        ]
+    };
+    let mut cases = vec![(TWO.to_string(), "x.b"), (THREE.to_string(), "x.b"), ("  x = { a: 1, b: n > 1 ? 2 : null }\n".to_string(), "x.b")];
+    cases.push(("  x = n > 1 ? { a: { b: 1 } } : { a: { c: 1 } }\n".to_string(), "x.a.b"));
+    cases.push(("  x = { a: { b: n > 1 ? 2 : null } }\n".to_string(), "x.a.b"));
+    for (head, path) in &cases {
+        for body in narrowed(head, path) {
+            assert_eq!(errors(&body), Vec::<String>::new(), "{body}");
+        }
+        for body in unnarrowed(head, path) {
+            let told = one(errors(&body), "MOV_BINDING_TYPE");
+            assert!(told.contains("may be absent"), "{body}\n{told}");
+        }
+    }
+    for (head, path) in [(single, "r.b"), (single, "s.a.b")] {
+        for body in narrowed("", path) {
+            assert_eq!(declared(head, &body), Vec::<String>::new(), "{body}");
+        }
+        for body in unnarrowed("", path) {
+            let told = one(declared(head, &body), "MOV_BINDING_TYPE");
+            assert!(told.contains("may be absent"), "{body}\n{told}");
+        }
+    }
+    // The member the check rules out is gone: a key only it had is no longer one the name may hold.
+    let told = one(errors("  x = n > 1 ? { a: 1, c: 3 } : { a: 1, b: 2 }\n  if (x.b != null) {\n    y = x.c\n  }"), "MOV_DICT_UNKNOWN_KEY");
+    assert!(told.contains("no key \"c\""), "{told}");
+    // A wait between the check and the read keeps the narrowing, as it keeps a name's: a value never changes.
+    for head in ["  x = n > 1 ? { b: 1 } : null\n  if (x != null) {\n", "  x = n > 1 ? { a: 1 } : { a: 1, b: 2 }\n  if (x.b != null) {\n"] {
+        assert_eq!(errors(&format!("{head}    await sleep(1d)\n    y: <number> = x.b\n  }}")), Vec::<String>::new(), "{head}");
+    }
+    // A binding never changes, so nothing can be assigned between the check and the read.
+    let told = errors(&format!("{TWO}  if (x.b != null) {{\n    x = {{ a: 1 }}\n  }}"));
+    assert!(told.iter().any(|d| d.starts_with("MOV_REBOUND_NAME")), "{told:?}");
+}
+
+/// `errors`, for a body under a function `head` that declares its own parameters.
+fn declared(head: &str, body: &str) -> Vec<String> {
+    let source = format!("{head}{body}\n  return 1\n}}\n");
+    let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    sides::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| format!("{} {}", d.code, d.message)).collect()
+}

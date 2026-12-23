@@ -206,19 +206,70 @@ fn walk_spelling(root: Option<&str>, steps: &[TraversalStep]) -> Option<String> 
     Some(spelled)
 }
 
-/// A map whose member `key`, maybe absent, is proved present.
-pub fn dict_with_member_present(held: &Ty, key: &str) -> Option<Ty> {
+/// A record value, or a union of them, once the key path `path` off it is
+/// proved present: each member's key along the path is present, and a
+/// member that lacks one is dropped, since a read off it would be absent
+/// (TypeScript's `in`). `None` when there is nothing to narrow.
+pub fn dict_with_path_present(held: &Ty, path: &[String]) -> Option<Ty> {
     if is_maybe_absent(Some(held)) {
         return None;
     }
-    let Ty::Dict { of, shape: Some(shape) } = held else { return None };
-    let slot = shape.get(key)?.as_ref()?;
-    if !is_maybe_absent(Some(slot)) {
-        return None;
+    match path_present(held, path) {
+        PathPresent::Narrowed(narrowed) => Some(narrowed),
+        PathPresent::Kept | PathPresent::Dropped => None,
     }
+}
+
+enum PathPresent {
+    Kept,
+    /// No member can hold the path.
+    Dropped,
+    Narrowed(Ty),
+}
+
+fn path_present(held: &Ty, path: &[String]) -> PathPresent {
+    let Some((key, rest)) = path.split_first() else { return PathPresent::Kept };
+    let members: &[Ty] = match held {
+        Ty::Union(members) => members,
+        Ty::Dict { .. } => std::slice::from_ref(held),
+        _ => return PathPresent::Kept,
+    };
+    if !members.iter().all(|member| matches!(member, Ty::Dict { .. })) {
+        return PathPresent::Kept;
+    }
+    let mut changed = false;
+    let mut kept = Vec::new();
+    for member in members {
+        match member_with_path_present(member, key, rest) {
+            PathPresent::Kept => kept.push(member.clone()),
+            PathPresent::Dropped => changed = true,
+            PathPresent::Narrowed(narrowed) => {
+                changed = true;
+                kept.push(narrowed);
+            }
+        }
+    }
+    match value_union(&kept) {
+        None => PathPresent::Dropped,
+        Some(narrowed) if changed => PathPresent::Narrowed(narrowed),
+        Some(_) => PathPresent::Kept,
+    }
+}
+
+fn member_with_path_present(member: &Ty, key: &str, rest: &[String]) -> PathPresent {
+    let Ty::Dict { of, shape: Some(shape) } = member else { return PathPresent::Kept };
+    let Some(slot) = shape.get(key) else { return PathPresent::Dropped };
+    let Some(slot) = slot.as_ref() else { return PathPresent::Kept };
+    let present = strip_absent(slot);
+    let narrowed = match path_present(present, rest) {
+        PathPresent::Dropped => return PathPresent::Dropped,
+        PathPresent::Kept if !is_maybe_absent(Some(slot)) => return PathPresent::Kept,
+        PathPresent::Kept => present.clone(),
+        PathPresent::Narrowed(narrowed) => narrowed,
+    };
     let mut shape = shape.clone();
-    Rc::make_mut(&mut shape).insert(key.to_string(), Some(strip_absent(slot).clone()));
-    Some(Ty::Dict { of: of.clone(), shape: Some(shape) })
+    Rc::make_mut(&mut shape).insert(key.to_string(), Some(narrowed));
+    PathPresent::Narrowed(Ty::Dict { of: of.clone(), shape: Some(shape) })
 }
 
 fn key(expr: &Expression) -> usize {
@@ -878,9 +929,7 @@ impl<'a> Typing<'a> {
                     }
                 }
                 PresenceProof::Field { root, path } => {
-                    if let [property] = path.as_slice()
-                        && let Some(dict) = self.dict_with_key_present(root, property)
-                    {
+                    if let Some(dict) = self.dict_with_path_present(root, path) {
                         self.narrowed_scalars.insert(root.clone(), dict);
                         continue;
                     }
@@ -918,11 +967,11 @@ impl<'a> Typing<'a> {
         self.narrowed_roots.insert(name.to_string(), position);
     }
 
-    fn dict_with_key_present(&self, name: &str, key: &str) -> Option<Ty> {
+    fn dict_with_path_present(&self, name: &str, path: &[String]) -> Option<Ty> {
         if self.root_type(name).is_some() {
             return None;
         }
-        dict_with_member_present(&self.scalar_type(name)?, key)
+        dict_with_path_present(&self.scalar_type(name)?, path)
     }
 
     fn infer_logical(&mut self, op: LogicalOp, operands: &[Expression], position: Option<&Position>) {
