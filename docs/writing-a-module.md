@@ -151,7 +151,7 @@ server.listen(0, '127.0.0.1', () => console.log(`listening http://127.0.0.1:${se
 
 ## Build it
 
-In the `weather` folder, install the two packages the code imports: the module kit and the engine contracts. The module kit brings the build command, `lf-build-component`, and needs Node 24.20 or a later Node 24. The first build says which two build tools to add:
+In the `weather` folder, install the two packages the code imports: the module kit and the engine contracts. The module kit brings the build command, `lf-build-component`, and needs Node 24.20 or later. The first build says which two build tools to add:
 
 ```
 $ npm install @listen-fire/module-kit @listen-fire/engine-contracts
@@ -657,7 +657,7 @@ Make the package, in this order.
    {
      "name": "@acme/doc-module",
      "version": "1.0.0",
-     "engines": { "node": ">=24.20.0 <25" },
+     "engines": { "node": ">=24.20.0" },
      "repository": "github:acme/doc-module",
      "files": ["dist", "lf-external.yaml", "npm-shrinkwrap.json"],
      "dependencies": { "@google-cloud/documentai": "9.1.0" },
@@ -665,7 +665,7 @@ Make the package, in this order.
    }
    ```
 
-   A module that cannot name its hosts writes `"lfNode": { "reachesAnyHost": true }` instead, and says why in the list entry. `add` refuses a package whose `lfNode` differs from the list entry's hosts (`NODE_MODULE_HOSTS_DIFFER`). `engines.node` is a range of comparators that each carry an operator (`>=`, `<`, `^`, `~`), such as `>=24.20.0 <25`. `add` checks the person's `node` against it.
+   A module that cannot name its hosts writes `"lfNode": { "reachesAnyHost": true }` instead, and says why in the list entry. `add` refuses a package whose `lfNode` differs from the list entry's hosts (`NODE_MODULE_HOSTS_DIFFER`). `engines.node` is read as npm reads it (`>=24.20.0`, `^24.20.0`, `24.x`, `24`, `v24`, `>= 24`). `add` and every start check the person's `node` against the range's lowest version, and an upper limit is not enforced; a range with no lower bound (`<25`, `*`, an empty string) admits every Node.
 
 2. **An install entry,** a file in the package named in the list as `node.start`, such as `lf-external.yaml`. It is the settings file of a module that is started by hand, and names the role it fills:
 
@@ -704,7 +704,7 @@ The entry is the file `list/ocr=@acme/doc-module.json` in the list, as for any m
     "versions": {
       "1.0.0": {
         "integrity": "sha512-...",
-        "engines": ">=24.20.0 <25",
+        "engines": ">=24.20.0",
         "packages": 63,
         "installedBytes": 41200000,
         "installScripts": ["protobufjs@7.6.1"],

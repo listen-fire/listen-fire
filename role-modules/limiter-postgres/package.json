@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "description": "The limiter role kept in Postgres (`limiter=@lf/postgres`): a Rust crate built to a WebAssembly component, whose connection to the database is lent by listen-fire.",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.20.0"
   },
   "scripts": {
     "build:component": "node build.mjs",

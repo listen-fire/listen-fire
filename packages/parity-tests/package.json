@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "description": "Tests that hold a module's answers equal to those of the older module it replaces, by reading the older one from this repository. They live here, not in the module's folder, because that folder must stand alone once it moves to a repository of its own.",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.20.0"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",

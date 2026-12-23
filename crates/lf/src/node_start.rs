@@ -358,20 +358,21 @@ impl NodeStart {
         Ok((manifest, shown_entry))
     }
 
-    /// The `node` on the path, found as `add` found it, in the version's `engines`.
+    /// The `node` on the path, found as `add` found it, at or above the lowest version the version's `engines` names.
     fn node(&self) -> Result<PathBuf, Refusal> {
         let engines = self.pin.engines.text();
-        let refused = |why: String| Refusal {
+        let refused = |why: String, remedy: &str| Refusal {
             code: "NODE_MODULE_NODE_MISSING",
-            message: format!("{} {} runs on node {engines}, and {why}. It was not started. Install a node in that range, then run the command again.", self.name, self.version),
+            message: format!("{} {} runs on node {engines}, and {why}. It was not started. {remedy}, then run the command again.", self.name, self.version),
         };
-        let not_here = || refused("node is not on this machine's path".to_string());
+        let any_node = "Install a node that range admits";
+        let not_here = || refused("node is not on this machine's path".to_string(), any_node);
         let node = on_path("node").ok_or_else(not_here)?;
         match version_of(&node) {
             Err(_) => Err(not_here()),
-            Ok(Some(version)) if self.pin.engines.holds(&version) => Ok(node),
-            Ok(Some(version)) => Err(refused(format!("this machine has v{version}"))),
-            Ok(None) => Err(refused("`node --version` printed no version".to_string())),
+            Ok(Some(version)) if self.pin.engines.admits(&version) => Ok(node),
+            Ok(Some(version)) => Err(refused(format!("this machine has v{version}, older than that range admits"), "Install a newer node")),
+            Ok(None) => Err(refused("`node --version` printed no version".to_string(), any_node)),
         }
     }
 

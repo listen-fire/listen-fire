@@ -5,7 +5,7 @@
   "license": "Apache-2.0",
   "description": "The ocr role filled by Google's Gemini API with an API key (`ocr=@lf/gemini`): a TypeScript module the module kit builds into a WebAssembly component.",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.20.0"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",

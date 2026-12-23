@@ -400,7 +400,7 @@ fn node_version(key: &str, facts: &Value, invalid: &dyn Fn(String) -> Refusal) -
         return Err(invalid(format!("its integrity for {key} is \"{}\", which is not sha512- and the base64 of a 64 byte checksum, as npm writes it", shown(&integrity))));
     }
     let engines = text("engines")?;
-    let engines = Engines::parse(&engines).ok_or_else(|| invalid(format!("its engines for {key} is \"{}\", which is not a Node version range such as >=24.20.0 <25", shown(&engines))))?;
+    let engines = Engines::parse(&engines).ok_or_else(|| invalid(format!("its engines for {key} is \"{}\", which is not a Node version range such as >=24.20.0", shown(&engines))))?;
     let packages = count("packages")?;
     let installed_bytes = count("installedBytes")?;
     let install_scripts = match fact("installScripts")? {
@@ -899,7 +899,7 @@ mod tests {
             // An entry that says component and names an npm package: a component's checksum is never npm's.
             (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&sha256))), format!("its integrity for 0.13.0 is \"{sha256}\", which is not sha512- and the base64 of a 64 byte checksum, as npm writes it")),
             (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {{"0.13.0": {{"integrity": "{integrity}"}}}}}}"#)), "its \"node.versions\" entry for 0.13.0 has no \"engines\"".into()),
-            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace(">=24.20.0 <25", "24")).as_str().to_string()), "its engines for 0.13.0 is \"24\", which is not a Node version range such as >=24.20.0 <25".into()),
+            (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace(">=24.20.0 <25", "banana")).as_str().to_string()), "its engines for 0.13.0 is \"banana\", which is not a Node version range such as >=24.20.0".into()),
             (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace("\"packages\": 63", "\"packages\": -1"))), "its \"packages\" for 0.13.0 is not a whole number".into()),
             (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace("protobufjs@7.6.1", "protobufjs"))), "its \"installScripts\" for 0.13.0 is not a list of npm packages, each written name@version".into()),
             (node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {}}}"#, version(&integrity).replace("https://github.com", "http://github.com"))), "its \"source\" for 0.13.0 is \"http://github.com/listen-fire/document-ai\", which is not an https address".into()),

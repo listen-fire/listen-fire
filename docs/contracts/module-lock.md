@@ -151,7 +151,7 @@ interface RegistryEntry {
 interface NodeEntry {
   listed: true;            // a Node module is added only through the modules list
   node: {
-    engines: string;       // the Node versions it runs on, as its package's engines.node: ">=24.20.0 <25"
+    engines: string;       // the Node versions it runs on, as its package's engines.node: ">=24.20.0"
     integrity: string;     // npm's checksum of the package's file: "sha512-<base64 of 64 bytes>"
     package: string;       // the npm package name: "@listen-fire/document-ai"
     start: string;         // the install entry in the package the host starts: "lf-external.yaml"
@@ -195,7 +195,7 @@ interface NodeEntry {
   - its `range` is a range (below) that contains `version`;
   - its `manifest` is a module manifest whose `name` and `role`, joined as the written form, are the entry's key, and whose `version` is the entry's `version`;
   - it has a `checksum` when its manifest says `runs: component`.
-- **A Node entry is valid only when** its key and its `version` and `range` are as above, `listed` is `true`, and `node` is an object of exactly the four fields: `package` an npm package name (lower case, an optional scope, starting with a letter or a digit), `start` a file name ending `.yaml` with no `/`, `integrity` `sha512-` and the base64 of 64 bytes as npm writes it, and `engines` a range of comparators that each carry an operator (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`), joined by spaces, alternatives by `||`. An entry that holds `node` and any of `source`, `digest`, `checksum` or `manifest` is refused (`LOCK_UNREADABLE`). A field inside `node` the reader does not know is `LOCK_FIELD_UNKNOWN`, naming `modules.<name>.node.<field>`.
+- **A Node entry is valid only when** its key and its `version` and `range` are as above, `listed` is `true`, and `node` is an object of exactly the four fields: `package` an npm package name (lower case, an optional scope, starting with a letter or a digit), `start` a file name ending `.yaml` with no `/`, `integrity` `sha512-` and the base64 of 64 bytes as npm writes it, and `engines` a Node version range as npm reads it (`>=24.20.0 <25`, `^24.20.0`, `24.x`, `24`, `v24`, `>= 24`, `*`), comparators joined by spaces, alternatives by `||`. A range that is none of those, such as `banana`, is refused by name. An entry that holds `node` and any of `source`, `digest`, `checksum` or `manifest` is refused (`LOCK_UNREADABLE`). A field inside `node` the reader does not know is `LOCK_FIELD_UNKNOWN`, naming `modules.<name>.node.<field>`.
 - **A reader refuses a lock file that is not valid,** by naming the entry and the field (`LOCK_UNREADABLE`). That covers a file that cannot be read, is not JSON, or is not an object. Every command that reads the lock checks every entry, so `check` and `install` agree on what a valid lock is. A lock entry for a module that `runs: remote` or `runs: mcp` is valid. A command that would use it refuses it with `MODULE_KIND_NOT_INSTALLABLE`.
 - **The order of the reader's checks** is: the bytes are text that is JSON this contract reads (below), and an object (`LOCK_UNREADABLE`); `lockVersion` is a whole number (`LOCK_UNREADABLE`; one above 18446744073709551615 is not whole); `lockVersion` is 1 or 2 (`LOCK_FORMAT_UNKNOWN`); only then every other rule. A later format may allow what these refuse, so nothing but `lockVersion` is judged before the format is known. A lock with `lockVersion` 3 and a number that is not whole elsewhere is `LOCK_FORMAT_UNKNOWN`.
   - After the format is known: no top level field is unknown (`LOCK_FIELD_UNKNOWN`); `modules` is an object; then each entry in turn. The first refusal is the answer, and it refuses the whole lock.
@@ -405,7 +405,7 @@ Before every start of its process the host checks what is on disk at that moment
 - the install entry's `env` sets, comparing names in ASCII upper case (a letter outside ASCII is simply another name), no name that begins `NODE_`, `LD_`, `DYLD_` or `npm_config_`, and none of `HOME`, `PATH`, `OPENSSL_CONF`, `MODULE_TOKEN`, `PORT`, `MODULE_SOCKET`, `LF_EXIT_WITH_PARENT`, `LF_HOST_URL` and `LF_HOST_TOKEN` (`NODE_MODULE_ENV_REFUSED`);
 - the install entry, and the file its `command: [node, <file>, ...]` starts, are inside the package's folder once links are followed (`NODE_MODULE_START_OUTSIDE`), and the command has that form (`NODE_MODULE_START_UNREADABLE`);
 - the entry's `slot` is the role the lock gives the module (`NODE_MODULE_ROLE_DIFFERS`);
-- the `node` on the path is in the version's `engines` (`NODE_MODULE_NODE_MISSING`).
+- the `node` on the path is at or above the lowest version the version's `engines` names (`NODE_MODULE_NODE_MISSING`). An upper limit in the range is ignored, so `>=24.20.0 <25` admits Node 26. The `engines` text is still recorded and compared as written.
 
 The host does not hash the installed files again before a start: a file changed by hand inside `node_modules` is not caught. Node looks for a package the module's own tree lacks in every `node_modules` folder above it, so the project's own `node_modules` and any `node_modules` in a folder above the project (`~/node_modules`, `/node_modules`) stay reachable: packages there can be loaded by a module that asks for a name its tree lacks.
 
@@ -437,7 +437,7 @@ Each is raised by `add`, `install` or `update` before `lf.lock` is written, and 
 | `MODULE_NOT_LISTED` | The lock pins a Node version the list no longer holds with that integrity, or the list has no entry. |
 | `NODE_MODULE_NOT_CONSENTED` | No `--yes`, and nobody to answer: the input or the error stream is not a terminal. |
 | `NODE_MODULE_NPM_MISSING` | There is no npm on the path (`LF_NPM` names another), or `npm --version` says less than 10. Raised before anything is written. |
-| `NODE_MODULE_NODE_MISSING` | No `node` on the path, or one outside the version's `engines`. Raised by `add` before npm runs, and again by a start. |
+| `NODE_MODULE_NODE_MISSING` | No `node` on the path, or one older than the lowest version the version's `engines` names. Raised by `add` before npm runs, and again by a start. |
 | `NODE_MODULE_NOT_FETCHED` | npm could not fetch the package, for example with no network. Its last lines are in the message. |
 | `NODE_MODULE_INTEGRITY_MISMATCH` | The file npm fetched for the package, or for a package below it, is not the one the list or the shrinkwrap pins. |
 | `NODE_MODULE_SHRINKWRAP_MISSING` | The published file holds no `npm-shrinkwrap.json`. |

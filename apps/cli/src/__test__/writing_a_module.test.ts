@@ -167,10 +167,19 @@ test('the page shows the files it builds, and the versions the module kit asks f
   const manifest = blocks(page, 'json').find((block) => 'lf' in JSON.parse(block));
   assert.deepEqual(JSON.parse(manifest ?? ''), { name: tracked.name, version: tracked.version, lf: tracked.lf });
   // The weather module reads only, so the refusal section's two fragments are not part of it: they are checked below.
-  const [component, declared, thrown, functions, hashing, random, entry, state, filesEntry, send, put, read, form, gather, resolved, judgeAnswer, judgeEntry, judgeTest, ...otherTs] = blocks(page, 'ts');
+  const [component, declared, thrown, functions, recordInput, hashing, random, entry, state, filesEntry, send, put, read, form, gather, resolved, judgeAnswer, judgeEntry, judgeTest, ...otherTs] = blocks(page, 'ts');
   assert.equal(component, readFileSync(join(WEATHER, 'component.ts'), 'utf8'));
   assert.equal(functions, readFileSync(join(MODULES, 'dictionary/component.ts'), 'utf8'), 'the section on functions shows test-modules/dictionary/component.ts');
   assert.ok(page.includes(`\n\`\`\`\n${readFileSync(join(MODULES, 'dictionary/kit-calls/define_ember.mvt'), 'utf8')}\`\`\`\n`), 'the section on functions shows kit-calls/define_ember.mvt');
+  // The record input the page declares is the shape of the fixture's `convert` input, less its `date` member.
+  const shownInput = new Function(`return { ${recordInput} }`)().params[0];
+  const fixtureInput = readFileSync(join(WT, 'apps/cli/src/__test__/pure_filter_module/team.ts'), 'utf8');
+  assert.deepEqual(Object.keys(shownInput.type.fields), ['amount', 'base', 'target', 'note']);
+  assert.deepEqual(shownInput.type.optional, ['note']);
+  assert.equal(shownInput.required, true);
+  for (const [member, type] of Object.entries(shownInput.type.fields)) {
+    assert.ok(fixtureInput.includes(`${member}: ${JSON.stringify(type).replaceAll('"', "'").replace(/'(\w+)':/g, '$1:').replaceAll('{', '{ ').replaceAll('}', ' }').replaceAll(':', ': ')}`), `the fixture's convert input has the member ${member} the page shows`);
+  }
   assert.deepEqual(otherTs, [], 'the page shows a TypeScript block this test does not check');
   assert.ok(declared !== undefined && thrown !== undefined, 'the page does not show the refusal declaration and the refusal thrown');
   assert.ok(hashing !== undefined && random !== undefined && entry !== undefined && state !== undefined, 'the page does not show the hashing, random bytes, state entry and state examples');
@@ -209,11 +218,10 @@ test('the page shows the files it builds, and the versions the module kit asks f
   assert.ok(tools.length > 0, 'the page shows no build tool');
   for (const [, tool, range] of tools) assert.equal(range, kit.peerDependencies[tool ?? ''], `${tool}'s range`);
 
-  const engines = /^>=(\d+)\.(\d+)\.0 <(\d+)$/.exec(kit.engines.node);
+  const engines = /^>=(\d+)\.(\d+)\.0$/.exec(kit.engines.node);
   assert.ok(engines, `the kit's Node range is a new shape (${kit.engines.node}): say it on the page and here`);
-  const [, major, minor, below] = engines;
-  assert.equal(Number(below), Number(major) + 1, `the kit's Node range spans more than one major (${kit.engines.node})`);
-  assert.ok(page.includes(`Node ${major}.${minor} or a later Node ${major}.`), `the page does not say the kit needs Node ${major}.${minor} or a later Node ${major}`);
+  const [, major, minor] = engines;
+  assert.ok(page.includes(`needs Node ${major}.${minor} or later`), `the page does not say the kit needs Node ${major}.${minor} or later`);
 });
 
 test('the page names only development packages the module has', () => {

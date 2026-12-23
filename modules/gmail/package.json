@@ -4,7 +4,7 @@
   "version": "0.16.0",
   "description": "Gmail (one mailbox: its search, messages, sends and replies, drafts, and a poll for arriving mail) as a module. Run by listen-fire as the component it ships (dist/gmail.wasm). An attachment's bytes are read into the file store, and a stored file is attached to a send.",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.20.0"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",

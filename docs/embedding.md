@@ -17,7 +17,7 @@ You supply four things:
 npm install @listen-fire/embed @listen-fire/engine @listen-fire/engine-contracts @listen-fire/module-kit
 ```
 
-The packages run on Node 24, from 24.20.0. With TypeScript, set `moduleResolution` to `node16`, `nodenext` or `bundler`. Plain `node` works too, through the packages' `typesVersions`.
+The packages run on Node 24.20 or later. The language, engine and embedded host packages and the embedding example are tested on 24 and 26; the module kit, the modules and the `listen-fire` tool are tested on 24. With TypeScript, set `moduleResolution` to `node16`, `nodenext` or `bundler`. Plain `node` works too, through the packages' `typesVersions`.
 
 | package | what it is |
 |---|---|
@@ -130,7 +130,7 @@ You want Airtable in your product. You want your customers to run the version yo
 
 Loading a module needs two more packages, `@bytecodealliance/jco-transpile` and `@bytecodealliance/preview3-shim`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`.
 
-Your build runs `listen-fire install --frozen`, which makes the `lf-modules/` folder from `lf.lock`. This Dockerfile assumes the image already has the `listen-fire` command and Node 24.20 or later (below 25). It also assumes the build can reach the registry:
+Your build runs `listen-fire install --frozen`, which makes the `lf-modules/` folder from `lf.lock`. This Dockerfile assumes the image already has the `listen-fire` command and Node 24.20 or later (the embedded host is tested on 24 and 26). It also assumes the build can reach the registry:
 
 ```dockerfile
 COPY lf.yaml lf.lock ./

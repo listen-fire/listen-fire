@@ -5,7 +5,7 @@
   "version": "0.14.0",
   "description": "Pipedrive (deals, persons, organizations) as a module: read, linked by the ids a deal and a person carry, and a person written. Loaded in process by the platform, served by serve-module everywhere else.",
   "engines": {
-    "node": ">=24.20.0 <25"
+    "node": ">=24.20.0"
   },
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit && node ../../scripts/check-module-boundary.cjs",
