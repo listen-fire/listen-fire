@@ -22,7 +22,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ## [0.18.1] - Unreleased
 
-A patch of the 0.18 key. A text written between double quotes in a statement is read the way a string literal is, so a text choice can hold a double quote or a backslash. And `listen-fire connect` no longer drops `--base-url` for a module that fills a role. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. It holds narrow breaks, shipped in a patch while few programs use the language; each is listed under Changed with who it affects and what to do. Two change what a program means or whether it checks: five places read a backslash in a quoted text differently, which no check warns about (no `.mvt` file in this repository holds a backslash in any of them); and a plugin's argument is checked exactly as a function's argument is, so a call that checked with a warning in 0.18.0 is now refused.
+A patch of the 0.18 key. A text written between double quotes in a statement is read the way a string literal is, so a text choice can hold a double quote or a backslash. And `listen-fire connect` no longer drops `--base-url` for a module that fills a role. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. It holds narrow breaks, shipped in a patch while few programs use the language; each is listed under Changed with who it affects and what to do. Three change what a program means or whether it checks: five places read a backslash in a quoted text differently, which no check warns about (no `.mvt` file in this repository holds a backslash in any of them); a plugin's argument is checked exactly as a function's argument is, so a call that checked with a warning in 0.18.0 is now refused; and a record written in a branch of a conditional or of `??` is refused for a key its type does not name, as one written in place is.
 
 ### Changed
 
@@ -47,6 +47,14 @@ A patch of the 0.18 key. A text written between double quotes in a statement is 
   - A list whose members may be absent, handed to an input that declares a list whose members never are, is refused, at the top level and inside a record's member: `… but a member of this argument may be absent — declare <(number | null)[]>, or keep the members that are present: 'filter(xs, (x) => x != null)'`. In 0.18.0 it was taken. Who is affected: a program that hands a plugin a list built from fields that may be absent, such as `[c.phone, c.mobile]`. What to do: keep the members that are present (`filter(xs, (x) => x != null)`), or, if the plugin takes absent members, its publisher declares its input as a list whose members may be absent. A write's field still takes such a list, as in 0.18.0.
 
   Who is affected: a call that hands a plugin a value of a type the plugin does not declare. Why: a plugin is called as a function is, so its mistakes read as a function's. What to do: pass a value of the declared type, filling a value that may be absent first (`x ?? …`). A plugin's own refusals of a record, a file or a write handed where it takes a value keep their texts. An input with no declared type, or declared `json`, takes any value, as before.
+- **Narrow break, from 0.18.1: a record or list written in a branch is refused for a key its declared type does not name, as one written in place is.** A branch is either side of a conditional (`c ? a : b`, an `if` used as a value) and either side of `??`. 0.18.0 took it:
+
+  ```
+  function f(v: <{ at: { qty: number } }>): <number> { return 1 }
+  function g(m: <{ qty: number } | null>): <number> { return f({ at: m ?? { qty: 1, qtty: 2 } }) }
+  ```
+
+  Now the call is refused (`MOV_CALL_ARG_TYPE`): `… and the record at '.at' in this argument has no key 'qtty' — did you mean 'qty'?`. Who is affected: a program that writes, in a branch, a record with a key the place it reaches does not declare. What to do: drop the key, or declare it in the type. A branch that is a name or a call is judged by its type, as before.
 - Messages that name a text choice, a listen's alias or an extract's tier print it as a string literal, so a value with a quote, a backslash or `${` is shown the way a program writes it. So does the alias in the `listens` command's lines. Other messages that quote a text, such as an import path or a dict key, still print it between plain quotes. Only the text of a message changes, never its code.
 
 ### Added
