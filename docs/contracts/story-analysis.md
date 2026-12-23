@@ -159,7 +159,7 @@ A movement's `effects` come from the sites inside its span, closures written ins
   - A call to a movement of this file is closed by fixpoint, so a cycle shares one row.
   - A fire adds the name of the function it starts to `fires`, and nothing else: that function runs as a run of its own. A caller takes on the `fires` of the movements it calls.
   - A plugin folds in the effects it declares, under the names it declares (for example "the web").
-  - A function named as a value counts as a call to it, whether or not it is called: bound to a name, handed to another function, a list operation or a combinator, or returned.
+  - A function or a plugin named as a value counts as a call to it, whether or not it is called: bound to a name, handed to another function, a list operation or a combinator, or returned. A plugin counts by the effects it declares.
   - A call through a value is followed to where the value's closure is written: a function of this file is closed as a call to it; a closure written inside the same movement adds nothing, because its body already counted.
   - Anything else marks the row `partial`: an unresolved callee, an imported movement, a plugin that declares nothing, a closure written outside the movement, a parameter that holds a function.
   - The story's rows stop at the file: a call into an imported movement marks the row `partial` here, as 0.18.0 answered it. The check answer's function list follows such calls into the library (docs/embedding.md, "What a function may do"); its "not complete" for a program with an error is the list's, not the row's.
