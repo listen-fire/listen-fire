@@ -305,3 +305,16 @@ fn a_union_key_present_in_one_member_with_the_wrong_type_is_refused() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].starts_with("MOV_CALL_ARG_TYPE"), "{told:?}");
 }
+
+#[test]
+fn a_record_written_on_either_side_of_a_fallback_is_walked() {
+    let f = AT;
+    let call = |member: &str| errors(&format!("{PRELUDE}{f}function g(n: <number>, m: <{{ qty: number }} | null>): <number> {{\n  return f({{ at: {member} }})\n}}\n"));
+    let right = one_refusal(call("m ?? { qty: 1, qtty: 2 }"));
+    assert!(right.ends_with(", and the record at '.at' in this argument has no key 'qtty' — did you mean 'qty'?"), "{right}");
+    let left = one_refusal(call("(n > 0 ? { qty: 1, z: 2 } : m) ?? { qty: 3 }"));
+    assert!(left.ends_with("has no key 'z'"), "{left}");
+    let in_a_branch = one_refusal(call("n > 0 ? (m ?? { qty: 1, z: 2 }) : { qty: 3 }"));
+    assert!(in_a_branch.ends_with("has no key 'z'"), "{in_a_branch}");
+    assert_eq!(call("m ?? { qty: 1 }"), Vec::<String>::new());
+}

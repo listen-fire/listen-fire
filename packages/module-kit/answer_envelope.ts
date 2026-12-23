@@ -8,12 +8,13 @@
 // (`ctx.credential.update`) rides back as the answer's `credentialUpdate`, on
 // a failure too.
 
-import { METHODS, type MethodName, type RpcResponseShape, type WireCostLineShape } from 'engine-contracts';
+import { BUDGET_SPENT_CODE, METHODS, WRITE_MAY_HAVE_APPLIED_CODE, type MethodName, type RpcResponseShape, type WireCostLineShape } from 'engine-contracts';
 import type { BrowserSlot } from 'module-runtime/browser';
 
 import type { CredentialFields, AnyModuleDefinition, ModuleCredential, LentFiles, ModuleIdentities, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
 
 import { limitedFetch } from './host_limits';
+import type { ModelsFor } from './host_models';
 import { lentContext, noCredential } from './in_process';
 import { loadedModule, moduleManifest, type LoadedModule } from './manifest';
 import type { ServedFile } from './served_files';
@@ -28,7 +29,7 @@ export interface EnvelopeHost {
   kv: ModuleKv;
   identities?: ModuleIdentities;
   /** Given each call's spend, so a host door's cost is charged to the call. */
-  models?: ModuleModels | ((spend: ModuleSpend, call: { tenant: string }) => ModuleModels);
+  models?: ModuleModels | ModelsFor;
   browser?: BrowserSlot;
   ocr?: ModuleOcr | ((spend: ModuleSpend) => ModuleOcr);
   records?: ModuleRecords;
@@ -120,6 +121,14 @@ async function answerModuleMethod(loaded: LoadedModule, request: CheckedRequest)
 
 const MODULE_METHODS: ReadonlySet<MethodName> = new Set<MethodName>(['refreshCredential', 'invokePlugin', 'poll', 'runPeriodic']);
 
+const WRITE_METHODS: ReadonlySet<MethodName> = new Set<MethodName>(['createRecord', 'updateRecord', 'deleteRecord', 'linkRecords', 'unlinkRecords']);
+
+/** A write that sent its vendor a request and then had a model ask refused may have landed: a resumed run would send it again, so it is not answered as a budget refusal. */
+function writeAfterRequestsMayHaveApplied(method: MethodName, body: RpcResponseShape, requests: number): RpcResponseShape {
+  if (body.ok || body.error.code !== BUDGET_SPENT_CODE || requests === 0 || !WRITE_METHODS.has(method)) return body;
+  return { ...body, error: { ...body.error, code: WRITE_MAY_HAVE_APPLIED_CODE } };
+}
+
 /** One request that already passed `checkEnvelope`, answered by the module built for it. */
 export async function answerCheckedRequest(
   definition: AnyModuleDefinition,
@@ -132,7 +141,7 @@ export async function answerCheckedRequest(
   const costs: WireCostLineShape[] = [];
   let requests = 0;
   const spend: ModuleSpend = { charge: (line) => void costs.push(line) };
-  const models = typeof host.models === 'function' ? host.models(spend, { tenant }) : host.models;
+  const models = typeof host.models === 'function' ? host.models(spend, { tenant, ...(request.budget !== undefined ? { budget: request.budget } : {}) }) : host.models;
   const ocr = typeof host.ocr === 'function' ? host.ocr(spend) : host.ocr;
   const constructionArgs = { ...(host.constructionArgs ?? {}), ...(request.settings ?? {}) };
   let loaded: LoadedModule;
@@ -180,8 +189,9 @@ export async function answerCheckedRequest(
               request,
             )
           : null;
-  const body: RpcResponseShape =
+  const made: RpcResponseShape =
     answered?.body ?? errorEnvelope('method_not_implemented', `Module ${definition.name} does not implement "${request.method}".`, false);
+  const body = writeAfterRequestsMayHaveApplied(request.method, made, requests);
   const status = answered?.status ?? 200;
   // Stated on every answer, 0 included: a module that sent none says so, and the host need not guess.
   const withCost: RpcResponseShape = { ...body, ...(costs.length === 0 ? {} : { cost: costs }), requests };

@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import { resolve as resolvePath } from 'node:path';
 
 import { declaresFileStreams, moduleSlug, type AnyModuleDefinition, type ModuleDefinition, type ModuleFiles, type ModuleLog, type ModuleModels, type ModuleOcr, type ModulePluginAnswers, type ModuleRecords, type ModuleSpend } from './define';
-import { hostModels } from './host_models';
+import { hostModels, type ModelsFor } from './host_models';
 import { hostOcr } from './host_ocr';
 import { hostPluginAnswers } from './host_plugins';
 import { hostRecords, refusingRecords } from './host_records';
@@ -63,7 +63,7 @@ export interface ServeModuleOptions {
   publicUrl?: string;
   /** Models to lend the module (an embedder's), or the host's models door
    *  (`hostModels`). Absent: a module call that asks one is refused by name. */
-  models?: ModuleModels | ((spend: ModuleSpend, call: { tenant: string }) => ModuleModels);
+  models?: ModuleModels | ModelsFor;
   /** A browser to lend the module (an embedder's). Absent: the browser slot
    *  is empty, and a module call that opens a page is refused by name. */
   browser?: BrowserSlot;

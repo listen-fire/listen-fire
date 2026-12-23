@@ -8,7 +8,7 @@
 // a cost: the host charges that call itself. An adapter or plugin component hands
 // calls over the same import and reads the cost the host's door answers.
 
-import { HostModelAnswer, type HostDoorModelAnswerShape, type HostModelRequestShape } from 'engine-contracts/protocol';
+import { HostModelPricedAnswer, type HostDoorModelAnswerShape, type HostModelRequestShape, type WireBudgetShape } from 'engine-contracts/protocol';
 import { z } from 'zod';
 
 import type { ModuleChat, ModuleModels, ModuleSpend } from './define';
@@ -49,17 +49,39 @@ export function modelsAnswering(answered: AnsweringHost): ModuleModels {
   };
 }
 
-/** The models a module reaches through `ask`, each answer's cost charged to `spend`. */
-export function modelsAsking(ask: AskingHost): (spend: ModuleSpend) => ModuleModels {
-  return (spend) =>
-    modelsAnswering(async (request) => {
-      const answer = HostModelAnswer.parse(await ask(request));
-      for (const line of answer.cost) spend.charge(line);
-      return answer;
-    });
+/** The door refused an ask past the run's budget; the message is the door's. */
+export class ModelBudgetSpentError extends Error {
+  override readonly name = 'ModelBudgetSpentError';
 }
 
-export function hostModels(door: HostModelsDoor): (spend: ModuleSpend, call: { tenant: string }) => ModuleModels {
+/** What a transport knows of the call it lends models to. */
+export interface ModelsCall {
+  tenant: string;
+  /** What the run may still spend, when a step of a run made the call. */
+  budget?: WireBudgetShape;
+}
+
+/** Lends one call its models, given the call's spend and what it was sent. */
+export type ModelsFor = (spend: ModuleSpend, call: ModelsCall) => ModuleModels;
+
+/** The models a module reaches through `ask`, each answer's cost charged to `spend`.
+ *  Each ask carries `budget` less what this call's earlier asks cost; a refusal is charged its cost, then thrown. */
+export function modelsAsking(ask: AskingHost): (spend: ModuleSpend, budget?: WireBudgetShape) => ModuleModels {
+  return (spend, budget) => {
+    let left = budget?.remainingMicrodollars;
+    return modelsAnswering(async (request) => {
+      const answer = HostModelPricedAnswer.parse(await ask(left === undefined ? request : { ...request, budget: { remainingMicrodollars: left } }));
+      for (const line of answer.cost) {
+        spend.charge(line);
+        if (left !== undefined && left !== null) left -= line.microdollars;
+      }
+      if ('error' in answer) throw new ModelBudgetSpentError(answer.error.message);
+      return answer;
+    });
+  };
+}
+
+export function hostModels(door: HostModelsDoor): ModelsFor {
   return (spend, call) =>
     modelsAsking(async (request) => {
       const response = await fetch(door.url, {
@@ -69,5 +91,5 @@ export function hostModels(door: HostModelsDoor): (spend: ModuleSpend, call: { t
       });
       if (!response.ok) throw new Error(`the host's models door answered ${response.status}: ${await response.text()}`);
       return response.json();
-    })(spend);
+    })(spend, call.budget);
 }

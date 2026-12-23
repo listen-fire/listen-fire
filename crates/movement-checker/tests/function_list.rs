@@ -563,3 +563,142 @@ fn a_plugin_called_inside_an_expression_counts() {
     let unknown = "import { `@test/judge` as j } from plugins\n\nfunction g(t: <text>): <boolean> {\n  return j.saysNothing(t) == true\n}\n";
     assert_eq!(effects(unknown, &judging_catalog(), "g")["complete"], json!(false));
 }
+
+// A plugin named without being called where it is written: as a stage of an
+// extraction, or as a value. Three plugins: one declares a write, one a wait,
+// one nothing.
+
+fn named_plugins_catalog() -> String {
+    let plugin = |effects: Option<Json>| {
+        let mut plugin = json!({ "args": ["t"], "priced": false, "requiredArgs": ["t"], "argTypes": { "t": "text" }, "output": { "kind": "value", "type": "text" } });
+        if let Some(effects) = effects {
+            plugin["effects"] = effects;
+        }
+        plugin
+    };
+    json!({
+        "adapters": {},
+        "credentials": {},
+        "plugins": { "writes_ledger": plugin(Some(json!({ "writes": ["ledger"] }))), "waits_a_day": plugin(Some(json!({ "suspend": true }))), "says_nothing": plugin(None) }
+    })
+    .to_string()
+}
+
+const NAMED_PLUGINS: &str = "import { writesLedger, waitsADay, saysNothing } from plugins\n\n";
+
+#[test]
+fn a_plugin_as_an_extraction_s_stage_is_refused_and_no_entry_is_complete() {
+    let catalog = named_plugins_catalog();
+    for plugin in ["writesLedger", "waitsADay", "saysNothing"] {
+        let stage = format!("found = extract from [t] through [{plugin}(t)] {{ summary: \"s\" }}");
+        let source = format!("{NAMED_PLUGINS}function direct(t: <text>) {{\n  {stage}\n}}\n\nfunction aliased(t: <text>) {{\n  h = () => {{\n    {stage}\n  }}\n  g = h\n  g()\n}}\n");
+        let answer = answer(&source, &catalog, true);
+        // The refusal is the only error: the stage's plugin is known and fits.
+        assert_eq!(error_codes(&answer), ["MOV_EXTRACT_KEYWORD_RETIRED", "MOV_EXTRACT_KEYWORD_RETIRED"], "{plugin}");
+        let list = answer["functions"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "{plugin}: {list:?}");
+        for f in list {
+            assert_eq!(f["effects"]["complete"], json!(false), "{plugin}: {f}");
+        }
+    }
+}
+
+#[test]
+fn a_plugin_named_as_a_value_is_refused_and_no_entry_is_complete() {
+    let catalog = named_plugins_catalog();
+    for plugin in ["writesLedger", "waitsADay", "saysNothing"] {
+        let source = format!(
+            "{NAMED_PLUGINS}function direct(t: <text>): <text> {{\n  f = {plugin}\n  return f(t)\n}}\n\nfunction mapped(xs: <text[]>) {{\n  s = map(xs, {plugin})\n}}\n\nfunction aliased(t: <text>): <text> {{\n  h = (u: <text>) => {{\n    f = {plugin}\n    return f(u)\n  }}\n  g = h\n  return g(t)\n}}\n"
+        );
+        let answer = answer(&source, &catalog, true);
+        assert_eq!(error_codes(&answer), ["MOV_CALL_NOT_MOVEMENT", "MOV_COMBINATOR_ARM_NOT_FUNCTION", "MOV_CALL_NOT_MOVEMENT"], "{plugin}");
+        let list = answer["functions"].as_array().unwrap();
+        assert_eq!(list.len(), 3, "{plugin}: {list:?}");
+        for f in list {
+            assert_eq!(f["effects"]["complete"], json!(false), "{plugin}: {f}");
+        }
+    }
+}
+
+// Imports the review found untested.
+
+#[test]
+fn two_aliases_of_one_library_give_one_set_of_names() {
+    let source = "import { note as one } from \"lib/a\"\nimport { note as two } from \"lib/a\"\n\nfunction go(t: <text>) {\n  one(t)\n  two(t)\n  fire one(t)\n  fire two(t)\n}\n";
+    assert_eq!(effects(source, &libraries(), "go"), row(&["lib/a:crm"], &["lib/a:note"], true));
+}
+
+/// `lib/x` and `lib/y`, each connecting its own `crm` and declaring `note`.
+fn twin_libraries() -> String {
+    let library = |edge: &str| format!("import {{ `@lf/attio` as attio }} from adapters\nimport {{ acme }} from credentials\n\ncrm = connect attio using acme\n\nexport function note(t: <text>) {{\n  write crm-[:{edge}]-> {{ Name: t }}\n}}\n");
+    with_files(&[("lib/x", &library("Companies")), ("lib/y", &library("People"))])
+}
+
+#[test]
+fn the_same_function_name_in_two_libraries_is_two_functions() {
+    let source = "import { note as xn } from \"lib/x\"\nimport { note as yn } from \"lib/y\"\n\nfunction go(t: <text>) {\n  xn(t)\n  yn(t)\n  fire xn(t)\n  fire yn(t)\n}\n";
+    assert_eq!(effects(source, &twin_libraries(), "go"), row(&["lib/x:crm", "lib/y:crm"], &["lib/x:note", "lib/y:note"], true));
+}
+
+#[test]
+fn a_library_that_imports_the_program_back_is_a_cycle_and_no_entry_is_complete() {
+    // The program is saved as `main`; the library it imports imports `main`.
+    let program = "import { c } from \"lib/c\"\n\nexport function go(t: <text>) {\n  c(t)\n}\n";
+    let c = "import { go } from \"main\"\n\nexport function c(t: <text>) {\n  go(t)\n}\n";
+    let catalog = with_files(&[("main", program), ("lib/c", c)]);
+    let answer = answer(program, &catalog, true);
+    assert!(error_codes(&answer).iter().any(|code| code == "MOV_IMPORT_CYCLE"), "{:?}", error_codes(&answer));
+    for f in answer["functions"].as_array().unwrap() {
+        assert_eq!(f["effects"]["complete"], json!(false), "{f}");
+    }
+}
+
+#[test]
+fn a_library_file_that_is_missing_is_an_error_and_no_entry_is_complete() {
+    let source = "import { gone } from \"lib/missing\"\n\nfunction go(t: <text>) {\n  gone(t)\n}\n\nfunction other() {\n  return 1\n}\n";
+    let answer = answer(source, &libraries(), true);
+    assert!(error_codes(&answer).iter().any(|code| code == "MOV_IMPORT_FILE_UNRESOLVED"), "{:?}", error_codes(&answer));
+    let list = answer["functions"].as_array().unwrap();
+    assert_eq!(list.len(), 2, "{list:?}");
+    for f in list {
+        assert_eq!(f["effects"]["complete"], json!(false), "{f}");
+    }
+}
+
+#[test]
+fn a_call_three_files_deep_is_followed() {
+    let p = "import { q } from \"lib/q\"\n\nexport function p(t: <text>) {\n  q(t)\n}\n";
+    let q = "import { r } from \"lib/r\"\n\nexport function q(t: <text>) {\n  r(t)\n}\n";
+    let catalog = with_files(&[("lib/p", p), ("lib/q", q), ("lib/r", LIB_B.replace("helper", "r").as_str())]);
+    let source = "import { p } from \"lib/p\"\n\nfunction go(t: <text>) {\n  p(t)\n}\n";
+    assert_eq!(effects(source, &catalog, "go"), row(&["lib/r:crm"], &[], true));
+}
+
+#[test]
+fn a_wait_inside_an_imported_function_is_the_caller_s() {
+    let library = "export function later() {\n  await sleep(1d)\n}\n";
+    let catalog = with_files(&[("lib/w", library)]);
+    let source = "import { later } from \"lib/w\"\n\nfunction go() {\n  later()\n}\n";
+    assert_eq!(
+        effects(source, &catalog, "go"),
+        json!({ "suspends": true, "writes": [], "links": [], "reads": [], "ai": false, "now": false, "fires": [], "complete": true })
+    );
+}
+
+#[test]
+fn asking_for_the_list_changes_no_diagnostic_or_type_of_a_program_that_imports_two_libraries() {
+    let catalog = with_files(&[("lib/a", LIB_A), ("lib/b", LIB_B), ("lib/w", "export function later(t: <text>): <text> {\n  await sleep(1d)\n  return t\n}\n")]);
+    let sources = [
+        "import { noted, deeper } from \"lib/a\"\nimport { later } from \"lib/w\"\n\nfunction go(t: <text>): <text> {\n  a = noted(t)\n  deeper(a)\n  f = later\n  return f(a)\n}\n\nfunction each(xs: <text[]>) {\n  s = map(xs, noted)\n  w = map(s, (x) => later(x))\n  return w\n}\n",
+        // An error in the program: the answer carries diagnostics to compare.
+        "import { noted } from \"lib/a\"\nimport { later } from \"lib/w\"\n\nfunction go(t: <text>) {\n  a = noted(t) + nowhere\n  b = later(a)\n}\n",
+    ];
+    for source in sources {
+        let asked = |functions: bool| check_answer_json(source, &catalog, options(), Asked { functions, bindings: true, ..Asked::default() });
+        let mut with = asked(true);
+        assert!(with.get("functions").is_some(), "{source}");
+        with.as_object_mut().unwrap().remove("functions");
+        assert_eq!(with, asked(false), "{source}");
+    }
+}
+

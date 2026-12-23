@@ -33,7 +33,7 @@
 // serve-module does) — a URL of the server's own for the stream the adapter
 // resolves. Otherwise a ref without one answers `method_not_implemented`.
 
-import { CREDENTIAL_REFUSED_CODE, fileDescriptorOf, fileValueOf, MANIFEST_PROTOCOL_VERSION, METHODS, PROTOCOL_VERSION, protocolMinorOf, RpcRequest, thrownMessage, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE, writeFailureUnder, writeRefusalOf } from 'engine-contracts';
+import { BUDGET_SPENT_CODE, CREDENTIAL_REFUSED_CODE, fileDescriptorOf, fileValueOf, MANIFEST_PROTOCOL_VERSION, METHODS, PROTOCOL_VERSION, protocolMinorOf, RpcRequest, thrownMessage, WRITE_MAY_HAVE_APPLIED_CODE, WRITE_NOT_APPLIED_CODE, writeFailureUnder, writeRefusalOf } from 'engine-contracts';
 
 import type { z } from 'zod';
 import type { Adapter as EngineAdapter } from 'module-runtime/adapter';
@@ -43,8 +43,9 @@ import type { FileBytes, ResolvedFileSource } from './define';
  *  `resolveFileRef` answers a source of bytes instead of a Node stream. */
 type Adapter = Omit<EngineAdapter, 'resolveFileRef'>;
 import type { ServedFile } from './served_files';
+import { ModelBudgetSpentError } from './host_models';
 import { WriteMayHaveAppliedError, WriteNotAppliedError, WriteRefusedError } from './write_outcome';
-import type { MethodName, RpcErrorShape, RpcResponseShape, WireCredentialShape, WireHostLimitsDoorShape } from 'engine-contracts';
+import type { MethodName, RpcErrorShape, RpcResponseShape, WireBudgetShape, WireCredentialShape, WireHostLimitsDoorShape } from 'engine-contracts';
 
 /**
  * Protocol method names that exist purely as server-side concepts (no
@@ -218,6 +219,8 @@ export interface CheckedRequest {
   hostLimits?: WireHostLimitsDoorShape;
   /** Where the install's inbound requests reach the module (`ctx.config.inboundUrl`). */
   inbound?: { url: string };
+  /** What the run may still spend, on a call made for a step of a run. */
+  budget?: WireBudgetShape;
 }
 
 /** Genuinely malformed transport (non-JSON / envelope shape violation) →
@@ -261,6 +264,7 @@ export function checkEnvelope(raw: unknown): { ok: true; request: CheckedRequest
       ...(parsed.settings !== undefined ? { settings: parsed.settings } : {}),
       ...(parsed.hostLimits !== undefined ? { hostLimits: parsed.hostLimits } : {}),
       ...(parsed.inbound !== undefined ? { inbound: parsed.inbound } : {}),
+      ...(parsed.budget !== undefined ? { budget: parsed.budget } : {}),
     },
   };
 }
@@ -420,6 +424,8 @@ export function thrownFor(error: RpcErrorShape): Error {
     }
     case WRITE_MAY_HAVE_APPLIED_CODE:
       return new WriteMayHaveAppliedError(error.message);
+    case BUDGET_SPENT_CODE:
+      return new ModelBudgetSpentError(error.message);
     case 'adapter_error':
       return new Error(error.message);
     default:
@@ -434,6 +440,7 @@ export function thrownFor(error: RpcErrorShape): Error {
 export function errorAnswer(method: string, err: unknown): RpcResponseShape {
   if (err instanceof AdapterBadRequestError) return errorEnvelope('bad_request', `${method}: ${err.message}`, false);
   if (isError(err, { kind: CredentialRefusedError, name: 'CredentialRefusedError' })) return errorEnvelope(CREDENTIAL_REFUSED_CODE, thrownMessage(err), false);
+  if (isError(err, { kind: ModelBudgetSpentError, name: 'ModelBudgetSpentError' })) return errorEnvelope(BUDGET_SPENT_CODE, thrownMessage(err), false);
   const write = writeFailureUnder(err);
   if (write !== undefined) {
     // A refusal carries the module's own sentence, even when a wrapper's message is the outer one.
