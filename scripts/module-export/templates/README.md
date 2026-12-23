@@ -44,9 +44,6 @@ listen-fire modules publish modules/{{name}} --dry-run --to <registry address>
 
 The dry run prints the module's name and version, the adapter protocol it needs, the hosts it may send requests to, and the size and checksum of its file. It publishes nothing.
 
-{{#if npmPackage}}
-The module is also an npm package, for software that loads modules in Node, such as listen-fire's hosted platform. The npm package is `{{npmName}}`.
-{{/if}}
 {{#if hasRole}}
 The module fills the host role `{{role}}`, so it is written `{{role}}={{lfName}}` wherever a module's name is typed.
 {{/if}}

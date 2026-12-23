@@ -73,14 +73,13 @@ export const PACKAGE_RULES = {
   dropScripts: ['bench', 'prepack', 'postpack'],
   // Set only on a module that is TypeScript (no Cargo.toml), so a Rust module keeps its own scripts or none.
   setScripts: { 'code:type-check': 'tsc --pretty --noEmit' },
-  // Added only to a module that is an npm package (its package.json does not say "private": true).
+  // Added only to a process module, the one kind that is an npm package.
   addScripts: { after: 'test', scripts: { 'build:npm': 'node ../../scripts/build-npm-package.mjs .' } },
   dependencySections: ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'],
   // `workspace:<range>` becomes this prefix before the version of the package at the commit.
   workspaceRanges: { '^': '^', '~': '~', '*': '' },
   // pnpm's `name: workspace:@scope/package@*` alias form is deleted.
   aliasDependency: /^workspace:@[^@]+\/[^@]+@\*$/,
-  fromTemplate: ['publishConfig'],
 };
 
 const isDroppedScript = (name) => PACKAGE_RULES.dropScripts.some((dropped) => name === dropped || name.startsWith(`${dropped}:`));
@@ -97,9 +96,11 @@ export const ROOT_FILES = [
 ];
 // `scripts/` is copied whole, except what only the move itself uses.
 export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/move-module\.test\.mjs$/, /^scripts\/templates\//];
-// A module that is an npm package takes these from the template. A module that is not (a role module) keeps its own
-// tsconfig.json and jest.config.cjs, which can differ (judge-model's jest reads its prompts as text), and has no tsconfig.build.json.
-export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'tsconfig.build.json', 'jest.config.cjs'];
+// An adapter and a process module take these from the template. A module that fills a role keeps its own tsconfig.json and
+// jest.config.cjs, which can differ (judge-model's jest reads its prompts as text).
+export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'jest.config.cjs'];
+// A process module is an npm package, and builds it with these settings, kept beside its release workflow (templates/publish-npm.yml).
+export const NPM_BUILD_SETTINGS = 'tsconfig.build.json';
 export const TEMPLATE_MODULE = 'airtable';
 // The engine's full list of audit overrides, as data, with the commit it was taken from.
 export const AUDIT_DATA_FILE = 'audit-overrides.json';
@@ -113,12 +114,12 @@ export const PROCESS_ENTRY = /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/;
 // What a process module's repository leaves out, as the move says it and the proof's last line names it.
 // Its release workflow, which publishes the npm package alone, is scripts/module-export/templates/publish-npm.yml.
 const PROCESS_PUBLISH_WORKFLOW = '.github/workflows/publish.yml';
-// The jobs of the template's release workflow that the scripts the move writes are called by (a module with a component). A template without
-// them gives the release before the split: one job that holds both rights and calls publish-module.sh in a form that no longer pushes.
-export const RELEASE_JOBS = ['verify', 'judge', 'push-component', 'publish'];
-// What each job of that workflow may hold, and nothing more: only publish holds id-token (npm's trusted publishing), only push-component holds packages (the
-// registry). A job the table does not name holds contents: read.
-const RELEASE_RIGHTS = { 'push-component': { contents: 'read', packages: 'write' }, publish: { contents: 'read', 'id-token': 'write' } };
+// The jobs of the template's release workflow (a module with a component), exactly: its one file is the component, so no job stages on npm.
+// A template with another job gives an older release: one that also staged an npm package (a job publish), or the one job before the split.
+export const RELEASE_JOBS = ['test', 'verify', 'judge', 'push-component'];
+// What each job of that workflow may hold, and nothing more: only push-component holds packages (the registry). A job the table does not
+// name holds contents: read.
+const RELEASE_RIGHTS = { 'push-component': { contents: 'read', packages: 'write' } };
 const READ_ONLY = { contents: 'read' };
 
 // The one line of the template's publish.yml header that says which packages' install scripts run: the move writes it from the data.
@@ -135,7 +136,7 @@ export function releaseWorkflowWith(text, installScripts, templateRoot) {
 /** Refuses a template whose release workflow, read as YAML, lacks a job of RELEASE_JOBS or gives any job rights other than its own. */
 export function refuseOldReleaseWorkflow(text, templateRoot) {
   const file = `${templateRoot}/.github/workflows/publish.yml`;
-  const remedy = 'The template must carry the release workflow patch (template-release-workflow.patch) before a module with a component is moved.';
+  const remedy = 'The template must carry the release workflow that pushes the component alone (test, verify, judge, push-component) before a module with a component is moved.';
   let document;
   try {
     document = parseWorkflow(text);
@@ -147,10 +148,14 @@ export function refuseOldReleaseWorkflow(text, templateRoot) {
   if (missing.length > 0) {
     throw new Refusal(`the template's ${file} has no job ${missing.join(', ')} (its jobs: ${Object.keys(jobs).join(', ') || 'none'}); a module with a component is released by the jobs ${RELEASE_JOBS.join(', ')}, which the scripts the move writes are called by. ${remedy}`);
   }
+  const extra = Object.keys(jobs).filter((job) => !RELEASE_JOBS.includes(job));
+  if (extra.length > 0) {
+    throw new Refusal(`the template's ${file} has the job ${extra.join(', ')} besides ${RELEASE_JOBS.join(', ')}; a module with a component releases its component alone, and nothing of it goes to npm. ${remedy}`);
+  }
   for (const [job, each] of Object.entries(jobs)) {
     const wanted = RELEASE_RIGHTS[job] ?? READ_ONLY;
     const held = each?.permissions;
-    if (!isDeepStrictEqual(held, wanted)) throw new Refusal(`the template's ${file} gives the job ${job} ${held === undefined ? 'no permissions block' : `the permissions ${JSON.stringify(held)}`}; it must hold ${JSON.stringify(wanted)} and nothing more (only publish holds id-token: write, only push-component holds packages: write). ${remedy}`);
+    if (!isDeepStrictEqual(held, wanted)) throw new Refusal(`the template's ${file} gives the job ${job} ${held === undefined ? 'no permissions block' : `the permissions ${JSON.stringify(held)}`}; it must hold ${JSON.stringify(wanted)} and nothing more (only push-component holds packages: write). ${remedy}`);
   }
 }
 // A reference that cannot be moved: a local action, an action or reusable workflow at a commit, or a docker image by its digest.
@@ -296,7 +301,7 @@ const RUST_TOOLCHAIN_PLACES = {
   '.github/workflows/check.yml': [{ job: 'check', before: 'Check ${{ matrix.folder }}', directory: { key: 'working-directory', value: '${{ matrix.folder }}' } }],
   [PROCESS_PUBLISH_WORKFLOW]: [
     { job: 'test', before: 'Install (only the install scripts pnpm.onlyBuiltDependencies names run), type-check, unit tests', directory: { key: 'shell', value: 'cd "modules/${GITHUB_REF_NAME%-v*}"' } },
-    { job: 'verify', before: 'Check, build and pack, from this checkout', directory: { key: 'working-directory', value: '${{ steps.module.outputs.folder }}' } },
+    { job: 'verify', before: 'Check and build, from this checkout', directory: { key: 'working-directory', value: '${{ steps.module.outputs.folder }}' } },
   ],
 };
 
@@ -988,11 +993,10 @@ export function installSection({ entries, names, reaches }) {
   return lines.join('\n');
 }
 
-export function rewritePackage(pkg, { versions, templatePkg, publishTo, repository, moduleName, isTypeScript = true, processModule = false }) {
-  // A module that says "private": true is no npm package: nothing npm-shaped is added to it.
-  const npmPackage = pkg.private !== true;
-  // A process module's own publishConfig names its bin, the file its lf-external.yaml starts: the template's names none.
-  const fromTemplate = processModule ? [] : PACKAGE_RULES.fromTemplate;
+export function rewritePackage(pkg, { versions, publishTo, repository, moduleName, isTypeScript = true, processModule = false }) {
+  // Only a process module is an npm package, and it keeps its own publishConfig, which names its bin. A module with a component releases
+  // the component alone: it says "private": true, keeps no publishConfig, and nothing npm-shaped is added to it.
+  const npmPackage = processModule;
   const aliasNames = new Set();
   const out = {};
   for (const [key, value] of Object.entries(pkg)) {
@@ -1035,15 +1039,16 @@ export function rewritePackage(pkg, { versions, templatePkg, publishTo, reposito
       out[key] = value.includes(SHRINKWRAP_FILE) ? value : [...value, SHRINKWRAP_FILE];
     } else if (key === 'repository') {
       out[key] = { type: 'git', url: repository, directory: `modules/${moduleName}` };
-    } else if (fromTemplate.includes(key)) {
-      if (npmPackage) out[key] = templatePkg[key];
+    } else if (key === 'publishConfig' || key === 'private') {
+      if (npmPackage) out[key] = value;
     } else {
       out[key] = value;
     }
+    if (key === 'name' && !npmPackage) out.private = true;
     if (key === 'version' && publishTo) out.publishTo = publishTo;
   }
+  if (!npmPackage && !('private' in out)) out.private = true;
   if (!('repository' in out)) out.repository = { type: 'git', url: repository, directory: `modules/${moduleName}` };
-  if (npmPackage) for (const key of fromTemplate) if (!(key in out)) out[key] = templatePkg[key];
   return { pkg: out, aliasNames };
 }
 
@@ -1192,10 +1197,9 @@ export function moveModule(options, log = console.log) {
   };
   if (!processModule) refuseOldReleaseWorkflow(fromTemplate(PROCESS_PUBLISH_WORKFLOW).toString('utf8'), templateRoot);
   for (const file of processModule ? ['.github/workflows/check.yml'] : ['.github/workflows/check.yml', PROCESS_PUBLISH_WORKFLOW]) refuseTaggedActions(fromTemplate(file).toString('utf8'), `the template's ${templateRoot}/${file}`);
-  const templatePkg = JSON.parse(fromTemplate(`modules/${TEMPLATE_MODULE}/package.json`).toString('utf8'));
   const copiedScripts = scriptsBesideThisOne();
   const readScript = (file) => fs.readFileSync(path.join(folderOfThisScript, path.basename(file)));
-  const npmPackage = mainPackage.private !== true;
+  const fillsRole = typeof mainPackage.lf?.role === 'string';
   // A module with a Cargo.toml is Rust, and the TypeScript rules do not apply to its scripts.
   const isTypeScript = gitText(checkout, ['ls-tree', '--name-only', commit, `${sourceDir}/Cargo.toml`]).trim() === '';
   refuseScriptsThatLeave(mainPackage, { moduleDir, file: `${sourceDir}/package.json`, text: mainPackageText, repositoryFiles: new Set([...ROOT_FILES, ...copiedScripts]), replacesScripts: isTypeScript });
@@ -1229,7 +1233,6 @@ export function moveModule(options, log = console.log) {
     const repository = options.repository ?? `https://github.com/listen-fire/${name}.git`;
     const { pkg, aliasNames } = rewritePackage(mainPackage, {
       versions,
-      templatePkg,
       publishTo: options['publish-to'],
       repository,
       moduleName: name,
@@ -1257,7 +1260,8 @@ export function moveModule(options, log = console.log) {
     checkResult(written, { moduleDir });
 
     // Step 5, files the template carries.
-    if (npmPackage) for (const file of MODULE_FILES_FROM_TEMPLATE) written.set(`${moduleDir}/${file}`, fromTemplate(`modules/${TEMPLATE_MODULE}/${file}`));
+    if (!fillsRole) for (const file of MODULE_FILES_FROM_TEMPLATE) written.set(`${moduleDir}/${file}`, fromTemplate(`modules/${TEMPLATE_MODULE}/${file}`));
+    if (processModule) written.set(`${moduleDir}/${NPM_BUILD_SETTINGS}`, fs.readFileSync(path.join(folderOfThisScript, 'templates', `process.${NPM_BUILD_SETTINGS}`)));
 
     // Step 2, root files.
     const rootFiles = [...ROOT_FILES, ...copiedScripts];
@@ -1334,7 +1338,6 @@ export function moveModule(options, log = console.log) {
         name,
         installScripts: installScriptsSentence(installScripts),
         lfName: mainPackage.lf.name,
-        npmName: mainPackage.name,
         title,
         version,
         nextVersion: nextPatch(version),
@@ -1342,7 +1345,6 @@ export function moveModule(options, log = console.log) {
         hasHosts: reaches.length > 0,
         publishTo: options['publish-to'] ?? '',
         componentFile: mainPackage.lf.component ?? 'dist/<module>.wasm',
-        npmPackage,
         hasRole: typeof mainPackage.lf.role === 'string',
         role: mainPackage.lf.role ?? '',
         needsDatabase,

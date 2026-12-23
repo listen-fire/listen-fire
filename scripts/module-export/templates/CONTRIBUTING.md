@@ -33,19 +33,10 @@ The module is the folder `modules/{{name}}`. The scripts here work on a folder u
 {{#if hasUnitTests}}
 - `__test__/*.unit.test.ts`, the unit tests. {{title}}'s jest setup is `jest.config.base.cjs`, in the root folder.
 {{/if}}
-{{#if npmPackage}}
-- `tsconfig.build.json`, the settings for building the npm package into `dist/`, beside the WebAssembly file.
-{{/if}}
 - `CHANGELOG.md`, what each version changed.
 
-{{#if npmPackage}}
-{{title}} is an npm package.
-
-{{/if}}
-{{#unless npmPackage}}
 {{title}} is not an npm package: it is a WebAssembly file published to a registry, and its `package.json` says `"private": true`.
 
-{{/unless}}
 Here you install the module kit and listen-fire's other packages from npm, as any module author does. Import them by their published names, such as `@listen-fire/module-kit/define`, as the page on writing a module does.
 
 ## Check a module
@@ -56,14 +47,9 @@ From the root folder:
 corepack pnpm check modules/{{name}}
 ```
 
-{{#if npmPackage}}
-The check installs the packages `pnpm-lock.yaml` lists. {{installScripts}} It type-checks the module and runs its unit tests. It builds the npm package and the WebAssembly file, and checks the npm package as npm would receive it. Then it runs a publish dry run with the newest listen-fire, and `listen-fire modules test` with each of the two releases below.
-{{/if}}
-{{#unless npmPackage}}
 The check installs the packages `pnpm-lock.yaml` lists. {{installScripts}} It type-checks the module and runs its unit tests, for each of those the module's `package.json` has a script for. It builds the WebAssembly file. Then it runs a publish dry run with the newest listen-fire, and `listen-fire modules test` with each of the two releases below.
-{{/unless}}
 {{#if hasRole}}
-{{title}} fills the host role `{{role}}`. The check runs `listen-fire modules test` on it with each of the two releases below, as it does for any module, and fails when that run fails. It has no npm package, so the check does not build or pack one.
+{{title}} fills the host role `{{role}}`. The check runs `listen-fire modules test` on it with each of the two releases below, as it does for any module, and fails when that run fails.
 {{/if}}
 {{#if needsDatabase}}
 The `{{role}}` role keeps its count in a database, and `listen-fire modules test` never has a default one. Start a Postgres you can throw away, and give its address in `{{databaseVariable}}`: the run leaves its rows there. For example, `{{databaseVariable}}='postgres://user:password@127.0.0.1:5432/lf_kit?sslmode=disable' corepack pnpm check modules/{{name}}`. Without `{{databaseVariable}}` the check fails at `modules test` and says so. The check workflow starts a Postgres for its job, and gives its address there.
@@ -84,7 +70,6 @@ Projects run different versions of listen-fire, so {{title}} is tested with two 
 
 A project can run a module with any release that speaks the version the module states. Testing with the oldest of those releases catches a module that works only with the newest.
 
-{{#if npmPackage}}
 ## Try the modules against an engine change
 
 To test the modules here with listen-fire packages that are not released yet, build listen-fire in your checkout of its repository with `cargo build -p listen-fire`, then run this from the root folder of this repository:
@@ -93,10 +78,9 @@ To test the modules here with listen-fire packages that are not released yet, bu
 LF_PROGRAMS=<checkout>/target/debug/listen-fire scripts/against-local-engine.sh <checkout> <empty folder>
 ```
 
-It packs listen-fire's packages from your checkout into the empty folder and installs them in a copy of this repository. It runs every check on {{title}}, loads its npm package in Node, publishes it to a fake registry, and adds it by its address to a new project, all with the listen-fire that `LF_PROGRAMS` names.
+It packs listen-fire's packages from your checkout into the empty folder and installs them in a copy of this repository. It runs every check on {{title}}, publishes it to a fake registry, and adds it by its address to a new project, all with the listen-fire that `LF_PROGRAMS` names.
 
 The script publishes to the fake registry by setting `LF_PUBLISH_TO`. When it is set, `scripts/push-component.sh` pushes to that address instead of `publishTo`, and says so on stderr before it sends anything. Use it the same way to publish to a registry of your own while you try the scripts. GitHub Actions refuses it: if a shell of yours still exports `LF_PUBLISH_TO`, unset it before you publish for real. It fetches nothing, so every other package must already be on your machine, in pnpm's store and its cache.
-{{/if}}
 
 ## Send a change
 
@@ -104,17 +88,16 @@ A fix is a pull request to this repository. When you open a pull request, GitHub
 
 ## Releases
 
-A maintainer releases a module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs five jobs, each from a fresh checkout:
+A maintainer releases a module. They raise `version` in its `package.json`, merge that into `main`, and push a tag on that commit named after the folder and the version, such as `{{name}}-v{{nextVersion}}`. Pushing the tag runs four jobs, each from a fresh checkout. The WebAssembly file is the release's one file: nothing goes to npm.
 
 - The test job installs the repository's packages ({{installScripts}}), type-checks the module and runs its unit tests. It hands nothing on.
-- The verify job runs the whole check (`scripts/check-module.sh`) with no cache, which installs the listen-fire releases it uses with their installer. It uploads exactly the WebAssembly file{{#if npmPackage}}, the npm tarball{{/if}} and their checksums, and hands on no verdict and no checksum. It can read the repository and nothing else.
-- The judge job runs three actions (`actions/checkout`, `actions/setup-node`, which downloads Node itself, and `actions/download-artifact`), each pinned by commit hash on its `uses:` line, with the version that hash was on 2026-12-21 in the comment after it (a newer version is taken by changing the hash by hand), then git, Node and this repository's scripts; it installs no package, runs no installer, installs no listen-fire and restores no cache. It downloads the verify job's files to a folder outside its checkout, and `scripts/take-handed-files.mjs` takes exactly the files it expects; anything else in the download is refused by name.{{#if npmPackage}} It judges the packed npm file with `scripts/judge-packed.mjs --component`: every file in it must be a file of the module at the tagged commit with the same bytes, the repository's `LICENSE`, or under `dist/`, its `package.json` must be the committed one but for what `pnpm pack` moves out of `publishConfig`, and the WebAssembly file in it must be the one the verify job uploaded.{{/if}} It hands on the checksum of each file. The judge does not cover the built files: the WebAssembly file and anything under `dist/` are the word of the verify job that built them. It can read the repository and nothing else.
-- The push-component job takes the WebAssembly file the same way and refuses it unless it is the file the judge job handed on. It installs listen-fire with its installer and pushes the file to {{#if publishTo}}`{{publishTo}}`{{/if}}{{#unless publishTo}}the registry address in `publishTo`{{/unless}} with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages. It holds no npm right and does not wait for an approval. The upload of the WebAssembly file to the container registry runs with no approval: nothing installs that file until a pull request to the modules list names it with its checksum and a maintainer approves that pull request. The npm step waits for approval as before.
-{{#if npmPackage}}- The publish job starts once the WebAssembly file is in the registry. It waits until a maintainer approves it on GitHub when the owner has given the `release` environment required reviewers (a setting of the repository on GitHub, which the export does not make). It downloads the files the verify job uploaded with `actions/download-artifact`, takes the npm tarball the same way, refuses it unless it is the file the judge job handed on, and uploads it to npm with `scripts/publish-module.sh`. It runs three actions (`actions/checkout`, `actions/setup-node`, which downloads Node itself with the npm it bundles, and `actions/download-artifact`), each pinned by commit hash on its `uses:` line as above, then git, Node, npm and this repository's scripts; it installs no package and runs no installer. The npm package waits there until a maintainer approves it on npmjs.com.{{/if}}{{#unless npmPackage}}- The publish job stages nothing: {{title}} fills a role, so it has no npm package.{{/unless}}
+- The verify job runs the whole check (`scripts/check-module.sh`) with no cache, which installs the listen-fire releases it uses with their installer. It uploads exactly the WebAssembly file and its checksum, and hands on no verdict and no checksum. It can read the repository and nothing else.
+- The judge job runs three actions (`actions/checkout`, `actions/setup-node`, which downloads Node itself, and `actions/download-artifact`), each pinned by commit hash on its `uses:` line, with the version that hash was on 2026-12-21 in the comment after it (a newer version is taken by changing the hash by hand), then git, Node and this repository's scripts; it installs no package, runs no installer, installs no listen-fire and restores no cache. It downloads the verify job's files to a folder outside its checkout, and `scripts/take-handed-files.mjs` takes exactly the files it expects; anything else in the download is refused by name. It hands on the checksum of the WebAssembly file. The judge does not cover the built file: the WebAssembly file is the word of the verify job that built it. It can read the repository and nothing else.
+- The push-component job takes the WebAssembly file the same way and refuses it unless it is the file the judge job handed on. It installs listen-fire with its installer and pushes the file to {{#if publishTo}}`{{publishTo}}`{{/if}}{{#unless publishTo}}the registry address in `publishTo`{{/unless}} with `scripts/push-component.sh`, which prints the line for the modules list. It can read the repository and write its packages, and does not wait for an approval. The upload of the WebAssembly file to the container registry runs with no approval: nothing installs that file until a pull request to the modules list names it with its checksum and a maintainer approves that pull request.
 
 listen-fire is fetched by version tag, in the verify and push-component jobs; this repository holds no checksum of its installer.
 
-If a run pushed the WebAssembly file and then failed on npm, re-run its failed jobs on GitHub. The rerun keeps the verify job's files and the judge job's checksums. A rerun of the push-component job finds the same file in the registry and passes, and the publish job then stages on npm. Once the run's files have expired, run the publish workflow by hand from the tag with `npm_only` checked: it pushes nothing, and npm gets a second build of the same source.
+If a run failed after the push, re-run its failed jobs on GitHub. The rerun keeps the verify job's files and the judge job's checksum, and a rerun of the push-component job finds the same file in the registry and passes.
 
 The file published is the file the check tested.
 
