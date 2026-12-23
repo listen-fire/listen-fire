@@ -687,7 +687,7 @@ Listen-Fire trusts what you send, as it trusts every other answer.
 - Optional inputs: `evidence` (per field), `resources`, `bridgeToExternal`.
 - The `data` you return is what an automation reads off the written record,
   and what [`awaitKeys`](#awaitkeys) later receives as `headData`.
-- Optional outputs: `url`, `events`.
+- Optional outputs: `url`, `events`, `warnings` ([Warnings on a write](#warnings-on-a-write)).
 
 ### updateRecord
 
@@ -704,10 +704,21 @@ The `createRecord` input plus `externalId` →
 
 ### deleteRecord
 
-`{ "recordType": "Company", "externalId": "company-1", "mutationContext": { … } }` → `{}` (optionally `{ "events": [] }`).
+`{ "recordType": "Company", "externalId": "company-1", "mutationContext": { … } }` → `{}` (optionally `{ "events": [] }` or `{ "warnings": [] }`).
 
 Asked only for a type whose descriptor says `"deletable": true`: under
 an automation cannot delete any other.
+
+### Warnings on a write
+
+The answer to `createRecord`, `updateRecord`, `deleteRecord`, `linkRecords` and `unlinkRecords` may carry `warnings`: a list of plain texts, with no kind and no code. The write has landed; each text says what the module did short of what was asked, for example `"Affinity refused the domain 'acme..com'; the company was written without it"`.
+
+- Each text is a warning on the run, code `MOVENG_WRITE_WARNING`, whose message names the connection, the record type and the record: `crm Company company-1: <text>`. For a link or an unlink the record is the one the edge starts from. `listen-fire runs show` prints it under the write, and `--json` lists it in the run's trace.
+- An empty list traces nothing.
+- A `warnings` that is not a list of text keeps the write and traces one warning saying the module's warnings could not be read.
+- What a host does with them beyond the run is the host's. It may feed them to its own `system` unit as events.
+- A host that does not know the member ignores it, so a module states no minor for it.
+- A module that lets a write through partly and wants a way to refuse instead names its own setting. The contract defines none.
 
 ### Optional methods
 
@@ -3282,6 +3293,7 @@ Later runs of `modules test` hold the fake to those shapes whenever the file exi
 
 ## Changes
 
+- **A write may answer warnings** (listen-fire 0.18.1; additive). The answer to `createRecord`, `updateRecord`, `deleteRecord`, `linkRecords` or `unlinkRecords` may carry `warnings`, a list of plain texts; each is a warning on the run, `MOVENG_WRITE_WARNING` ([Warnings on a write](#warnings-on-a-write)). A host behaviour: a module states no minor for it, because a host that does not know the member ignores it. Why: a module that wrote a record without part of what was asked had no way to say so short of failing the write.
 - **A credential listen-fire makes a token for from a key** (adapter protocol 2.14; listen-fire 0.18.0; additive). A credential may be declared `jwtBearer`: the module's manifest says, as data, which field holds the private key, the statement's claims, the token address and how its answer reads. listen-fire leaves the key out of every credential and setting it sends the module. Once it has read the declaration it refuses a served module whose bearer field is the key; on the first manifest call, before any declaration is read, it relies on a test of the value's shape and does not send a value that holds a private key as the bearer. The Node hosts make the token too (the embedder, a WebAssembly module the module kit loads, the engine's client of a module at a URL), under the same rules. Why: a vendor that signs in with a private key (a Google service account, a GitHub App, Salesforce) needed the key inside the module. The host refuses a declaration it cannot hold to its rules as `CREDENTIAL_DECLARATION_REFUSED`, and a module's update to a field the signing reads as `CREDENTIAL_UPDATE_REFUSED`. No module may declare a field whose name starts with `lf_`.
 - **A `resolveEntity` candidate may say it is exact** (adapter protocol 2.13; listen-fire 0.18.0; additive). A candidate may carry `exact`: `true` says the module's own rule found this record and it is taken without the judge, `false` says it is never taken without the judge, and none leaves the comparison of the written fields as before. Two exact candidates go to the judge; one beside near ones is taken. A value that is not a boolean fails the write by name. Why: a module whose rule is richer than "equal, case ignored" (a company found by a host with `www.` removed) could not say so, and a certain match went to the judge. A host behaviour: a module states no minor for it, because an older host ignores the member.
 - **Requests, `more`, `ceiling` and an answer cap** (adapter protocol 2.12; listen-fire 0.18.0; additive). An answer may carry `requests` ([Spend](#kinds-settings-spend-and-the-hosts-models)), the last page of `iterateRelatedPage` may carry `more: true` ([Paging](#paging)), and an edge may declare a `ceiling` ([describe](#describe)). The host refuses an answer above `maxAnswerBytes`, 16 MiB by default. Why: a run's limit counted calls to modules, and a program that reads three fields of each record failed at 334 records; it now counts the requests a module sends, a walk a module cut at its own ceiling no longer ends short in silence, and one answer cannot be read without a bound. A host behaviour: a module states no minor for it, because an older host ignores the three members.

@@ -766,11 +766,15 @@ export const WireDeleteInput = z.object({
   mutationContext: WireMutationContext,
 });
 
+/** Plain texts a write's answer may carry; each is a warning on the run. */
+const WireWriteWarnings = z.array(z.string()).optional();
+
 /** Write results are the flat `ExternalRecordRef` currency plus opaque
  *  mutation events. `UpdateResult` shares the shape. */
 export const WireWriteResult = WireExternalRecordRef.extend({
   // RecordMutationEvents stay opaque (deep KG internals).
   events: z.array(z.unknown()).optional(),
+  warnings: WireWriteWarnings,
 }).passthrough();
 
 /** NOT-FOUND contract (3b): an `updateRecord` is a write BY id; when the target
@@ -795,6 +799,7 @@ export const WireUpdateResult = z.union([WireUpdateWriteResult, WireUpdateNotFou
 export const WireDeleteResult = z
   .object({
     events: z.array(z.unknown()).optional(),
+    warnings: WireWriteWarnings,
   })
   .passthrough();
 
@@ -1866,11 +1871,11 @@ export const METHODS = {
   },
   linkRecords: {
     params: WireLinkRecordsInput,
-    result: z.object({ created: z.boolean() }),
+    result: z.object({ created: z.boolean(), warnings: WireWriteWarnings }),
   },
   unlinkRecords: {
     params: WireLinkRecordsInput,
-    result: z.object({ removed: z.boolean() }),
+    result: z.object({ removed: z.boolean(), warnings: WireWriteWarnings }),
   },
   // An edge's (WireEnsureEdgeSubscriptionInput, 2.6). Removing and
   // refreshing one also take the form a 0.12 settings listen's webhook was

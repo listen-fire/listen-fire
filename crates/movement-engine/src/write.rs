@@ -182,6 +182,14 @@ fn nullish_to_null(value: Js) -> Js {
 
 /// A write's firing record, and the record as it stood before the write
 /// (`WriteRecord.old`, version 4 on): a snapshot of what an update found.
+/// A write's answer and the record it names, for the warnings it may carry.
+pub(crate) struct WriteWarned<'a> {
+    pub(crate) adapter: &'a TargetAdapter,
+    pub(crate) record_type: &'a str,
+    pub(crate) external_id: &'a Js,
+    pub(crate) answer: &'a Js,
+}
+
 pub(crate) struct Written {
     pub(crate) record: Js,
     pub(crate) before: Option<Rc<Handle>>,
@@ -1560,6 +1568,7 @@ impl Run<'_> {
         {
             return Ok(None);
         }
+        self.trace_write_warnings(WriteWarned { adapter, record_type: &target.record_type, external_id, answer: &updated });
         let association = unique::get(&updated, "association");
         if matches!(&association, Js::String(a) if a == "unsupported") {
             let parent = &parent_links[0];
@@ -1639,6 +1648,7 @@ impl Run<'_> {
         create.set("parentLinks".into(), Js::array(parent_links.to_vec()));
         create.set("bridgeToExternal".into(), Js::Undefined);
         let created = self.store_call(adapter, "createRecord", Js::object(create)).await.map_err(|failure| thrown(Refusal::or_failure(failure, target)))?;
+        self.trace_write_warnings(WriteWarned { adapter, record_type: &target.record_type, external_id: &unique::get(&created, "externalId"), answer: &created });
         let mut record = record_head(adapter, &target.record_type, true, !adapter.dry, unique::get(&created, "externalId"));
         record.set("writtenValues".into(), fields.fields.clone());
         record.set("resultData".into(), write_result_data(&created));
@@ -1854,6 +1864,30 @@ impl Run<'_> {
         match &adapter.through {
             Through::Host(instance) => self.call_adapter(instance, method, args).await,
             Through::Local(edge) => self.local_call(edge, method, args).await,
+        }
+    }
+
+    /// A write's answered `warnings`, each a warning on the run naming the
+    /// connection and the record; the write has landed, so a `warnings` the
+    /// run cannot read is one warning and never a failure.
+    pub(crate) fn trace_write_warnings(&self, written: WriteWarned<'_>) {
+        let WriteWarned { adapter, record_type, external_id, answer } = written;
+        let at = format!("{} {record_type} {}", adapter.adapter_type, external_id.to_js_string());
+        let texts = match unique::get(answer, "warnings") {
+            Js::Undefined | Js::Null => return,
+            Js::Array(list) => list
+                .items()
+                .iter()
+                .map(|item| match item {
+                    Js::String(text) => Some(text.to_string()),
+                    _ => None,
+                })
+                .collect::<Option<Vec<String>>>(),
+            _ => None,
+        };
+        let messages = texts.unwrap_or_else(|| vec!["the module answered warnings that are not a list of text".to_string()]);
+        for text in messages {
+            self.trace(TraceEntry::Warning { code: "MOVENG_WRITE_WARNING".into(), message: Some(format!("{at}: {text}")) });
         }
     }
 
