@@ -427,17 +427,29 @@ Each entry is one top level function of the program, in source order:
     ai: false,             // it calls a model
     now: true,             // it reads the clock (Date.today)
     fires: [],             // the functions it starts as runs of their own
-    complete: true,        // false when some call could not be followed
+    complete: true,        // false when some call's target is not known, or the program has an error
   },
 }
 ```
 
-- What a function may do includes what every function it calls may do.
-- It may change something when `writes` or `links` names a connection. A link changes a connection though it writes no field, so read both.
-- `complete: false` means the check could not follow everything the function does, so treat the function as able to do anything. A call to a plugin that declares no `effects` leaves it incomplete, and so does a call to a function imported from another file, a call to a name the check could not resolve, and a write, link or read whose system the check could not place.
-- A listen's block is not listed: only its listen calls it.
+- What a function may do includes what every function it calls may do, and what every function it names may do: bound to a name, handed to another function, a list operation or a combinator, or returned, whether or not it is ever called.
+- A function changes nothing when `writes`, `links` and `fires` are all empty, `suspends` is false and `complete` is true. Use that as the rule for a check. A link changes a connection though it writes no field, so read `links` too. `fires` is listed apart, not folded into `writes`, because the run a `fire` starts is its own: it writes what the fired function writes, after the check has answered.
+- `complete: false` means the check could not follow everything the function does, so treat the function as able to do anything. It is false when some call's target is not known: a call to a plugin that declares no `effects`, to a function imported from another file, to a name the check could not resolve, or through a value whose function the check cannot see (a parameter that holds a function, a closure written outside the function, a closure another call hands back). It is false too for a write, link or read whose system the check could not place, and for every function of a program with an error.
+- `writes`, `links` and `reads` hold the name of a connection as the program connects it (`crm` in `crm = connect attio using acme`), or a name a plugin declares in its catalog entry, which may be any text (`the web`). The one fixed word a built-in gives is `files`, in `reads`, for `File.read`. Each array is sorted.
+- A listen's block is not listed: only its listen calls it. Code at the top level of the file (its connections, bindings and listens) is not listed either: only a function is.
 - The list is inferred from the function's body; nothing in the language declares it.
 - The engine refuses no call by what the function may do. Your host decides, for instance by refusing to use as a check a function that may wait or change anything.
+
+What a host gets when the program does not check, door by door. The engine package, the language package and Rust check one program at a time; `listen-fire check` checks every file of a project.
+
+| the program | the engine package's `checkAnswerInRust` | the language package's `checkAnswerInRust` | Rust `embed::functions` | `listen-fire check --functions` |
+|---|---|---|---|---|
+| an error in one function | throws `MOVENG_CHECK`, the errors in `details` | the list with the diagnostics; no entry is `complete` | `Err`, the problems | one line for the file, `functions not listed: the file has errors`; in `--json` the file is in `unlistedFiles` |
+| a parse error | throws `MOVENG_PARSE` | throws `RustCheckRefused` | `Err`, the parse problem | as for an error |
+| a release pin this release refuses | throws `MOVENG_LANGUAGE_VERSION` | no `functions` member; the refusal diagnostic | `Err`, the version problem | the command fails before any file is checked: the refusal on standard error, or in `--json` a document `{ "error" }` with no list |
+| two files, one with an error | each file is checked on its own: the one with the error as above, the other's list | the same | the same | the other file's functions listed; the one with the error as above |
+
+A list is never given for a program with an error except by the language package, and there no entry is `complete`. A host never reads "no list" as "no functions".
 
 ## 4. The host's slots
 

@@ -21,14 +21,24 @@ When an agent drives `listen-fire`, it adds `--json` to a command and reads one 
 - A credential a program uses that is not in your secrets is a diagnostic with code `MISSING_CREDENTIAL`.
 - A problem with the installed modules is a diagnostic whose `file` is the project's `lf.lock` and whose span is `1:1`. Its code is `LOCK_FORMAT_UNKNOWN`, `LOCK_FIELD_UNKNOWN`, `LOCK_UNREADABLE`, `MODULE_NOT_INSTALLED`, `MODULE_MANIFEST_MISMATCH`, `MODULE_CHECKSUM_MISMATCH`, `MODULE_NOT_READABLE`, `MODULE_FOLDER_LINKED`, `MODULE_KIND_NOT_INSTALLABLE`, `MODULE_PROTOCOL_UNSPOKEN` or `MODULE_NAME_TAKEN` (an error), or `MODULE_NOT_LOCKED` (a warning). `check` reads these first, with no network, and stops after them when any is an error.
 
-`listen-fire check --functions` adds, after each file's diagnostics, one line per function of a file that has no error, and `listen-fire check --functions --json` adds a top level `functions` array, in file order then source order. Without `--functions`, neither is printed, and the diagnostics and the exit code are the same. A file with an error lists no function. Each line reads:
+`listen-fire check --functions` adds, after each file's diagnostics, one line per function of the file, and `listen-fire check --functions --json` adds a top level `functions` array, in file order then source order. Without `--functions`, neither is printed, and the diagnostics and the exit code are the same. Each line reads:
 
 ```
 /abs/movements/a.mvt: check() -> boolean  exported  suspends: no  writes: -  links: -  reads: -  ai: no  now: yes  fires: -  complete: yes
 ```
 
+- The lines are for a person to read; a program reads `--json`. A type or a name can hold a comma or a space, so a line does not split back into its parts.
 - A parameter is `name: type`. A list is joined with `, `, and an empty list is `-`. A function with no return type leaves out ` -> …`, and one that is not exported leaves out `exported`.
 - Each `functions` entry is `{ "file", "name", "parameters", "returns"?, "exported", "effects" }`. `effects` is `{ "suspends", "writes", "links", "reads", "ai", "now", "fires", "complete" }`. `complete: no` means the check could not follow every call, so the function may do more than the line says. What each member means is in [embedding](embedding.md#what-a-function-may-do).
+- `file` is written as a diagnostic's `file` is: the file's absolute path on the machine that ran the check. Key a function on its `name` and your own name for the file.
+
+A file with an error, a parse error included, has no list. Its functions are not listed, which is not the same as a file with no function:
+
+- The lines give one line for that file in place of its functions: `/abs/movements/a.mvt: functions not listed: the file has errors`.
+- `--json` names it in `unlistedFiles`, an array of paths written as `file` is, beside `functions`. `functions` holds only the files that were listed. `unlistedFiles` is empty when every file was listed, and absent when `--functions` was not asked.
+- In a project of two files, one with an error, the other's functions are listed and the one with the error is in `unlistedFiles`.
+- When the check stops before it reads the files (an installed module or a credential is refused, above), neither `functions` nor `unlistedFiles` is written.
+- An `engine:` pin in `lf.yaml` this release does not read fails the command before any file is checked, and exits non-zero. The lines print only the refusal, on standard error (`lf.yaml pins engine 99.0.0, newer than this listen-fire (…); upgrade listen-fire`). `--json` prints `{ "error": "lf.yaml pins engine …" }`, with neither `functions` nor `unlistedFiles`.
 
 ## `listen-fire catalog --json`
 
