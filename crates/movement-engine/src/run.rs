@@ -3683,6 +3683,35 @@ mod tests {
         assert_eq!(alone["result"]["movementName"], json!("Go"));
     }
 
+    /// A plugin called with no arguments is refused as one called with too
+    /// few is, the count a function's is: the plugin is never asked.
+    #[test]
+    fn a_plugin_call_with_no_arguments_is_refused_by_its_count() {
+        let source = "import { `@lf/game` as game } from plugins\nfunction Go() {\n  up = game.stacksOf()\n}";
+        let mut catalog = serde_json::from_str::<Json>(CATALOG).unwrap();
+        catalog["plugins"] = json!({ "stacks_of": {
+            "args": ["id", "def"], "requiredArgs": ["id", "def"], "priced": false, "package": "@lf/game",
+            "argTypes": { "id": "text", "def": "text" }, "output": { "kind": "record", "fields": { "Stacks": "number" } },
+        } });
+        let mut input = segment_input(source, json!(null), &[]);
+        input["event"] = Json::Null;
+        input["movementName"] = json!("Go");
+        input["args"] = json!([]);
+        input["catalog"] = catalog;
+        let asked = RefCell::new(0);
+        let (done, _) = drive_input(input, |request| match (request.family, request.method.as_str()) {
+            ("llm.transforms", "invoke") => {
+                *asked.borrow_mut() += 1;
+                json!({ "value": wire(json!({ "data": { "Stacks": 2 } })) })
+            }
+            ("clock", "now") => json!({ "value": { "nowIso": "2026-10-07T12:00:00.000Z" } }),
+            _ => plain_host(json!({}))(request),
+        });
+        assert_eq!(*asked.borrow(), 0, "{done}");
+        let message = done["failed"]["error"]["message"].as_str().unwrap_or_default();
+        assert!(message.contains("takes 2 arguments by position") && message.contains("the checker should have caught this"), "{done}");
+    }
+
     /// The reason a value is not handed back is not counted against the
     /// limit: a result that fits without the value completes with it, even
     /// where the reason's own text is longer than the value it replaces.
