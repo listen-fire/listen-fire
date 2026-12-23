@@ -362,6 +362,13 @@ impl NodeStart {
                 }
             }
         }
+        let declared = crate::capabilities::declared_names(manifest.capabilities.iter().map(String::as_str))
+            .map_err(|why| Refusal { code: "MODULE_CAPABILITY_NOT_LENT", message: format!("{}: {why}", self.name) })?;
+        let role = match self.fills {
+            NodeFills::Role(slot) => Some(slot),
+            NodeFills::Module => None,
+        };
+        crate::role_contract::capabilities_lent(crate::role_contract::Declaring { written: &self.name, role, declared: &declared })?;
         let Some([program, script, args @ ..]) = manifest.command.as_deref() else {
             return Err(self.unreadable(format!("{shown_entry} gives no `command` of the form [node, <a file in the package>, ...]")));
         };
@@ -768,8 +775,10 @@ pub(crate) mod tests {
         let at = placed_named("@acme/doc", ADAPTER, ">=24");
         let start = module_of(&at);
         assert!(start.declares_models());
-        let process = start.process_with(start.entry(at.records.path()).unwrap_or_else(|refusal| panic!("{refusal}")), Path::new("/node"));
-        assert_eq!(process.command[0], "/node");
+        let process = start.process().unwrap_or_else(|refusal| panic!("{refusal}"));
+        assert_eq!(Path::new(&process.command[0]).file_name().and_then(|name| name.to_str()), Some("node"), "the node found on the path");
+        assert!(process.command[1].ends_with("dist/serve.js"), "{:?}", process.command);
+        assert_eq!(process.dir, start.dir);
         assert!(process.declares_models);
         assert_eq!(process.env.get("ACME_CRM_MODE").map(String::as_str), Some("plain"));
         let at = placed_named("@acme/doc", &ADAPTER.replace("kind: adapter", "kind: plugin").replace("capabilities: [models]\n", ""), ">=24");
@@ -778,6 +787,33 @@ pub(crate) mod tests {
         assert!(start.entry(at.records.path()).is_ok());
         let roled = placed(ENTRY);
         assert!(module_start(&roled.held).is_none(), "a lock entry held in a role is not an adapter or a plugin");
+    }
+
+    #[test]
+    fn a_capability_the_tool_does_not_lend_is_refused_as_a_components_is() {
+        let refused_with = |entry: &str, role: bool| {
+            let at = if role { placed(entry) } else { placed_named("@acme/doc", entry, ">=24") };
+            let start = if role { start_of(&at) } else { module_of(&at) };
+            start.entry(at.records.path()).err().expect("refused").to_string()
+        };
+        assert_eq!(
+            refused_with(&ADAPTER.replace("[models]", "[connect]"), false),
+            "@acme/doc declares the capability connect, which listen-fire lends only to a module that fills a role. (MODULE_CAPABILITY_NOT_LENT)"
+        );
+        assert_eq!(
+            refused_with(&ADAPTER.replace("[models]", "[bogus]"), false),
+            "@acme/doc: lf.capabilities names \"bogus\", which this listen-fire does not lend (it lends: state, connect, models, files) (MODULE_CAPABILITY_NOT_LENT)"
+        );
+        assert_eq!(
+            refused_with(&format!("{ENTRY}capabilities: [files]\n"), true),
+            "ocr=@acme/doc declares the capability files, which listen-fire lends only to an adapter or a plugin: a call a role makes belongs to no run. (MODULE_CAPABILITY_NOT_LENT)"
+        );
+        assert_eq!(
+            refused_with(&format!("{ENTRY}capabilities: [models]\n"), true),
+            "ocr=@acme/doc declares the capability models, which listen-fire lends to an adapter, a plugin or a module that fills the judge role. (MODULE_CAPABILITY_NOT_LENT)"
+        );
+        let at = placed(&format!("{ENTRY}capabilities: [connect]\n"));
+        assert!(start_of(&at).entry(at.records.path()).is_ok(), "a role module is lent connections");
     }
 
     #[test]
