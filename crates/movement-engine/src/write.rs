@@ -582,6 +582,10 @@ impl Run<'_> {
                 self.record_with(entry);
             }
         }
+        let held = std::mem::take(&mut *self.held_warnings.borrow_mut());
+        for warning in held {
+            self.trace(warning);
+        }
         written
     }
 
@@ -1568,7 +1572,7 @@ impl Run<'_> {
         {
             return Ok(None);
         }
-        self.trace_write_warnings(WriteWarned { adapter, record_type: &target.record_type, external_id, answer: &updated });
+        self.hold_write_warnings(WriteWarned { adapter, record_type: &target.record_type, external_id, answer: &updated });
         let association = unique::get(&updated, "association");
         if matches!(&association, Js::String(a) if a == "unsupported") {
             let parent = &parent_links[0];
@@ -1648,7 +1652,7 @@ impl Run<'_> {
         create.set("parentLinks".into(), Js::array(parent_links.to_vec()));
         create.set("bridgeToExternal".into(), Js::Undefined);
         let created = self.store_call(adapter, "createRecord", Js::object(create)).await.map_err(|failure| thrown(Refusal::or_failure(failure, target)))?;
-        self.trace_write_warnings(WriteWarned { adapter, record_type: &target.record_type, external_id: &unique::get(&created, "externalId"), answer: &created });
+        self.hold_write_warnings(WriteWarned { adapter, record_type: &target.record_type, external_id: &unique::get(&created, "externalId"), answer: &created });
         let mut record = record_head(adapter, &target.record_type, true, !adapter.dry, unique::get(&created, "externalId"));
         record.set("writtenValues".into(), fields.fields.clone());
         record.set("resultData".into(), write_result_data(&created));
@@ -1870,11 +1874,11 @@ impl Run<'_> {
     /// A write's answered `warnings`, each a warning on the run naming the
     /// connection and the record; the write has landed, so a `warnings` the
     /// run cannot read is one warning and never a failure.
-    pub(crate) fn trace_write_warnings(&self, written: WriteWarned<'_>) {
+    pub(crate) fn write_warnings(&self, written: WriteWarned<'_>) -> Vec<TraceEntry> {
         let WriteWarned { adapter, record_type, external_id, answer } = written;
         let at = format!("{} {record_type} {}", adapter.adapter_type, external_id.to_js_string());
         let texts = match unique::get(answer, "warnings") {
-            Js::Undefined | Js::Null => return,
+            Js::Undefined | Js::Null => return Vec::new(),
             Js::Array(list) => list
                 .items()
                 .iter()
@@ -1886,8 +1890,21 @@ impl Run<'_> {
             _ => None,
         };
         let messages = texts.unwrap_or_else(|| vec!["the module answered warnings that are not a list of text".to_string()]);
-        for text in messages {
-            self.trace(TraceEntry::Warning { code: "MOVENG_WRITE_WARNING".into(), message: Some(format!("{at}: {text}")) });
+        messages.into_iter().map(|text| TraceEntry::Warning { code: "MOVENG_WRITE_WARNING".into(), message: Some(format!("{at}: {text}")) }).collect()
+    }
+
+    /// The warnings of a write that is traced as an entry of its own: held
+    /// until `write_judged` has traced that entry.
+    fn hold_write_warnings(&self, written: WriteWarned<'_>) {
+        let warnings = self.write_warnings(written);
+        self.held_warnings.borrow_mut().extend(warnings);
+    }
+
+    /// The warnings of a link, an unlink or a delete, which have no trace
+    /// entry of their own.
+    pub(crate) fn trace_write_warnings(&self, written: WriteWarned<'_>) {
+        for entry in self.write_warnings(written) {
+            self.trace(entry);
         }
     }
 

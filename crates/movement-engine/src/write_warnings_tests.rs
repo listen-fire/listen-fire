@@ -98,3 +98,23 @@ fn warnings_that_are_not_text_keep_the_write() {
         );
     }
 }
+
+fn kinds_of(ran: &Ran) -> Vec<String> {
+    ran.trace.iter().map(|entry| entry["kind"].as_str().unwrap()).filter(|kind| matches!(*kind, "write" | "warning")).map(String::from).collect()
+}
+
+#[test]
+fn warnings_follow_the_writes_own_trace_entry_in_the_order_given() {
+    let ran = run_answering(CREATE, Some("values"), |_, _, _| None, warned("createRecord", json!(["first", "second"])));
+    assert!(ran.completed(), "{}", ran.done);
+    assert_eq!(kinds_of(&ran), ["write", "warning", "warning"], "{:?}", ran.trace);
+    assert_eq!(warnings_of(&ran), [warning("Deal", "made-1", "first"), warning("Deal", "made-1", "second")]);
+    let update = run_answering("  write d { Stage: \"Closed\" }\n", Some("values"), |_, _, _| None, warned("updateRecord", json!(["kept"])));
+    assert_eq!(kinds_of(&update), ["write", "warning"], "{:?}", update.trace);
+}
+
+#[test]
+fn a_links_warning_follows_the_writes_before_it() {
+    let ran = run_answering(&format!("{NEEDS_BOTH}  link a -[:Notes]-> n\n"), Some("values"), |_, _, _| None, warned("linkRecords", json!(["late"])));
+    assert_eq!(kinds_of(&ran), ["write", "write", "warning"], "{:?}", ran.trace);
+}
