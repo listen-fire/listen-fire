@@ -653,3 +653,10 @@ fn an_alias_is_read_through_the_escape_rule_so_two_spellings_of_one_name_collide
     assert!(found[0].starts_with("MOV_LISTEN_ALIAS_DUPLICATE "), "{found:#?}");
     assert!(found[0].contains("both named \"aq\""), "{found:#?}");
 }
+
+#[test]
+fn the_duplicate_alias_message_names_the_alias_as_a_literal_that_reads_back_to_it() {
+    let found = check("listen as \"a\\\"b\\\\c\" to chat-[:Channels]->-[:Messages]->-[:Interactions]-> fire f\nlisten as \"a\\\"b\\\\c\" to chat-[h:Channels WHERE h.Name == \"office\"]->-[:Messages]->-[:Interactions]-> fire f\n");
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].contains("both named \"a\\\"b\\\\c\" —"), "{found:#?}");
+}

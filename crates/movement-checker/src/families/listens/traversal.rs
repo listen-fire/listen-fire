@@ -248,7 +248,7 @@ impl Checker<'_> {
         {
             self.report(
                 codes::LISTEN_ALIAS_DUPLICATE,
-                format!("Two lanes of '{}' are both named \"{alias}\" — give each listen a distinct alias", statement.movement),
+                format!("Two lanes of '{}' are both named {} — give each listen a distinct alias", statement.movement, movement_parser::catalog::written_type::string_literal(alias)),
                 statement.span,
             );
         }
