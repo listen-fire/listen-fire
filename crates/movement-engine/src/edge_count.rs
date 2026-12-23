@@ -59,17 +59,21 @@ pub(crate) fn walk_holds(schema: Option<&InstanceSchema>, from: Option<&str>, st
         if declared == EdgeHolds::OneOrZero || narrowed {
             holds = WalkHolds::OneOrZero;
         }
-        at = Some(target);
+        at = Some(match schema {
+            Some(schema) => selected_member(schema, target, step),
+            None => target,
+        });
     }
     holds
 }
 
 /// The type one hop `step` lands on off a record of type `from`, as the
 /// catalog declares its edge (off the connection itself, `meta`, its
-/// collection's target, as the checker types a walk off a connection): what
-/// every record the hop reaches is read as. `None` where the hop lands on
-/// several types, is backwards, or is not described (its records are read
-/// by their stamps).
+/// collection's target, as the checker types a walk off a connection),
+/// narrowed to the member its WHERE selects (`selected_member`): what every
+/// record the hop reaches is read as. `None` where the hop lands on several
+/// types, is backwards, or is not described (its records are read by their
+/// stamps).
 pub(crate) fn landing_of(schema: Option<&InstanceSchema>, from: Option<&str>, step: &EdgeStep) -> Option<String> {
     let schema = schema?;
     if step.direction != EdgeDirection::Outgoing {
@@ -87,7 +91,20 @@ pub(crate) fn landing_of(schema: Option<&InstanceSchema>, from: Option<&str>, st
     if polymorphic || schema.unions.as_ref().is_some_and(|unions| unions.contains_key(target)) {
         return None;
     }
-    Some(target.clone())
+    Some(selected_member(schema, target.clone(), step))
+}
+
+/// The member of `target` a hop's WHERE selects, as the checker types the
+/// hop (movement-checker infer.rs `selected_member`): the host's narrowing
+/// when it registered one, else the member the WHERE pins by a literal;
+/// `target` itself where it selects none. Its records are that member's, so
+/// a later hop off one reads the member's edges and their counts, and a
+/// field the member alone declares.
+fn selected_member(schema: &InstanceSchema, target: String, step: &EdgeStep) -> String {
+    let Some(filter) = step.expression_filter.as_deref() else { return target };
+    let key = movement_parser::catalog::helpers::refinement_key(&target, &serde_json::to_value(filter).expect("an expression is JSON"));
+    let refined = schema.refinements.as_ref().and_then(|refinements| refinements.get(&key)).filter(|refined| schema.positions.contains_key(*refined)).cloned();
+    refined.or_else(|| movement_checker::types::pinned_member::pinned_member(schema, &target, filter)).unwrap_or(target)
 }
 
 /// A hop's fetch off `start` answered `answered` records (before the hop's

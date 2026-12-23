@@ -34,6 +34,8 @@ mod library_records;
 #[cfg(test)]
 mod list_entry_members;
 #[cfg(test)]
+mod narrowed_hop;
+#[cfg(test)]
 mod hop_limit;
 #[cfg(test)]
 mod membership;
