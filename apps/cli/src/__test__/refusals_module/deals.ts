@@ -104,6 +104,10 @@ function refuseWrite(state: State, deal: Deal, fields: Record<string, unknown>):
   return undefined;
 }
 
+/** A stage that lands with warnings: the write succeeds, and the answer says what the module left out. */
+const warningsFor = (stage: unknown): { warnings?: string[] } =>
+  stage === 'Warned' ? { warnings: ['the stage was kept, the owner was not', 'the close date was rounded to the month'] } : {};
+
 module.exports = defineModule({
   kind: 'adapter',
   name: 'deals',
@@ -149,7 +153,7 @@ module.exports = defineModule({
       if (typeof fields.Stage === 'string') deal.Stage = fields.Stage;
       writeState(state);
       log({ ...entry, outcome: 'landed' });
-      return { adapterType: 'deals', externalId, recordType, data: { Name: deal.Name, Stage: deal.Stage }, association: 'none' };
+      return { adapterType: 'deals', externalId, recordType, data: { Name: deal.Name, Stage: deal.Stage }, association: 'none', ...warningsFor(fields.Stage) };
     },
     deleteRecord: async () => {
       throw new Error('deals deletes nothing');
