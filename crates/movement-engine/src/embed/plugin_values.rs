@@ -850,3 +850,23 @@ fn a_member_parked_inside_a_plugin_resumes_after_the_module_renamed_its_argument
     assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
     assert_eq!(words.configs("fetch"), vec![json!({ "address": "b" })]);
 }
+
+/// A resume calls the plugin the park held and no other: one the catalog no
+/// longer has fails naming it, and nothing is asked, whether the operation
+/// names the plugin through its import or through a name holding it.
+#[test]
+fn a_member_parked_inside_a_plugin_the_catalog_no_longer_has_fails_its_resume_naming_it() {
+    for body in [FETCHED, "  f = words.fetch\n  r = map([\"a\", \"b\"], f)\n  out = words.say(r)\n"] {
+        let source = program("", body);
+        let mut parks = Parks::default();
+        let (outcome, _) = capped(&source, Some(&mut parks));
+        assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
+        let (_, state) = parks.suspended.pop().unwrap();
+        let without = Catalog::from_json(&catalog_without(&["@words/w/fetch"]).to_string()).unwrap();
+        let mut words = Words::default();
+        let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input(&source).catalog(without), &state, Wake::Arrival)).unwrap();
+        let Outcome::Failed(failure) = outcome else { panic!("{outcome:?}") };
+        assert!(failure.message.contains("`words` has no member `fetch`"), "{failure:?}\n{body}");
+        assert!(words.asked.is_empty(), "{:?}", words.asked);
+    }
+}
