@@ -57,6 +57,8 @@ interface StoryAddress {
 interface StoryEffects {
   reads: string[];                       // instance binding names, or a source a plugin or built-in declares ("the web", "files")
   writes: string[];
+  links?: string[];                      // the connections it links or unlinks on, also in writes
+  fires?: string[];                      // the functions it starts as runs of their own
   ai: boolean;
   now: boolean;
   suspend: boolean;
@@ -147,7 +149,7 @@ A body is a statement list a lane is capped by. `terminates` says whether it lea
 A movement's `effects` come from the sites inside its span, closures written inside it included.
 
 - **Writes.** A write adds the instance its handle is in to `writes`. A match adds it to `reads`. A write onto a node this run built adds nothing.
-- **Link, unlink and delete** add the instance of the subject's type to `writes`. **Refresh** adds it to `reads`.
+- **Link, unlink and delete** add the instance of the subject's type to `writes`. A link and an unlink also add it to `links`. **Refresh** adds it to `reads`.
 - **Walks.** A traversal head that was walked, a value path with steps, or a walk inside `exists(…)` (a hop `WHERE` included) adds to `reads` the instance of its start and of each landing.
 - **Built-ins.** A built-in called inside an expression folds in what the standard library declares it does: `File.read` reads `files`, the retired `KG_EXISTS` and `KG_VALUE` read `the knowledge graph`.
 - **`ai`.** Any extraction sets it. Inside an expression, an `llm` aggregate and `extract_value` set it.
@@ -155,7 +157,7 @@ A movement's `effects` come from the sites inside its span, closures written ins
 - **`suspend`** is the checker's own inference for the movement.
 - **Calls.**
   - A call to a movement of this file is closed by fixpoint, so a cycle shares one row.
-  - A fire adds nothing: the function it starts runs as a run of its own.
+  - A fire adds the name of the function it starts to `fires`, and nothing else: that function runs as a run of its own. A caller takes on the `fires` of the movements it calls.
   - A plugin folds in the effects it declares, under the names it declares (for example "the web").
   - A closure declared inside the same movement adds nothing, because its body already counted.
   - Anything else marks the row `partial`: an unresolved callee, an imported movement, a plugin that declares nothing, a closure from outside the movement.
@@ -180,3 +182,4 @@ The check takes no pin; the pin rule is the caller's. A caller handed a pin this
 - **Version 1, additive: `fieldType` on an extraction field (0.12.4).** Optional and nullable, so a consumer that does not read it is unaffected; the version stays 1.
 - **Version 2, in 0.13.0: an awaited traversal says `listenable`, and a listen its `path`.** An awaited traversal's `awaitable` is renamed `listenable`, the catalog's word for an edge that announces arrivals; a renamed member bumps the version. A `listen to <traversal>` node carries `path`, the traversal as written; a settings listen has none. Version 1 is still read, and deprecated.
   - Still version 2, as 2 is unreleased: a listen node loses `events`, `narrowing` and `eventTypes`, which only a settings listen filled. Every listen is a traversal from 0.13, so a node a version 2 story carries always has `path`; a version 1 story's listen node is read without the three.
+- **Version 2, additive (0.18.1): `links` and `fires` on a row.** `links` names the connections a movement links or unlinks on, which `writes` still names too; `fires` names the functions it starts. Optional, so the version stays 2.

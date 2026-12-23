@@ -3034,7 +3034,7 @@ fn every_name_is_declared_as_the_checker_lists(state: &Json, source: &str, catal
     let snapshot = movement_parser::catalog::types::CatalogSnapshot::load(catalog).unwrap();
     let program = movement_parser::stmt::parse_program(source, false).unwrap();
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
-    let answer = movement_checker::answer::check_answer_with(&program, &snapshot, options, movement_checker::answer::Asked { bindings: true, resume: None }).to_json();
+    let answer = movement_checker::answer::check_answer_with(&program, &snapshot, options, movement_checker::answer::Asked { bindings: true, resume: None, functions: false }).to_json();
     let listed = answer["bindings"].as_array().unwrap();
     for (name, descriptor) in held_names(state).into_iter().filter(|(_, d)| d.get("declared").is_some()) {
         let declared = &descriptor["declared"];

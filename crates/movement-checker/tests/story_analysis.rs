@@ -323,7 +323,7 @@ fn shapes_hold_each_node_declaration_with_its_base_folded_in() {
 fn a_movement_s_effects_are_closed_over_the_movements_it_calls() {
     let a = analysis("calls");
     // A movement calling itself is a cycle the row closes over, not a callee nobody could see.
-    assert_eq!(symbol(&a, "countdown")["effects"], json!({ "reads": [], "writes": [], "ai": false, "now": false, "suspend": false, "partial": false }));
+    assert_eq!(symbol(&a, "countdown")["effects"], json!({ "reads": [], "writes": [], "links": [], "fires": [], "ai": false, "now": false, "suspend": false, "partial": false }));
     assert_eq!(symbol(&a, "note")["effects"]["writes"], json!(["crm"]));
     let intake = &symbol(&a, "Intake")["effects"];
     assert_eq!(intake["writes"], json!(["crm"]), "the write is the callee's, folded in");
@@ -339,7 +339,7 @@ fn a_movement_s_effects_are_closed_over_the_movements_it_calls() {
     assert_eq!(triage["writes"], json!(["asks", "team", "crm"]));
 
     let w = analysis("writes");
-    assert_eq!(symbol(&w, "Rewire")["effects"], json!({ "reads": [], "writes": ["crm"], "ai": false, "now": false, "suspend": false, "partial": false }));
+    assert_eq!(symbol(&w, "Rewire")["effects"], json!({ "reads": [], "writes": ["crm"], "links": ["crm"], "fires": [], "ai": false, "now": false, "suspend": false, "partial": false }));
     assert_eq!(symbol(&w, "Intake")["effects"]["reads"], json!(["crm"]), "a match finds, so it reads");
     let e = analysis("extract");
     assert_eq!(symbol(&e, "Enrich")["effects"]["ai"], true);

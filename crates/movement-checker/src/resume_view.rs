@@ -393,7 +393,7 @@ mod tests {
         let program = movement_parser::stmt::parse_program(&form_of_text(&source), false).unwrap_or_else(|e| panic!("{source}: {e:?}"));
         let view: Option<ResumeView> = resume.map(|r| serde_json::from_value(r).expect("a resume view reads"));
         let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::host::native::NativeZones };
-        check_answer_with(&program, &catalog, options, Asked { bindings: true, resume: view.as_ref() }).to_json()
+        check_answer_with(&program, &catalog, options, Asked { bindings: true, resume: view.as_ref(), functions: false }).to_json()
     }
 
     fn answer(source: &str, resume: Option<Json>) -> Json {

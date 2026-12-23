@@ -39,6 +39,9 @@ pub struct Recording {
     /// Where an expression calls a model, reads the clock, or reads a
     /// source outside a value path.
     sites: Vec<EffectSite>,
+    /// What each function of the program hands back, as its body's walk
+    /// typed it (`None`: nothing, or nothing a value type spells).
+    returned: std::collections::HashMap<SymbolId, Option<String>>,
 }
 
 struct RecordedWrite {
@@ -322,6 +325,17 @@ impl Checker<'_> {
         }
     }
 
+    /// What function `id`'s body hands back, as the walk of its body typed it.
+    pub(crate) fn record_returned(&mut self, id: SymbolId, value: &crate::types::position::ReturnShape) {
+        let spelled = match (&value.plane.pos, &value.plane.field) {
+            (None, Some(field)) if value.returns => Some(crate::types::field::spell_type(field)),
+            _ => None,
+        };
+        if let Some(recording) = self.recorder() {
+            recording.returned.insert(id, spelled);
+        }
+    }
+
     /// A write or match, noted where its target and fields are settled.
     #[allow(clippy::too_many_arguments)] // one record's fields, named at the one call site each
     pub(crate) fn record_write(
@@ -581,45 +595,68 @@ pub fn story_analysis_json(source: &str, catalog_json: &str, options: CheckOptio
 
 /// What a movement may do (`EffectRow`), as the analysis closes it.
 #[derive(Default, Clone, PartialEq)]
-struct Row {
-    reads: Vec<String>,
-    writes: Vec<String>,
-    ai: bool,
-    now: bool,
-    suspend: bool,
-    partial: bool,
+pub(crate) struct Row {
+    pub(crate) reads: Vec<String>,
+    /// Every connection written, linked, unlinked or deleted on.
+    pub(crate) writes: Vec<String>,
+    /// The connections linked or unlinked on: also in `writes`.
+    pub(crate) links: Vec<String>,
+    /// The connections created, updated or deleted on: `writes` but for
+    /// links (the function list's `writes`, never written to the story).
+    pub(crate) changes: Vec<String>,
+    /// The functions a `fire` starts as runs of their own, each once.
+    pub(crate) fires: Vec<String>,
+    pub(crate) ai: bool,
+    pub(crate) now: bool,
+    pub(crate) suspend: bool,
+    pub(crate) partial: bool,
+}
+
+/// How a site touches the system it is in.
+#[derive(Clone, Copy)]
+enum Touch {
+    Read,
+    /// A create, update or delete.
+    Change,
+    /// A link or unlink.
+    Link,
+}
+
+fn add(names: &mut Vec<String>, name: &str) {
+    if !names.iter().any(|n| n == name) {
+        names.push(name.to_string());
+    }
 }
 
 impl Row {
-    fn read(&mut self, name: &str) {
-        if !self.reads.iter().any(|r| r == name) {
-            self.reads.push(name.to_string());
-        }
-    }
-
-    fn write(&mut self, name: &str) {
-        if !self.writes.iter().any(|w| w == name) {
-            self.writes.push(name.to_string());
+    fn note(&mut self, touch: Touch, name: &str) {
+        match touch {
+            Touch::Read => add(&mut self.reads, name),
+            Touch::Change => {
+                add(&mut self.writes, name);
+                add(&mut self.changes, name);
+            }
+            Touch::Link => {
+                add(&mut self.writes, name);
+                add(&mut self.links, name);
+            }
         }
     }
 
     /// One site touching whichever of `candidates` resolved; a site none of
     /// whose candidates resolved makes the row a lower bound.
-    fn touch(&mut self, write: bool, candidates: &[Option<String>]) {
+    fn touch(&mut self, touch: Touch, candidates: &[Option<String>]) {
         let mut placed = false;
         for name in candidates.iter().flatten() {
             placed = true;
-            if write { self.write(name) } else { self.read(name) }
+            self.note(touch, name);
         }
         self.partial |= !placed;
     }
 
     fn absorb(&mut self, other: &Row) {
-        for name in &other.reads {
-            self.read(name);
-        }
-        for name in &other.writes {
-            self.write(name);
+        for (names, theirs) in [(&mut self.reads, &other.reads), (&mut self.writes, &other.writes), (&mut self.links, &other.links), (&mut self.changes, &other.changes), (&mut self.fires, &other.fires)] {
+            theirs.iter().for_each(|name| add(names, name));
         }
         self.ai |= other.ai;
         self.now |= other.now;
@@ -627,15 +664,26 @@ impl Row {
         self.partial |= other.partial;
     }
 
+    /// A plugin's declared row: its `writes` cannot say a link from a
+    /// create, so each counts as a change.
     fn declared(declared: &DeclaredEffectRow) -> Row {
         let mut row = Row { ai: declared.ai == Some(true), now: declared.now == Some(true), suspend: declared.suspend == Some(true), ..Row::default() };
-        declared.reads.iter().flatten().for_each(|name| row.read(name));
-        declared.writes.iter().flatten().for_each(|name| row.write(name));
+        declared.reads.iter().flatten().for_each(|name| row.note(Touch::Read, name));
+        declared.writes.iter().flatten().for_each(|name| row.note(Touch::Change, name));
         row
     }
 
     fn to_json(&self) -> Json {
-        json!({ "reads": self.reads, "writes": self.writes, "ai": self.ai, "now": self.now, "suspend": self.suspend, "partial": self.partial })
+        json!({
+            "reads": self.reads,
+            "writes": self.writes,
+            "links": self.links,
+            "fires": self.fires,
+            "ai": self.ai,
+            "now": self.now,
+            "suspend": self.suspend,
+            "partial": self.partial,
+        })
     }
 }
 
@@ -682,7 +730,7 @@ impl<'w, 'c> Writer<'w, 'c> {
         let bodies: Vec<Json> =
             self.recording.bodies.iter().map(|b| json!({ "span": b.span, "kind": b.kind, "terminates": b.terminates })).collect();
         let shapes = self.shapes();
-        let rows = self.rows();
+        let rows = movement_rows(self.checker, self.recording);
         // Every scope the analysis names, each with its last binding per name.
         let mut scopes = Vec::new();
         let mut index = 0;
@@ -872,77 +920,84 @@ impl<'w, 'c> Writer<'w, 'c> {
             })
             .collect()
     }
+}
 
-    /// Each movement of the file's row: its body's sites, closed over the
-    /// movements it calls (a call cycle shares one row), with whether it may
-    /// wait the checker's own inference.
-    fn rows(&self) -> std::collections::HashMap<SymbolId, Row> {
-        let file = self.checker.scopes.scope(ScopeId(0));
-        let movements: Vec<(SymbolId, Span)> = file
-            .symbols
-            .values()
-            .copied()
-            .filter(|id| self.checker.scopes.symbol(*id).kind == SymbolKind::Movement)
-            .filter_map(|id| {
-                let span = self.checker.scopes.symbol(id).span;
-                self.recording.bodies.iter().any(|b| b.kind == "movement" && b.span == span).then_some((id, span))
-            })
-            .collect();
-        let mut direct: std::collections::HashMap<SymbolId, (Row, Vec<SymbolId>)> = std::collections::HashMap::new();
-        for (id, span) in &movements {
-            let mut row = Row { suspend: self.checker.suspends(*id), ..Row::default() };
-            let mut calls = Vec::new();
-            let within = |at: &Span| contains(span, at);
-            for write in self.recording.writes.iter().filter(|w| within(&w.span)) {
-                if !write.local {
-                    row.touch(write.action != "find", std::slice::from_ref(&write.touches));
-                }
+/// Each movement of the file's row: its body's sites, closed over the
+/// movements it calls (a call cycle shares one row), with whether it may
+/// wait the checker's own inference.
+pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording) -> std::collections::HashMap<SymbolId, Row> {
+    let file = checker.scopes.scope(ScopeId(0));
+    let movements: Vec<(SymbolId, Span)> = file
+        .symbols
+        .values()
+        .copied()
+        .filter(|id| checker.scopes.symbol(*id).kind == SymbolKind::Movement)
+        .filter_map(|id| {
+            let span = checker.scopes.symbol(id).span;
+            recording.bodies.iter().any(|b| b.kind == "movement" && b.span == span).then_some((id, span))
+        })
+        .collect();
+    let mut direct: std::collections::HashMap<SymbolId, (Row, Vec<SymbolId>)> = std::collections::HashMap::new();
+    for (id, span) in &movements {
+        let mut row = Row { suspend: checker.suspends(*id), ..Row::default() };
+        let mut calls = Vec::new();
+        let within = |at: &Span| contains(span, at);
+        for write in recording.writes.iter().filter(|w| within(&w.span)) {
+            if !write.local {
+                let touch = if write.action == "find" { Touch::Read } else { Touch::Change };
+                row.touch(touch, std::slice::from_ref(&write.touches));
             }
-            for site in self.recording.sites.iter().filter(|s| within(&s.span)) {
-                row.ai |= site.ai;
-                row.now |= site.now;
-                for read in &site.reads {
-                    row.touch(false, read);
-                }
-            }
-            for node in self.recording.nodes.iter().filter(|n| within(&n.span)) {
-                match &node.what {
-                    What::Link { touches, .. } | What::Unlink { touches, .. } | What::Delete { touches, .. } => {
-                        row.touch(true, std::slice::from_ref(touches))
-                    }
-                    What::Refresh { touches, .. } => row.touch(false, std::slice::from_ref(touches)),
-                    What::Traversal(walked) | What::ValuePath(walked) if !walked.reads.is_empty() && !walked.steps.is_empty() => {
-                        row.touch(false, &walked.reads)
-                    }
-                    What::Extract { .. } => row.ai = true,
-                    What::Call { row: callee, .. } => match callee {
-                        CalleeRow::Movement(callee) if movements.iter().any(|(m, _)| m == callee) => calls.push(*callee),
-                        CalleeRow::Declared(declared) => row.absorb(&Row::declared(declared)),
-                        CalleeRow::Closure(closure) if within(&self.checker.scopes.symbol(*closure).span) => {}
-                        _ => row.partial = true,
-                    },
-                    _ => {}
-                }
-            }
-            direct.insert(*id, (row, calls));
         }
-        let mut rows: std::collections::HashMap<SymbolId, Row> = direct.iter().map(|(id, (row, _))| (*id, row.clone())).collect();
-        loop {
-            let mut changed = false;
-            for (id, (_, calls)) in &direct {
-                let mut row = rows[id].clone();
-                for callee in calls {
-                    let theirs = rows[callee].clone();
-                    row.absorb(&theirs);
-                }
-                if row != rows[id] {
-                    rows.insert(*id, row);
-                    changed = true;
-                }
+        for site in recording.sites.iter().filter(|s| within(&s.span)) {
+            row.ai |= site.ai;
+            row.now |= site.now;
+            for read in &site.reads {
+                row.touch(Touch::Read, read);
             }
-            if !changed {
-                return rows;
+        }
+        for node in recording.nodes.iter().filter(|n| within(&n.span)) {
+            match &node.what {
+                What::Link { touches, .. } | What::Unlink { touches, .. } => row.touch(Touch::Link, std::slice::from_ref(touches)),
+                What::Delete { touches, .. } => row.touch(Touch::Change, std::slice::from_ref(touches)),
+                What::Refresh { touches, .. } => row.touch(Touch::Read, std::slice::from_ref(touches)),
+                What::Traversal(walked) | What::ValuePath(walked) if !walked.reads.is_empty() && !walked.steps.is_empty() => {
+                    row.touch(Touch::Read, &walked.reads)
+                }
+                What::Extract { .. } => row.ai = true,
+                What::Fire { callee, .. } => add(&mut row.fires, callee),
+                What::Call { row: callee, .. } => match callee {
+                    CalleeRow::Movement(callee) if movements.iter().any(|(m, _)| m == callee) => calls.push(*callee),
+                    CalleeRow::Declared(declared) => row.absorb(&Row::declared(declared)),
+                    CalleeRow::Closure(closure) if within(&checker.scopes.symbol(*closure).span) => {}
+                    _ => row.partial = true,
+                },
+                _ => {}
             }
+        }
+        direct.insert(*id, (row, calls));
+    }
+    let mut rows: std::collections::HashMap<SymbolId, Row> = direct.iter().map(|(id, (row, _))| (*id, row.clone())).collect();
+    loop {
+        let mut changed = false;
+        for (id, (_, calls)) in &direct {
+            let mut row = rows[id].clone();
+            for callee in calls {
+                let theirs = rows[callee].clone();
+                row.absorb(&theirs);
+            }
+            if row != rows[id] {
+                rows.insert(*id, row);
+                changed = true;
+            }
+        }
+        if !changed {
+            return rows;
         }
     }
+}
+
+/// What function `id`'s body hands back, as the walk of its body typed it:
+/// `None` where it hands back nothing a value type spells, or was not walked.
+pub(crate) fn returned_of(recording: &Recording, id: SymbolId) -> Option<String> {
+    recording.returned.get(&id).cloned().flatten()
 }

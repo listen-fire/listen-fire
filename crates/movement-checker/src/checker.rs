@@ -1202,6 +1202,7 @@ impl<'c> Checker<'c> {
             && self.scopes.symbol(id).kind == SymbolKind::Movement
         {
             self.record_movement_row(id, row);
+            self.record_returned(id, &returns.value);
             self.report_movement_cycle(id, movement, !returns.returns.is_empty());
         }
     }

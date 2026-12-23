@@ -192,9 +192,12 @@ pub struct Asked<'r> {
     /// The check of a resumed run: what it knows (crate::resume_view).
     /// Each diagnostic raised in past code says `past`.
     pub resume: Option<&'r crate::resume_view::ResumeView>,
+    /// Each top level function, with what it may do (crate::functions).
+    /// Turns the story's recorder on for the check.
+    pub functions: bool,
 }
 
-/// `checkAnswer`: `{diagnostics, stamps, link?, listens?, walks?, bindings?}` for `program`, as the
+/// `checkAnswer`: `{diagnostics, stamps, link?, listens?, walks?, bindings?, functions?}` for `program`, as the
 /// TypeScript's check answers the engine. A stamp whose node is not where
 /// the walk recorded it is left out, and named in `unplaced` for a test to
 /// find (never sent).
@@ -202,9 +205,9 @@ pub fn check_answer(program: &Program, catalog: &CatalogSnapshot, options: Check
     check_answer_with(program, catalog, options, Asked::default())
 }
 
-/// `check_answer`, with what `asked` asks for (`bindings?`, `resume?`).
+/// `check_answer`, with what `asked` asks for (`bindings?`, `resume?`, `functions?`).
 pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions, asked: Asked<'_>) -> Answer {
-    let noting = crate::Noting { story: false, walks: true, bindings: asked.bindings, resume: asked.resume, fires: None };
+    let noting = crate::Noting { story: asked.functions, walks: true, bindings: asked.bindings, resume: asked.resume, fires: None };
     let (diagnostics, mut checker) = crate::run_check_with(program, catalog, options, noting);
     checker.stamp_wait_entries();
     let listens = checker.listens.take_plans();
@@ -234,7 +237,11 @@ pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: 
     let unwatched = checker.listens.take_unwatched();
     let walks = crate::walk_list::function_walks(program, checker.walks.as_deref().unwrap_or_default());
     let bindings = checker.bindings_json();
-    Answer { diagnostics, stamps, link, listens, walks, bindings, unwatched, unplaced }
+    let functions = asked.functions.then(|| {
+        let rows = checker.story.as_deref().map(|recording| crate::story::movement_rows(&checker, recording)).unwrap_or_default();
+        crate::functions::function_list(&checker, program, &rows)
+    });
+    Answer { diagnostics, stamps, link, listens, walks, bindings, functions, unwatched, unplaced }
 }
 
 /// What `check_answer` answers.
@@ -250,6 +257,9 @@ pub struct Answer {
     /// Each place a name is declared, with its written type, when asked
     /// for (crate::written_type).
     pub bindings: Option<Vec<Json>>,
+    /// Each top level function, with what it may do, when asked for
+    /// (crate::functions).
+    pub functions: Option<Vec<crate::functions::FunctionFacts>>,
     /// Where each `listen to <traversal>` the check refuses is written: it
     /// has no plan, so no host watches it (never sent).
     pub unwatched: Vec<movement_parser::ast::Span>,
@@ -271,6 +281,9 @@ impl Answer {
         }
         if let Some(bindings) = &self.bindings {
             answer["bindings"] = json!(bindings);
+        }
+        if let Some(functions) = &self.functions {
+            answer["functions"] = serde_json::to_value(functions).expect("a function list is always JSON");
         }
         answer
     }

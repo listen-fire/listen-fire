@@ -353,7 +353,7 @@ pub fn check_fragment(piece: &Piece<'_>, scope: &FragmentScope) -> Result<Fragme
     let diagnostics: Vec<FragmentDiagnostic> = analysis.diagnostics.iter().filter(|d| d.code != codes::LISTEN_MISSING).map(|d| placed(d, &wrapped.map)).collect();
     let checks = !diagnostics.iter().any(|d| d.severity == Severity::Error);
     let (result_type, effects) = match piece.kind {
-        PieceKind::Expression | PieceKind::Block => (result_type(&analysis), if checks { effects::of(&story.to_json(), &program) } else { None }),
+        PieceKind::Expression | PieceKind::Block => (result_type(&analysis), if checks { effects::of(&story.to_json()) } else { None }),
         PieceKind::Script | PieceKind::Connect | PieceKind::Type => (None, None),
     };
     Ok(FragmentCheck { diagnostics, result_type, effects })

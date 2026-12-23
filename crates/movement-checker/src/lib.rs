@@ -16,6 +16,7 @@ pub mod description;
 mod diagnostic;
 pub mod families;
 pub mod fires_fit;
+pub mod functions;
 pub mod host;
 mod meta;
 pub mod query;
@@ -156,6 +157,15 @@ pub fn check_source(source: &str, catalog: &CatalogSnapshot, options: CheckOptio
 pub fn check_form(source: &str, catalog: &CatalogSnapshot, options: CheckOptions) -> Result<Vec<Diagnostic>, ParseRefusal> {
     let program = movement_parser::stmt::parse_program(source, false).map_err(ParseRefusal::of)?;
     Ok(check_program(&program, catalog, options))
+}
+
+/// Parses `source`, text from outside (UTF-8), and checks it: its
+/// diagnostics, and each top level function with what it may do
+/// (crate::functions).
+pub fn functions_of(source: &str, catalog: &CatalogSnapshot, options: CheckOptions) -> Result<(Vec<Diagnostic>, Vec<functions::FunctionFacts>), ParseRefusal> {
+    let program = movement_parser::stmt::parse_program(&form_of_text(source), false).map_err(ParseRefusal::of)?;
+    let answer = answer::check_answer_with(&program, catalog, options, answer::Asked { functions: true, ..answer::Asked::default() });
+    Ok((answer.diagnostics, answer.functions.unwrap_or_default()))
 }
 
 /// The check as JSON: `{diagnostics}`, or `{error}` for a source that does

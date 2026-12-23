@@ -882,7 +882,7 @@ fn native_check(program: &ast::Program, catalog: &CatalogSnapshot, check: &Resum
     };
     // Every binding's place and written type, which a park saves beside
     // each value the run holds.
-    let asked = movement_checker::answer::Asked { bindings: true, resume };
+    let asked = movement_checker::answer::Asked { bindings: true, resume, functions: false };
     let answer = movement_checker::answer::check_answer_with(program, catalog, options, asked);
     let (passed, blocking): (Vec<_>, Vec<_>) =
         answer.diagnostics.iter().filter(|d| d.is_error() && d.code != movement_checker::codes::WRITE_SHAPE_RETIRED).partition(|d| d.past);
