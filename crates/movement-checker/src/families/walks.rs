@@ -44,7 +44,7 @@
 use indexmap::IndexMap;
 use movement_parser::ast::{PathHead, PathRoot};
 use movement_parser::catalog::types::{CollectionSchema, EdgeCapability, EdgeSchema, PositionSchema, PushMode};
-use movement_parser::lowering::expression::{AggregationFunction, EdgeStep, Expression, FilterOperator, ListElement, LogicalOp, OrderDirection, StaticValue, TraversalStep};
+use movement_parser::lowering::expression::{AggregationFunction, EdgeStep, Expression, FilterOperator, ListElement, LogicalOp, ObjectMember, OrderDirection, StaticValue, TraversalStep};
 
 use movement_parser::surface::phrase::spell_word;
 
@@ -1748,6 +1748,11 @@ fn predicate_of(expr: &Expression, call: &dyn Fn(&Expression) -> bool) -> bool {
         Expression::List { elements } => elements.iter().all(|e| match e {
             ListElement::Expression(e) => each(e),
             ListElement::Spread(s) => each(&s.expression),
+        }),
+        // A record written in place (a plugin's options) is judged as a list is: by its members.
+        Expression::Object { entries } => entries.iter().all(|entry| match entry {
+            ObjectMember::Entry { value, .. } => each(value),
+            ObjectMember::Spread(s) => each(&s.expression),
         }),
         Expression::Compare { left, right, .. } | Expression::Arithmetic { left, right, .. } => each(left) && each(right),
         Expression::Logical { operands, .. } => operands.iter().all(each),

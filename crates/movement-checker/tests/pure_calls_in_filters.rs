@@ -71,6 +71,10 @@ fn catalog() -> CatalogSnapshot {
                 "args": ["n"], "priced": false, "requiredArgs": ["n"], "argTypes": { "n": "number" }, "effects": {},
                 "output": { "kind": "value", "type": "boolean" }, "package": "@lf-platform/team", "name": "score", "pure": true
             },
+            "@lf-platform/team/check": {
+                "args": ["e", "strict"], "priced": false, "requiredArgs": ["e"], "argTypes": { "e": email, "strict": "boolean" }, "effects": {},
+                "output": { "kind": "value", "type": "boolean" }, "package": "@lf-platform/team", "name": "check", "pure": true
+            },
             "@lf-platform/team/isGuest": {
                 "args": ["e"], "priced": false, "requiredArgs": ["e"], "argTypes": { "e": email }, "effects": {},
                 "output": { "kind": "value", "type": "boolean" }, "package": "@lf-platform/team", "name": "isGuest"
@@ -396,4 +400,29 @@ fn a_plugin_value_called_in_a_walks_where_is_bound_first() {
     assert_eq!(codes(&plugin), ["MOV_CALL_NESTED"], "{plugin:#?}");
     let closure = walked("g = (e: <text & Brand<\"claim:email/address\">>) => true");
     assert_eq!(plugin.iter().map(|d| &d.message).collect::<Vec<_>>(), closure.iter().map(|d| &d.message).collect::<Vec<_>>());
+}
+
+/// A call a host judges (a listen's filter, a wait's WHERE) is told what the
+/// same call written as a statement is told: no function of the program may
+/// stand there, so the call statement is the twin. `@` is the record the
+/// call reads: the listen's, the wait's, the function's parameter.
+#[test]
+fn a_plugin_call_a_host_judges_is_told_what_the_call_as_a_statement_is_told() {
+    let told = |found: Vec<Diagnostic>| found.into_iter().map(|d| (d.code, d.message)).collect::<Vec<_>>();
+    for (call, clean) in [
+        ("t.check(@.`User Email`)", true),
+        ("t.check(@.`User Email`, { strict: true })", true),
+        ("t.check(@.`User Email`, null)", true),
+        ("t.check()", false),
+        ("t.check(@.`User Email`, { strict: true }, 1)", false),
+        ("t.check(@.Name)", false),
+        ("t.check(@.`User Email`, { strct: true })", false),
+        ("t.check(@.`User Email`, { strict: 1 })", false),
+        ("t.check(@.`User Email`, true)", false),
+    ] {
+        let statement = told(errors_of(&format!("function go(m: <s-[:Message]->>): <boolean> {{\n  y = {}\n  return y\n}}\n", call.replace('@', "m"))));
+        assert_eq!(statement.is_empty(), clean, "{call}: {statement:?}");
+        assert_eq!(told(listen(&format!("{} == true", call.replace('@', "m")))), statement, "a listen's filter: {call}");
+        assert_eq!(told(wait(&format!("{} == true", call.replace('@', "x")))), statement, "a wait's WHERE: {call}");
+    }
 }

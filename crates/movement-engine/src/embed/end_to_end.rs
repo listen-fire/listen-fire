@@ -39,6 +39,7 @@ const CATALOG: &str = r#"{
     "weigh": { "args": ["q"], "requiredArgs": ["q"], "argTypes": { "q": "text" }, "priced": false, "output": { "kind": "value", "type": "number" } },
     "tags": { "args": ["q"], "requiredArgs": ["q"], "argTypes": { "q": "text" }, "priced": false, "output": { "kind": "value", "type": { "kind": "list", "of": "text" } } },
     "@guild/roll/isSlayer": { "args": ["q"], "requiredArgs": ["q"], "argTypes": { "q": "text" }, "priced": false, "output": { "kind": "value", "type": "boolean" }, "package": "@guild/roll", "name": "isSlayer", "pure": true },
+    "@guild/roll/isSlayerOf": { "args": ["q", "guild"], "requiredArgs": ["q"], "argTypes": { "q": "text", "guild": "text" }, "priced": false, "output": { "kind": "value", "type": "boolean" }, "package": "@guild/roll", "name": "isSlayerOf", "pure": true },
     "@guild/roll/slayerNamed": { "args": ["q"], "requiredArgs": ["q"], "argTypes": { "q": "text" }, "priced": false, "output": { "kind": "record", "fields": { "Name": "text", "Rank": { "kind": "enum", "options": ["novice", "master"] } }, "maybeAbsent": true }, "package": "@guild/roll", "name": "slayerNamed", "pure": true },
     "@guild/roll/guestNamed": { "args": ["q"], "requiredArgs": ["q"], "argTypes": { "q": "text" }, "priced": false, "output": { "kind": "record", "fields": { "Nickname": { "kind": "maybeAbsent", "of": "text" } }, "maybeAbsent": true }, "package": "@guild/roll", "name": "guestNamed", "pure": true }
   },
@@ -1209,6 +1210,26 @@ fn a_wait_s_where_asks_a_pure_plugin_of_each_arrival() {
     assert_eq!(titles(&world), vec!["Ada"]);
     assert_eq!(roll.asked, vec![Data::map([("q", Data::text("Bob"))]), Data::map([("q", Data::text("Ada"))])]);
     assert_eq!(parks.waits[0].noted, vec![("reply-1".to_string(), false), ("reply-2".to_string(), true)]);
+}
+
+/// The options of a pure plugin, written in place in a wait's WHERE, are
+/// sent with each arrival it judges, as a call's are anywhere else. Before,
+/// the check refused the record (MOV_AWAIT_IMPURE_WHERE), where a listen's
+/// filter took it.
+#[test]
+fn a_wait_s_where_sends_a_pure_plugin_its_options() {
+    let body = "  t = write game-[:tickets]-> { Subject: monster.Name }
+  r = await new t-[r:Reply WHERE roll.isSlayerOf(r.Body, { guild: \"north\" })]->
+  write game-[:notes]-> { Title: r.Body }
+";
+    let source = movement("import { `@guild/roll` as roll } from plugins\n", body);
+    assert_eq!(errors(&source), vec![]);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    parks.landing_as_it_opens.push(("reply-1".into(), "Ada".into()));
+    let mut roll = Roll { slayers: vec!["Ada"], asked: Vec::new() };
+    finished(block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks).modules(&mut roll), &input(&source))));
+    assert_eq!(titles(&world), vec!["Ada"]);
+    assert_eq!(roll.asked, vec![Data::map([("q", Data::text("Ada")), ("guild", Data::text("north"))])]);
 }
 
 /// A plugin that answers the slayer of the guild's roll a name is, as a
