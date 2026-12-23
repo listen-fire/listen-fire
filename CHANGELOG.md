@@ -22,7 +22,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ## [0.18.1] - Unreleased
 
-A patch of the 0.18 key. A text written between double quotes in a statement is read the way a string literal is, so a text choice can hold a double quote or a backslash. And `listen-fire connect` no longer drops `--base-url` for a module that fills a role. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. It holds narrow breaks, shipped in a patch while few programs use the language; each is listed under Changed with who it affects and what to do. Three change what a program means or whether it checks: five places read a backslash in a quoted text differently, which no check warns about (no `.mvt` file in this repository holds a backslash in any of them); a plugin's argument is checked exactly as a function's argument is, so a call that checked with a warning in 0.18.0 is now refused; and a record written in a branch of a conditional or of `??` is refused for a key its type does not name, as one written in place is.
+A patch of the 0.18 key. A text written between double quotes in a statement is read the way a string literal is, so a text choice can hold a double quote or a backslash. And `listen-fire connect` no longer drops `--base-url` for a module that fills a role. **Which pins it reads:** `0.18.x`, as 0.18.0 did. It drops no pins. It holds narrow breaks, shipped in a patch while few programs use the language; each is listed under Changed with who it affects and what to do. Four change what a program means or whether it checks: five places read a backslash in a quoted text differently, which no check warns about (no `.mvt` file in this repository holds a backslash in any of them); a plugin's argument is checked exactly as a function's argument is, so a call that checked with a warning in 0.18.0 is now refused; a record written in a branch of a conditional or of `??` is refused for a key its type does not name, as one written in place is; and a record that shares no key with a declared record whose keys are all optional is refused.
 
 ### Changed
 
@@ -55,6 +55,15 @@ A patch of the 0.18 key. A text written between double quotes in a statement is 
   ```
 
   Now the call is refused (`MOV_CALL_ARG_TYPE`): `… and the record at '.at' in this argument has no key 'qtty' — did you mean 'qty'?`. Who is affected: a program that writes, in a branch, a record with a key the place it reaches does not declare. What to do: drop the key, or declare it in the type. A branch that is a name or a call is judged by its type, as before.
+- **Narrow break, from 0.18.1: a record that shares no key with a declared record whose keys are all optional is refused.** TypeScript refuses it too (its weak type check). 0.18.0 took it:
+
+  ```
+  function f(v: <{ a?: number }>): <number> { return 1 }
+  x = { b: 1 }
+  f(x)
+  ```
+
+  Now the call is refused (`MOV_CALL_ARG_TYPE`): `… but this argument has none of its keys: it names only the optional key 'a', and this argument has the key 'b'`. The same holds wherever a record is handed to a declared record: a function's or a plugin's argument, a member of a plugin's settings, a `return`, a typed variable, and a record inside a record or a list. An empty record (`{}`) still fits, and so does a record that shares one key. A declared record with a required key, or with no keys, is not changed. Who is affected: a program that hands such a type a record none of whose keys it declares. What to do: give the record a key the type declares, or declare its keys in the type.
 - Messages that name a text choice, a listen's alias or an extract's tier print it as a string literal, so a value with a quote, a backslash or `${` is shown the way a program writes it. So does the alias in the `listens` command's lines. Other messages that quote a text, such as an import path or a dict key, still print it between plain quotes. Only the text of a message changes, never its code.
 
 ### Added
