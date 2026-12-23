@@ -228,7 +228,7 @@ pub enum ClosureOrigin {
     Typed,
     /// A plugin: a function whose body a module provides, known by its
     /// catalog name, doing what it declares. Its arguments cross to the
-    /// module as values (`Checker::settled_at_the_wire`).
+    /// module as values (`Checker::settle_at_the_wire`).
     Plugin { name: Rc<str>, effects: Option<movement_parser::catalog::types::DeclaredEffectRow> },
 }
 
