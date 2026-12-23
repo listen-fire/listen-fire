@@ -723,6 +723,7 @@ The answer to `createRecord`, `updateRecord`, `deleteRecord`, `linkRecords` and 
 
 - Each text is a warning on the run, code `MOVENG_WRITE_WARNING`, whose message names the adapter, the record type and the record: `crm Company company-1: <text>`. For a link or an unlink the record is the one the edge starts from. `listen-fire runs show` prints it under the write, and `--json` lists it in the run's trace.
 - An empty list traces nothing.
+- A write that fails after its answer (an update that answers `association: "unsupported"` is the one case) has no result to carry the warnings on, so they are traced where the failure is raised, ahead of the failed write's own entry.
 - A `warnings` that is not a list of text keeps the write, on either host: the wire passes it through unread, and the engine traces one warning, `the module answered warnings that are not a list of text`.
 - A host records what the module sends: there is no cap on the number of warnings or the length of one.
 - What a host does with them beyond the run is the host's. It may feed them to its own `system` unit as events.
