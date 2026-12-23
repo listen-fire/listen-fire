@@ -1610,7 +1610,12 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
                     Ok(Some(host.wire.borrow().write(&Hv::of_js(&answer))))
                 }
                 Err(crate::llm_calls::Failed::Fault(message)) => return Err(Fault(message)),
-                Err(crate::llm_calls::Failed::Run(message)) => Err(failure(message)),
+                Err(crate::llm_calls::Failed::Run { message, cost }) => {
+                    // The vendor billed the call before it failed: no answer carries that to the engine's ledger.
+                    let billed: Vec<(String, f64)> = cost.into_iter().map(|(label, microdollars)| (label, microdollars as f64)).collect();
+                    charge_run(host, &billed).map_err(Fault)?;
+                    Err(failure(message))
+                }
             }
         }
         // The engine asks with its values on the wire and reads the answer as
@@ -1935,7 +1940,7 @@ fn cost_lines(spent: &[(String, f64)]) -> Vec<Js> {
         .collect()
 }
 
-/// What a failed plugin call's module said it spent: no answer carries it
+/// What a failed call's vendor billed (a plugin's module, a model call): no answer carries it
 /// to the engine's ledger, so it goes to the run's account directly.
 fn charge_run(host: &SegmentHost<'_>, spent: &[(String, f64)]) -> Result<(), String> {
     let total: f64 = spent.iter().map(|(_, micro)| micro).sum();

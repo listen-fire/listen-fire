@@ -92,27 +92,32 @@ pub(crate) const BUDGET_SPENT: &str = "this run's cost budget is spent: the pric
 pub enum Failed {
     /// The request itself is malformed: a fault in the caller, not the run's.
     Fault(String),
-    /// The call failed; the run fails with this message.
-    Run(String),
+    /// The call failed; the run fails with this message. `cost` is what the vendor billed before the call
+    /// failed, which the run is still charged.
+    Run { message: String, cost: Vec<(String, i64)> },
 }
 
 /// Serve one `llm` request of the engine.
 /// `run_id`: the run the request is made inside, which a models module is told.
 pub async fn serve(label: &str, args: &Json, run_id: Option<&str>) -> Result<Js, Failed> {
+    serve_by(crate::remote_slots::models().as_deref(), label, args, run_id).await
+}
+
+async fn serve_by(models: Option<&ModelsModule>, label: &str, args: &Json, run_id: Option<&str>) -> Result<Js, Failed> {
     match label {
         "llm.extractCall.call" => {
             let mut request = ModelRequest::read(label, args).map_err(Failed::Fault)?;
             request.output_budget = output_budget_on();
             request.run_id = run_id.map(str::to_string);
             let meter = Meter::new(request.budget);
-            let answered = answer(crate::remote_slots::models().as_deref(), &request, &meter).await;
+            let answered = answer(models, &request, &meter).await;
             match answered {
                 Ok(mut answer) => {
                     answer.insert("cost".into(), meter.lines());
                     Ok(Js::Obj(answer))
                 }
                 Err(ChatError::BudgetSpent) => Ok(refused(&meter)),
-                Err(ChatError::Failed(message)) => Err(Failed::Run(message)),
+                Err(ChatError::Failed(message)) => Err(Failed::Run { message, cost: meter.charged() }),
             }
         }
         other => Err(Failed::Fault(format!("the host has no route for {other}"))),
@@ -864,7 +869,7 @@ async fn answer_by_module(models: &crate::remote_slots::ModelsModule, request: &
     for (label, microdollars) in answered.cost {
         meter.charge(label, microdollars);
     }
-    // Charged first: the tokens were spent.
+    // Charged above, on the meter, before this can fail; `serve` hands what the meter holds to the run along with the failure.
     if truncated {
         let spent = format!("{continuations} continuation{}", if continuations == 1 { "" } else { "s" });
         return Err(truncation_failure(request, &format!("the model hit the {ceiling}-token output ceiling and was still truncated after {spent}")));
@@ -1409,6 +1414,27 @@ pub(crate) mod tests {
                 assert!(message.ends_with("(EXTRACTION_OUTPUT_BUDGET off)."), "{message}");
                 // The tokens were spent, so the run is charged all the same.
                 assert_eq!(meter.spent.get(), 10);
+            })
+            .await;
+    }
+
+    /// The extraction call's failure carries what the vendor billed, which the run is charged all the same;
+    /// a call answered whole carries its cost on the answer instead, so nothing is charged twice.
+    #[tokio::test]
+    async fn an_extraction_call_that_fails_after_the_vendor_billed_it_hands_the_run_its_cost() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let args = serde_json::json!({ "wire": true, "label": "t", "system": "s", "model": "sonnet", "blocks": [{ "text": "u" }], "budget": { "remainingMicrodollars": null } });
+                let (module, _) = models_module(answered_with(r#""truncated":true,"continuations":1"#), None).await;
+                let Err(Failed::Run { message, cost }) = serve_by(Some(&module), "llm.extractCall.call", &args, None).await else { panic!("expected a failure") };
+                assert!(message.contains("still truncated"), "{message}");
+                assert_eq!(cost, [("acme/small".to_owned(), 10)]);
+                let (module, _) = models_module(answered(10), None).await;
+                let Ok(answer) = serve_by(Some(&module), "llm.extractCall.call", &args, None).await else { panic!("expected an answer") };
+                assert_eq!(answer.get("cost").unwrap().to_json(), r#"[{"source":"acme/small","microdollars":10}]"#);
+                // A call the vendor never answered bills nothing.
+                let Err(Failed::Run { cost, .. }) = serve_by(None, "llm.extractCall.call", &args, None).await else { panic!("expected a failure") };
+                assert!(cost.is_empty());
             })
             .await;
     }
