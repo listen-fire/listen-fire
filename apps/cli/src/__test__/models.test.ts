@@ -639,6 +639,88 @@ test('listen-fire run: the same plugin with no models module added runs clean: n
   assert.ok(companies(dir).includes('Welcome, Vireo Robotics'), `${companies(dir).join(', ')}\n${run.out}`);
 });
 
+// A priced plugin that asks the host's model and then fails: what the model cost is billed, and the call
+// fails. `body` is the function's body; the program fires it on each company.
+function writeBillingThenFailingPlugin(dir: string, body: string[]): void {
+  rmSync(join(dir, 'movements/companies.mvt'));
+  mkdirSync(join(dir, 'externals/greeter'));
+  writeFileSync(join(dir, 'externals/greeter/lf-external.yaml'), 'name: greeter\nkind: plugin\nmodule: ./greeter.ts\ncapabilities: [models]\n');
+  writeFileSync(
+    join(dir, 'externals/greeter/greeter.ts'),
+    `module.exports = {
+  kind: 'plugin',
+  name: '@acme/greeter',
+  credentials: [],
+  plugins: [{
+    priced: true,
+    signature: {
+      name: 'greet',
+      description: 'A welcome line for a company, written by the host\\'s model.',
+      params: [{ name: 'name', type: { kind: 'string' }, required: true }],
+      dataDependency: 'none',
+      additions: {},
+      effects: {},
+      output: { kind: 'value', type: { kind: 'string' } },
+    },
+  }],
+  create: (ctx: { models: { chat(input: { label: string; system: string; userMessage: string }): Promise<string> } }) => ({
+    invokePlugin: async ({ config }: { config: Record<string, unknown> }) => {
+      await ctx.models.chat({ label: 'greeter.greet', system: 'You write welcome lines.', userMessage: 'Greet ' + String(config.name) });
+      throw new Error('the greeting could not be written');
+    },
+  }),
+};
+`,
+  );
+  writeFileSync(
+    join(dir, 'movements/greeted.mvt'),
+    [
+      'import { acme_crm } from adapters',
+      'import { `@acme/greeter` as greeter } from plugins',
+      'import { acme } from credentials',
+      '',
+      'crm = connect acme_crm using acme',
+      '',
+      'function greet_it(company: <crm-[:Company]->>) {',
+      ...body,
+      '}',
+      '',
+      'listen to crm-[:Company]-> fire greet_it',
+      '',
+    ].join('\n'),
+  );
+}
+
+// The cost of a plugin call that fails after its module was billed reaches the engine's ledger with the
+// call's failure: the run's total holds it, the two accounts agree, and the run fails with the plugin's error.
+test('listen-fire run: a plugin call that fails after its module was billed is charged to the run', async () => {
+  const dir = project();
+  withModelsModule(dir);
+  writeBillingThenFailingPlugin(dir, ['  write crm-[:Company]-> { Name: greeter.greet(company.Name) }']);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.match(run.out, /the greeting could not be written/, run.out);
+  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+  assert.deepEqual(runsOf(dir), [{ status: 'failed', spent: 2500 }], run.out);
+});
+
+// Two such calls one after the other, the first one's failure forgiven: its cost meets the cap inside the
+// same segment, so the second call is never made and the run parks at its cap.
+test('listen-fire run: the cost of a failed plugin call counts against the cap before the next call of the segment', async () => {
+  const dir = project();
+  withModelsModule(dir);
+  appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 0.002\n');
+  writeBillingThenFailingPlugin(dir, [
+    '  both = all(() => {',
+    '    return greeter.greet(company.Name)',
+    '  }, () => {',
+    '    return greeter.greet(company.Name)',
+    '  }, { concurrency: 1, onError: "ignore" })',
+  ]);
+  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+  assert.match(run.out, /^run \S+ greeted:greet_it parked/m, run.out);
+  assert.deepEqual(runsOf(dir), [{ status: 'parked', spent: 2500 }], run.out);
+});
+
 // `check` reads the project's externals before it looks at the models role, so an external entry that
 // cannot be read is now reported even where the credentials the program names are missing too.
 test('listen-fire check: a malformed external entry is an error, whether or not the program names a credential the project lacks', async () => {
