@@ -685,3 +685,20 @@ fn a_wait_inside_an_imported_function_is_the_caller_s() {
     );
 }
 
+#[test]
+fn asking_for_the_list_changes_no_diagnostic_or_type_of_a_program_that_imports_two_libraries() {
+    let catalog = with_files(&[("lib/a", LIB_A), ("lib/b", LIB_B), ("lib/w", "export function later(t: <text>): <text> {\n  await sleep(1d)\n  return t\n}\n")]);
+    let sources = [
+        "import { noted, deeper } from \"lib/a\"\nimport { later } from \"lib/w\"\n\nfunction go(t: <text>): <text> {\n  a = noted(t)\n  deeper(a)\n  f = later\n  return f(a)\n}\n\nfunction each(xs: <text[]>) {\n  s = map(xs, noted)\n  w = map(s, (x) => later(x))\n  return w\n}\n",
+        // An error in the program: the answer carries diagnostics to compare.
+        "import { noted } from \"lib/a\"\nimport { later } from \"lib/w\"\n\nfunction go(t: <text>) {\n  a = noted(t) + nowhere\n  b = later(a)\n}\n",
+    ];
+    for source in sources {
+        let asked = |functions: bool| check_answer_json(source, &catalog, options(), Asked { functions, bindings: true, ..Asked::default() });
+        let mut with = asked(true);
+        assert!(with.get("functions").is_some(), "{source}");
+        with.as_object_mut().unwrap().remove("functions");
+        assert_eq!(with, asked(false), "{source}");
+    }
+}
+
