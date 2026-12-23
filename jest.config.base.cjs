@@ -30,3 +30,20 @@ module.exports = (rootDir, overrides = {}) => ({
 });
 
 module.exports.TS_JEST = TS_JEST;
+
+// For a package whose dependencies ship as ES modules only: jest runs CommonJS, so
+// those dependencies are transpiled along with the sources. One transform entry
+// serves both, because jest builds one ts-jest instance per path and its options
+// would otherwise apply to only one of them.
+module.exports.transpilingPackages = (rootDir, packageNames) => {
+  const config = module.exports(rootDir);
+  const [tsJest, tsJestOptions] = config.transform['^.+\\.tsx?$'];
+  return {
+    ...config,
+    transform: {
+      '^.+\\.(tsx?|m?js)$': [tsJest, { ...tsJestOptions, tsconfig: { ...tsJestOptions.tsconfig, allowJs: true } }],
+    },
+    transformIgnorePatterns: [`/node_modules/(?!\\.pnpm/|(?:${packageNames.join('|')})/)`],
+  };
+};
+
