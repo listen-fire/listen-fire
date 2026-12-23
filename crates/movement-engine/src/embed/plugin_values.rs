@@ -829,3 +829,24 @@ fn a_plugin_held_under_the_engines_first_parameter_name_is_still_the_one_called(
     let source = program("", "  p0 = words.echoEnd\n  r = map([\"a\", \"b\"], p0)\n  out = words.say(r)\n");
     assert_eq!(said_under(&source, &named_catalog()), Ok(vec![json!(["a", "b"])]));
 }
+
+/// The engine's names are its own, so a module that renamed its argument
+/// between the park and the resume is asked under its new name. Before, the
+/// resume named the parameter from the new catalog: "'address' is not in scope".
+#[test]
+fn a_member_parked_inside_a_plugin_resumes_after_the_module_renamed_its_argument() {
+    let source = program("", FETCHED);
+    let mut parks = Parks::default();
+    let (outcome, _) = capped(&source, Some(&mut parks));
+    assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
+    let (_, state) = parks.suspended.pop().unwrap();
+    let mut renamed: Json = serde_json::from_str(CATALOG).unwrap();
+    renamed["plugins"]["@words/w/fetch"]["args"] = json!(["address"]);
+    renamed["plugins"]["@words/w/fetch"]["requiredArgs"] = json!(["address"]);
+    renamed["plugins"]["@words/w/fetch"]["argTypes"] = json!({ "address": "text" });
+    let mut words = Words::default();
+    let input = input(&source).catalog(Catalog::from_json(&renamed.to_string()).unwrap());
+    let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input, &state, Wake::Arrival)).unwrap();
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    assert_eq!(words.configs("fetch"), vec![json!({ "address": "b" })]);
+}
