@@ -37,6 +37,7 @@ import { assertMaxReturnedDepthConfigured, refuseUnreadableReadsReturned } from 
 import { buildCatalogSnapshot, type CatalogAdapterInput } from 'movement-engine/public/catalog';
 import { MovementEngineError, inProcessHost, introspectAdapter, type InProcessHostOptions } from 'movement-engine/public/embed';
 import type { EngineHost } from 'movement-engine/public/host';
+import { reportRunCost } from 'movement-engine/public/models';
 import {
   arrivalReceiptKey,
   arrivalTriggerOf,
@@ -654,6 +655,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       files: refusingFiles(`this host keeps no files for ${module.name}`),
       kv: memoryKv(),
       validateResults: inProcessValidationDefault(process.env),
+      // Charged to the call being served, so what a step's call spent rides that call's answer to its run.
+      spend: { charge: (line) => reportRunCost({ source: { kind: 'adapter', name: line.label }, microdollars: line.microdollars }) },
       ...options.moduleHost?.({ tenant, connection: connection.name }),
       tenant,
       credential,
