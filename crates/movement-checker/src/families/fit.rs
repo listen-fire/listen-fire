@@ -297,10 +297,22 @@ impl Checker<'_> {
     /// `keyed` says whether the value is the record or a member of the list
     /// handed over.
     fn fit_keys(&mut self, keys: &JsMap<Option<Ty>>, got: &Ty, (opening, this, code): (&str, &str, &'static str), keyed: Keyed, span: Span) {
-        let (this, its) = match keyed {
-            Keyed::Record => (this.to_string(), "its"),
-            Keyed::Member => (format!("a member of {this}"), "a member's"),
+        self.fit_keys_of(keys, got, (opening, this, code), keyed, false, span);
+    }
+
+    /// `union_member`: the value is one member of a union of records, which `this` names.
+    fn fit_keys_of(&mut self, keys: &JsMap<Option<Ty>>, got: &Ty, (opening, this, code): (&str, &str, &'static str), keyed: Keyed, union_member: bool, span: Span) {
+        if let Some(members) = records_of_union(got) {
+            for member in members {
+                self.fit_keys_of(keys, member, (opening, &format!("the member {} of {this}", spell_type(member)), code), keyed, true, span);
+            }
+            return;
+        }
+        let (this, whose) = match keyed {
+            Keyed::Record => (this.to_string(), "its key"),
+            Keyed::Member => (format!("a member of {this}"), "a member's key"),
         };
+        let whose = |key: &String| if union_member { format!("the key '{key}' of {this}") } else { format!("{whose} '{key}'") };
         let Ty::Dict { shape: supplied, .. } = got else {
             self.report(code, format!("{opening}, but {this} is {}", spell_type(got)), span);
             return;
@@ -322,11 +334,11 @@ impl Checker<'_> {
             let (Some(key_ty), Some(Some(given))) = (key_ty, supplied.0.get(key)) else { continue };
             if let Some(absence) = absence_misfit(given, key_ty) {
                 let said = absence.said("the value given for it", &crate::binding_types::key_absence_remedy(key));
-                self.report(code, format!("{opening}, and {its} key '{key}' is required, but {said}"), span);
+                self.report(code, format!("{opening}, and {} is required, but {said}", whose(key)), span);
             } else if lacks_a_brand(given, key_ty) || unvouched_for_a_brand(Some(given), key_ty) {
-                self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{opening}, and {its} key '{key}' takes {}", spell_type(strip_absent(key_ty))), "the value given for it", Some(given)), span);
+                self.report(codes::BRAND_REQUIRED, brand_required_message(&format!("{opening}, and {} takes {}", whose(key), spell_type(strip_absent(key_ty))), "the value given for it", Some(given)), span);
             } else if !field_assignable(given, key_ty) {
-                self.report(code, format!("{opening}, and {its} key '{key}' takes {}, but the value given for it is {}", spell_type(strip_absent(key_ty)), spell_type(strip_absent(given))), span);
+                self.report(code, format!("{opening}, and {} takes {}, but the value given for it is {}", whose(key), spell_type(strip_absent(key_ty)), spell_type(strip_absent(given))), span);
             }
         }
     }
@@ -336,6 +348,12 @@ impl Checker<'_> {
     /// type check refuses it. A record written in place is told this by the
     /// keys its type lacks instead (`report_written_excess`).
     fn fit_some_key(&mut self, keys: &JsMap<Option<Ty>>, got: &Ty, (opening, this, code): (&str, &str, &'static str), keyed: Keyed, span: Span) {
+        if let Some(members) = records_of_union(got) {
+            for member in members {
+                self.fit_some_key(keys, member, (opening, &format!("the member {} of {this}", spell_type(member)), code), keyed, span);
+            }
+            return;
+        }
         let Ty::Dict { shape: Some(supplied), .. } = got else { return };
         if !crate::types::field::shares_no_optional_key(supplied, keys) {
             return;
@@ -526,6 +544,15 @@ struct Excess {
 enum Keyed {
     Record,
     Member,
+}
+
+/// The members of a union whose every member is a record: each is judged by
+/// the rules a single record gets, and the union fits when each member does,
+/// as TypeScript fits a union of object types. None for any other value,
+/// a union with a member that is no record included.
+fn records_of_union(got: &Ty) -> Option<&[Ty]> {
+    let Ty::Union(members) = got else { return None };
+    members.iter().all(|member| matches!(member, Ty::Dict { .. })).then_some(members.as_slice())
 }
 
 /// A list of records of values, or of lists of them, handed to a declared

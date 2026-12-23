@@ -1262,6 +1262,10 @@ pub fn add_hint(adapter: &str, module: &str) -> String {
 /// What `check` asks of one lock entry: its folder matches the lock, this host speaks its protocol, and its file
 /// offers the contract its manifest says (a file the lock pins may still have been edited around by hand).
 fn checked(module: &Installed) -> Result<(), Refusal> {
+    // A Node adapter or plugin is not a file to verify: it gets the checks a start makes, and nothing starts.
+    if let Some(start) = crate::node_start::module_start(module) {
+        return start.process().map(|_| ());
+    }
     let ready = module.verify()?;
     module.check_protocol()?;
     #[cfg(feature = "wasm")]

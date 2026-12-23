@@ -212,7 +212,7 @@ pub fn role_module(held: &Installed, slot: Slot) -> Option<CoreModule> {
         dir: held.dir.clone(),
         version: held.locked.version.clone(),
         pin: pin.clone(),
-        slot,
+        fills: NodeFills::Role(slot),
         records: records_dir(),
     };
     let settings: Vec<Setting> = start.declared().map(|(manifest, _)| manifest.settings).unwrap_or_default();
@@ -222,6 +222,29 @@ pub fn role_module(held: &Installed, slot: Slot) -> Option<CoreModule> {
         settings: std::borrow::Cow::Owned(settings),
         fills: Fills::Process(ProcessModule { dir: held.dir.clone(), command: Vec::new(), env: Default::default(), url: None, auth_field: None, node: Some(start), declares_models: false }),
     })
+}
+
+/// A Node lock entry that fills no role: an adapter or a plugin, started as a process module whose command is read
+/// from its package's install entry and checked only as it starts, as a role's is.
+/// None for any other entry.
+pub fn module_start(held: &Installed) -> Option<NodeStart> {
+    let Pin::Node(pin) = &held.locked.pin else { return None };
+    held.module.role.is_none().then(|| NodeStart {
+        root: held.root().to_path_buf(),
+        name: held.name.clone(),
+        module: held.module.clone(),
+        dir: held.dir.clone(),
+        version: held.locked.version.clone(),
+        pin: pin.clone(),
+        fills: NodeFills::Module,
+        records: records_dir(),
+    })
+}
+
+/// The install entry of an adapter or a plugin, as its package ships it; None for any other lock entry, and for an
+/// entry that cannot be read (a start refuses that by name).
+pub fn install_entry_of(held: &Installed) -> Option<crate::externals::ExternalManifest> {
+    module_start(held)?.declared().ok().map(|(manifest, _)| manifest)
 }
 
 /// The check a start makes first, and `modules show` makes before it prints a fact read from the folder: this machine
@@ -244,7 +267,14 @@ fn may_set(name: &str) -> bool {
     !(REFUSED_PREFIXES.iter().any(|prefix| upper.starts_with(prefix)) || REFUSED_NAMES.contains(&upper.as_str()))
 }
 
-/// A Node module the lock holds under a role, not yet started.
+/// What the lock holds a Node module as: the module of a role, or an adapter or a plugin.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NodeFills {
+    Role(Slot),
+    Module,
+}
+
+/// A Node module the lock holds, not yet started.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeStart {
     root: PathBuf,
@@ -253,7 +283,7 @@ pub struct NodeStart {
     dir: PathBuf,
     version: String,
     pin: NodePin,
-    slot: Slot,
+    fills: NodeFills,
     /// Where this machine's install records are kept (`records_dir`, read from the process's environment), or why
     /// none is.
     records: Result<Records, String>,
@@ -297,21 +327,40 @@ impl NodeStart {
         ProcessModule { declares_models: entry.manifest.declares_models(), dir: self.dir.clone(), command, env: entry.manifest.env, url: None, auth_field: None, node: None }
     }
 
+    /// Whether its install entry declares `models`; an entry that cannot be read declares nothing, and a start
+    /// refuses it by name.
+    pub fn declares_models(&self) -> bool {
+        self.declared().is_ok_and(|(manifest, _)| manifest.declares_models())
+    }
+
     fn entry(&self, records: &Path) -> Result<Entry, Refusal> {
-        self.placement().here(records, Some(self.slot.name()))?;
+        let role = match self.fills {
+            NodeFills::Role(slot) => Some(slot.name()),
+            NodeFills::Module => None,
+        };
+        self.placement().here(records, role)?;
         let (manifest, shown_entry) = self.declared()?;
         let folder = std::fs::canonicalize(&self.dir).map_err(|e| self.not_installed_here(format!("{MODULES_DIR}/{} cannot be read ({e})", self.name)))?;
         let package = folder.join("node_modules").join(&self.pin.package);
-        let declared = manifest.slot.as_deref().filter(|_| manifest.kind == "core");
-        if declared != Some(self.slot.name()) {
-            let says = match declared {
-                Some(slot) => format!("says it fills the {slot} role"),
-                None => format!("says it is a {}, not a module that fills a role", shown(&manifest.kind)),
-            };
-            return Err(Refusal {
-                code: "NODE_MODULE_ROLE_DIFFERS",
-                message: format!("{shown_entry} {says}, and {LOCK_FILE} holds {} in the {} role. It was not started.", self.name, self.slot.name()),
-            });
+        let differs = |says: String, held: String| Refusal { code: "NODE_MODULE_ROLE_DIFFERS", message: format!("{shown_entry} {says}, and {LOCK_FILE} holds {} {held}. It was not started.", self.name) };
+        match self.fills {
+            NodeFills::Role(slot) => {
+                let declared = manifest.slot.as_deref().filter(|_| manifest.kind == "core");
+                if declared != Some(slot.name()) {
+                    let says = match declared {
+                        Some(declared) => format!("says it fills the {declared} role"),
+                        None => format!("says it is a {}, not a module that fills a role", shown(&manifest.kind)),
+                    };
+                    return Err(differs(says, format!("in the {} role", slot.name())));
+                }
+            }
+            // An install entry of any other kind than `core` names no slot (`read_settings_file` refuses it), so a slot is
+            // the only way for an entry that is no adapter or plugin to reach here.
+            NodeFills::Module => {
+                if let Some(declared) = manifest.slot.as_deref().filter(|_| manifest.kind == "core") {
+                    return Err(differs(format!("says it fills the {declared} role"), "as an adapter or a plugin".to_string()));
+                }
+            }
         }
         let Some([program, script, args @ ..]) = manifest.command.as_deref() else {
             return Err(self.unreadable(format!("{shown_entry} gives no `command` of the form [node, <a file in the package>, ...]")));
@@ -569,11 +618,16 @@ pub(crate) mod tests {
 
     /// As `placed`, for a version that runs on the node `engines` names.
     pub(crate) fn placed_on(entry: &str, engines: &str) -> Placed {
+        placed_named("ocr=@acme/doc", entry, engines)
+    }
+
+    /// As `placed_on`, for the lock entry `name`.
+    pub(crate) fn placed_named(name: &str, entry: &str, engines: &str) -> Placed {
         let root = Scratch::new();
         let records = Scratch::new();
         let pin = NodePin { package: PACKAGE.into(), start: "lf-external.yaml".into(), integrity: crate::node_module::tests::integrity(7), engines: crate::node_module::Engines::parse(engines).unwrap() };
         let mut lock = crate::installed::Lock::default();
-        lock.modules.insert("ocr=@acme/doc".into(), crate::installed::Locked { version: "1.0.0".into(), range: crate::module_source::Range::parse("1").unwrap(), listed: true, pin: Pin::Node(pin.clone()) });
+        lock.modules.insert(name.into(), crate::installed::Locked { version: "1.0.0".into(), range: crate::module_source::Range::parse("1").unwrap(), listed: true, pin: Pin::Node(pin.clone()) });
         lock.write(root.path()).unwrap();
         let held = lock.installed(root.path()).remove(0);
         let package = held.dir.join("node_modules").join(PACKAGE);
@@ -582,7 +636,7 @@ pub(crate) mod tests {
         std::fs::write(package.join("dist/serve.js"), "").unwrap();
         let npm_record = serde_json::json!({ "packages": { format!("node_modules/{PACKAGE}"): { "version": "1.0.0", "integrity": pin.integrity } } });
         std::fs::write(held.dir.join(PLACED_RECORD), npm_record.to_string()).unwrap();
-        remember_in(&kept_in(records.path()), root.path(), "ocr=@acme/doc", "1.0.0", &pin).unwrap();
+        remember_in(&kept_in(records.path()), root.path(), name, "1.0.0", &pin).unwrap();
         Placed { root, records, held, pin }
     }
 
@@ -592,6 +646,13 @@ pub(crate) mod tests {
         let Fills::Process(ProcessModule { node: Some(start), .. }) = role_module(&at.held, Slot::Ocr).expect("a Node entry").fills else { panic!("a Node entry fills its role as a process") };
         NodeStart { records: Ok(kept_in(at.records.path())), ..start }
     }
+
+    /// The start of an adapter or a plugin the lock holds, with this machine's records at the test's folder.
+    fn module_of(at: &Placed) -> NodeStart {
+        NodeStart { records: Ok(kept_in(at.records.path())), ..module_start(&at.held).expect("a Node entry that fills no role") }
+    }
+
+    const ADAPTER: &str = "name: crm\nkind: adapter\ncommand: [node, node_modules/@lf-test/doc-module/dist/serve.js]\nenv:\n  ACME_CRM_MODE: plain\ncapabilities: [models]\n";
 
     /// Records kept at `dir` as at the user's own place.
     pub(crate) fn kept_in(dir: &Path) -> Records {
@@ -700,6 +761,39 @@ pub(crate) mod tests {
         let refusal = refused(&at);
         assert_eq!(refusal.code, "NODE_MODULE_ROLE_DIFFERS");
         assert_eq!(refusal.message, format!("lf-modules/ocr=@acme/doc/node_modules/{PACKAGE}/lf-external.yaml says it fills the wake role, and lf.lock holds ocr=@acme/doc in the ocr role. It was not started."));
+    }
+
+    #[test]
+    fn an_adapter_entry_starts_as_a_module() {
+        let at = placed_named("@acme/doc", ADAPTER, ">=24");
+        let start = module_of(&at);
+        assert!(start.declares_models());
+        let process = start.process_with(start.entry(at.records.path()).unwrap_or_else(|refusal| panic!("{refusal}")), Path::new("/node"));
+        assert_eq!(process.command[0], "/node");
+        assert!(process.declares_models);
+        assert_eq!(process.env.get("ACME_CRM_MODE").map(String::as_str), Some("plain"));
+        let at = placed_named("@acme/doc", &ADAPTER.replace("kind: adapter", "kind: plugin").replace("capabilities: [models]\n", ""), ">=24");
+        let start = module_of(&at);
+        assert!(!start.declares_models());
+        assert!(start.entry(at.records.path()).is_ok());
+        let roled = placed(ENTRY);
+        assert!(module_start(&roled.held).is_none(), "a lock entry held in a role is not an adapter or a plugin");
+    }
+
+    #[test]
+    fn an_adapter_entry_that_names_a_role_is_refused() {
+        let at = placed_named("@acme/doc", &ADAPTER.replace("kind: adapter", "kind: core\nslot: ocr"), ">=24");
+        let refusal = module_of(&at).entry(at.records.path()).err().expect("refused");
+        assert_eq!(refusal.code, "NODE_MODULE_ROLE_DIFFERS");
+        assert_eq!(refusal.message, format!("lf-modules/@acme/doc/node_modules/{PACKAGE}/lf-external.yaml says it fills the ocr role, and lf.lock holds @acme/doc as an adapter or a plugin. It was not started."));
+    }
+
+    #[test]
+    fn a_role_entry_that_says_adapter_is_refused() {
+        let at = placed(&ENTRY.replace("kind: core\nslot: ocr", "kind: adapter").replace("settings:\n  - { name: region, label: the region it reads in }\n", ""));
+        let refusal = refused(&at);
+        assert_eq!(refusal.code, "NODE_MODULE_ROLE_DIFFERS");
+        assert_eq!(refusal.message, format!("lf-modules/ocr=@acme/doc/node_modules/{PACKAGE}/lf-external.yaml says it is a adapter, not a module that fills a role, and lf.lock holds ocr=@acme/doc in the ocr role. It was not started."));
     }
 
     #[cfg(unix)]
