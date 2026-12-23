@@ -1927,8 +1927,9 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
 /// keys are data). A declared record takes one whose every key it names
 /// fits, where a key it may go without may be left out; a key it does not
 /// name is the written literal's to refuse (`fit_keys`), as TypeScript's
-/// excess property check is.
-fn record_of_values_fits((_source_of, given): (&Ty, Option<&JsMap<Option<Ty>>>), (_target_of, asked): (&Ty, Option<&JsMap<Option<Ty>>>)) -> bool {
+/// excess property check is. An open record, whose keys are data, takes one
+/// whose every value fits what it holds.
+fn record_of_values_fits((source_of, given): (&Ty, Option<&JsMap<Option<Ty>>>), (target_of, asked): (&Ty, Option<&JsMap<Option<Ty>>>)) -> bool {
     match (given, asked) {
         (Some(given), Some(asked)) => asked.0.iter().all(|(key, asked)| match (asked, given.0.get(key)) {
             (Some(asked), Some(Some(given))) => (!may_be_absent(given) || may_be_absent(asked)) && field_assignable(given, asked),
@@ -1936,7 +1937,10 @@ fn record_of_values_fits((_source_of, given): (&Ty, Option<&JsMap<Option<Ty>>>),
             // A key whose type is not known is not judged, as `fit_keys` does not.
             (None, _) | (Some(_), Some(None)) => true,
         }),
-        _ => false,
+        (Some(given), None) => given.0.values().flatten().all(|given| field_assignable(given, target_of)),
+        (None, None) => field_assignable(source_of, target_of),
+        // Keys that are data say nothing of the keys a declared record names.
+        (None, Some(_)) => false,
     }
 }
 
