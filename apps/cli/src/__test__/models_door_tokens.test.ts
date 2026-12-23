@@ -4,9 +4,9 @@
 // listen-fire never issued is refused at every door.
 
 import assert from 'node:assert/strict';
-import { appendFileSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { z } from 'zod';
 
@@ -95,4 +95,51 @@ test('listen-fire run: a token listen-fire never issued is refused at every door
   const run = await at.run('run', '--event', 'events/company_created.json');
   assert.equal(run.code, 0, run.out);
   assert.deepEqual(askedBy(at.dir, 'acme_crm')[0]?.refusedWithAnotherToken, { models: 401, ocr: 401, records: 401 });
+});
+
+/** `externals/<name>-sync`: a trusted process module (asking_module) whose adapter type is `<name>-sync`, so it shares the Node host. */
+function writeAskingModule(dir: string, name: string, declaresModels: boolean): void {
+  const external = `${name}-sync`;
+  mkdirSync(join(dir, 'externals', external));
+  writeFileSync(join(dir, 'externals', external, 'lf-external.yaml'), `name: ${external}\nkind: adapter\nmodule: ${JSON.stringify(resolve(__dirname, `asking_module/${name}.ts`))}\ntrusted: true\n${declaresModels ? 'capabilities: [models]\n' : ''}`);
+}
+
+/** What the module `<name>-sync` kept of its ask, from the files of its kv. */
+function keptBy(dir: string, name: string): string | undefined {
+  const folder = join(dir, '.lf/externals', `${name}-sync`);
+  const entries = readdirSync(folder).filter((file) => file.endsWith('.json')).flatMap((file) => z.object({ entries: z.array(z.object({ key: z.string(), value: z.unknown() })) }).parse(JSON.parse(readFileSync(join(folder, file), 'utf8'))).entries);
+  return entries.find((entry) => entry.key === 'asked')?.value as string | undefined;
+}
+
+// Trusted modules share one Node process and so one token: the door tells the mounts apart by the name the
+// kit puts in the path, and the host files each holder under its external's name, which the manifest's adapter
+// type fixes. A module that answers to its package's bare name (`alpha-sync`, not the slug `alpha_sync`) must be named alike on both sides.
+test('listen-fire run: two trusted process modules share a host; the one that declares models is answered, whatever its adapter type is spelled', async () => {
+  const at = await withAnthropicModels(project(), { baseUrl: await fakeMessagesApi() });
+  closing.push(() => at.close());
+  const { dir } = at;
+  rmSync(join(dir, 'movements/companies.mvt'));
+  writeAskingModule(dir, 'alpha', true);
+  writeAskingModule(dir, 'beta', false);
+  writeFileSync(
+    join(dir, 'movements/asked.mvt'),
+    `import { \`alpha-sync\` as alpha, \`beta-sync\` as beta, acme_crm } from adapters
+import { acme } from credentials
+
+a = connect alpha
+b = connect beta
+crm = connect acme_crm using acme
+
+function ask_both(company: <crm-[:Company]->>) {
+  write a-[:Notes]-> { Text: company.Name }
+  write b-[:Notes]-> { Text: company.Name }
+}
+
+listen to crm-[:Company]-> fire ask_both
+`,
+  );
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  assert.equal(keptBy(dir, 'alpha'), `ANSWERED ${ANSWER}`, run.out);
+  assert.match(keptBy(dir, 'beta') ?? '', /^REFUSED .*beta-sync asked for a model but does not declare models in lf\.capabilities\. \(MODULE_CAPABILITY_NOT_LENT\)/);
 });

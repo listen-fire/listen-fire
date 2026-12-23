@@ -245,7 +245,7 @@ export function parseConstructionArgs(text: string): Record<string, string> {
  *  MODULE_BASE_URL_OVERRIDE, MODULE_STATE_DIR, MODULE_CONSTRUCTION_ARGS,
  *  MODULE_PUBLIC_URL, the host's models and OCR doors (LF_HOST_URL,
  *  LF_HOST_TOKEN) and its browser module (LF_BROWSER_URL, LF_BROWSER_TOKEN). */
-function moduleOptionsOf(definition: ModuleDefinition, env: Readonly<Record<string, string | undefined>>): Omit<ServeModuleOptions, 'port' | 'host' | 'socket'> {
+function moduleOptionsOf(definition: ModuleDefinition, env: Readonly<Record<string, string | undefined>>, mountPath: string): Omit<ServeModuleOptions, 'port' | 'host' | 'socket'> {
   const set = (name: string): string | undefined => (env[name] !== undefined && env[name] !== '' ? env[name] : undefined);
   const token = set('MODULE_TOKEN');
   const baseUrlOverride = set('MODULE_BASE_URL_OVERRIDE');
@@ -264,8 +264,11 @@ function moduleOptionsOf(definition: ModuleDefinition, env: Readonly<Record<stri
     ...(constructionArgs !== undefined ? { constructionArgs: parseConstructionArgs(constructionArgs) } : {}),
     ...(publicUrl !== undefined ? { publicUrl } : {}),
     // A host that serves the models door names itself (LF_HOST_URL) and the
-    // token its doors take from this process (LF_HOST_TOKEN).
-    ...(hostUrl !== undefined ? hostDoors(`${hostUrl.replace(/\/$/, '')}/api/public/adapter/${moduleSlug(definition.name)}`, hostToken) : {}),
+    // token its doors take from this process (LF_HOST_TOKEN). The path names the
+    // module as the host filed it: a mount is filed under its path, which is the
+    // external's name; a module served alone is the process's only holder, and its
+    // name is not compared.
+    ...(hostUrl !== undefined ? hostDoors(`${hostUrl.replace(/\/$/, '')}/api/public/adapter/${mountPath !== '' ? mountPath : moduleSlug(definition.name)}`, hostToken) : {}),
     // A host whose browser slot a browser module fills hands it on (LF_BROWSER_URL).
     ...(browserUrl !== undefined ? { browser: remoteBrowserSlot({ baseUrl: browserUrl, ...(browserToken !== undefined ? { token: browserToken } : {}) }) } : {}),
   };
@@ -339,9 +342,9 @@ export async function main(argv: readonly string[], env: Readonly<Record<string,
     mounted !== undefined
       ? mounted.map((mount) => ({
           path: mount.path,
-          options: moduleOptionsOf(loadModuleDefinition(mount.module, mount.cwd ?? process.cwd()), { ...env, ...mount.env }),
+          options: moduleOptionsOf(loadModuleDefinition(mount.module, mount.cwd ?? process.cwd()), { ...env, ...mount.env }, mount.path),
         }))
-      : [{ path: '', options: moduleOptionsOf(loadModuleDefinition(specifier ?? '', process.cwd()), env) }];
+      : [{ path: '', options: moduleOptionsOf(loadModuleDefinition(specifier ?? '', process.cwd()), env, '') }];
   warnIfRunScopesSplit(jsonLineLog('serve-module', (line) => process.stderr.write(line)));
   const socket = env.MODULE_SOCKET !== undefined && env.MODULE_SOCKET !== '' ? env.MODULE_SOCKET : undefined;
   const served = await serveModules({
