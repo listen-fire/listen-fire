@@ -159,9 +159,30 @@ function argTypeOfExpressionType(type: ExpressionType): PluginArgType {
   switch (type.kind) {
     case 'union':
       return { kind: 'union', of: type.of.map(argTypeOfExpressionType) };
+    case 'record':
+      return recordArgType(type);
     default:
       return fieldTypeOfExpressionType(type);
   }
+}
+
+/**
+ * A record input keeps its members, so the checker holds a call's record to
+ * them as it holds a function's record parameter. An output's record stays
+ * `json`: there a member is checked by the module's own answer.
+ */
+function recordArgType(type: Extract<ExpressionType, { kind: 'record' }>): SchemaFieldType {
+  const optional = new Set(type.optional ?? []);
+  const shape: Record<string, SchemaFieldType> = {};
+  for (const [name, member] of Object.entries(type.fields)) {
+    const base = memberTypeOf(member);
+    shape[name] = optional.has(name) ? (maybeAbsent(base) ?? base) : base;
+  }
+  return { kind: 'dict', of: 'json', shape };
+}
+
+function memberTypeOf(type: ExpressionType): SchemaFieldType {
+  return type.kind === 'record' ? recordArgType(type) : fieldTypeOfExpressionType(type);
 }
 
 /**

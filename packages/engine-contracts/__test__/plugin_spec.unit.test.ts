@@ -4,7 +4,7 @@
 
 import { LANGUAGE_VERSION, checkSourceInRust, type CatalogSnapshot } from 'movement-lang';
 
-import type { ExpressionType } from '../catalog';
+import { expressionTypeSchema, type ExpressionType } from '../catalog';
 import { pluginSpecOf, pluginSpecsOf, type PluginDeclaration } from '../plugin_spec';
 import { WirePluginSpec } from '../protocol';
 
@@ -148,5 +148,85 @@ describe('a TypeScript plugin declaration may answer a typed record', () => {
     expect(check('u.Level')).toContain('MOV_ABSENT_REQUIRED');
     expect(check('u?.Level')).toEqual([]);
     expect(check('u?.Rank')).toContain('MOV_UNKNOWN_PROPERTY');
+  });
+});
+
+describe('a TypeScript plugin declaration may take one record, with members that may be left out', () => {
+  const convertInput: ExpressionType = {
+    kind: 'record',
+    fields: { amount: { kind: 'number' }, base: { kind: 'string' }, date: { kind: 'date' }, note: { kind: 'string' } },
+    optional: ['note'],
+  };
+  const convert = (input: ExpressionType = convertInput): PluginDeclaration =>
+    declaration({
+      pure: true,
+      signature: {
+        ...declaration().signature,
+        name: 'convert',
+        params: [{ name: 'input', type: input, required: true, description: 'What to convert.' }],
+        output: { kind: 'value', type: { kind: 'number' } },
+      },
+    });
+
+  it('projects the record to a dict that names its members, an optional one maybe absent', () => {
+    const spec = pluginSpecOf(convert());
+    expect(spec.requiredArgs).toEqual(['input']);
+    expect(spec.argTypes?.input).toEqual({
+      kind: 'dict',
+      of: 'json',
+      shape: { amount: 'number', base: 'text', date: 'date', note: { kind: 'maybeAbsent', of: 'text' } },
+    });
+    expect(WirePluginSpec.safeParse(spec).success).toBe(true);
+  });
+
+  it('projects a record inside a member to a nested dict', () => {
+    const spec = pluginSpecOf(convert({ kind: 'record', fields: { inner: { kind: 'record', fields: { x: { kind: 'number' } }, optional: ['x'] } } }));
+    expect(spec.argTypes?.input).toEqual({
+      kind: 'dict',
+      of: 'json',
+      shape: { inner: { kind: 'dict', of: 'json', shape: { x: { kind: 'maybeAbsent', of: 'number' } } } },
+    });
+  });
+
+  it('a record with nothing optional names every member as required', () => {
+    const spec = pluginSpecOf(convert({ kind: 'record', fields: { amount: { kind: 'number' } } }));
+    expect(spec.argTypes?.input).toEqual({ kind: 'dict', of: 'json', shape: { amount: 'number' } });
+  });
+
+  it('refuses a name in optional that is not one of the fields', () => {
+    expect(expressionTypeSchema.safeParse({ kind: 'record', fields: { amount: { kind: 'number' } }, optional: ['note'] }).success).toBe(false);
+    expect(expressionTypeSchema.safeParse(convertInput).success).toBe(true);
+  });
+
+  it('a record output keeps its fields as before', () => {
+    const spec = pluginSpecOf(
+      declaration({ signature: { ...declaration().signature, output: { kind: 'value', type: convertInput } } }),
+    );
+    expect(spec.output).toEqual({ kind: 'value', type: 'json' });
+  });
+
+  describe('as the Rust checker reads it', () => {
+    const plugins = pluginSpecsOf([convert()]);
+    const snapshot = { adapters: {}, credentials: {}, plugins: { convert: { ...plugins.convert, package: '@lf-platform/team' } } } as unknown as CatalogSnapshot;
+    const check = (call: string) =>
+      checkSourceInRust(`import { \`@lf-platform/team\` as t } from plugins\nexport function go(): <number> {\n  usd = ${call}\n  return usd\n}\n`, snapshot, {
+        languageVersion: LANGUAGE_VERSION,
+      })
+        .filter((d) => d.severity === undefined)
+        .map((d) => `${d.code}: ${d.message}`);
+    const day = 'date: Date.today("UTC")';
+
+    it('takes every member', () => expect(check(`t.convert({ amount: 100, base: "PLN", ${day}, note: "x" })`)).toEqual([]));
+    it('takes the call without the optional member', () => expect(check(`t.convert({ amount: 100, base: "PLN", ${day} })`)).toEqual([]));
+    it('names a member of the wrong type', () => {
+      const [found, ...rest] = check(`t.convert({ amount: "PLN", base: "PLN", ${day} })`);
+      expect(rest).toEqual([]);
+      expect(found).toMatch(/^MOV_CALL_ARG_TYPE:.*'amount'.*number/);
+    });
+    it('names a required member left out', () => {
+      const [found, ...rest] = check(`t.convert({ amount: 100, ${day} })`);
+      expect(rest).toEqual([]);
+      expect(found).toContain("missing the key 'base'");
+    });
   });
 });

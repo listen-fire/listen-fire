@@ -1551,7 +1551,10 @@ export type SchemaFieldType =
   | 'never'
   | { kind: 'list'; of: SchemaFieldType; unordered?: true }
   | { kind: 'tuple'; of: Array<SchemaFieldType | null> }
-  | { kind: 'dict'; of: SchemaFieldType }
+  /** `shape` names the members of a record a plugin takes as one argument, each
+   *  with its type (`maybeAbsent` for one a call may leave out); without it, any
+   *  keys of type `of`. */
+  | { kind: 'dict'; of: SchemaFieldType; shape?: Record<string, SchemaFieldType | null> }
   | { kind: 'enum'; options: string[]; open?: { allowPattern?: string } }
   /** A named scalar its owner (the module that declared it) parses: a cron
    *  schedule, a mailbox key. `allowPattern` is the least an owner says of
