@@ -29,7 +29,9 @@ Gates everything accumulated on local main since the last gate.
      `@listen-fire/engine`, `@listen-fire/engine-contracts`,
      `@listen-fire/handbook`, `@listen-fire/module-kit`,
      `@listen-fire/fake-channels`, `lf-cli`, and the modules the chunk touched
-     (gmail, slack and affinity at least; CI runs those three).
+     (gmail, slack and affinity at least; CI runs those three), and
+     `@listen-fire/web`, which no CI job runs and whose dependencies the audit
+     fix of 2026-12-23 changed.
    - The peer floors: `node scripts/release/check-peer-floors.mjs`. It checks
      every package's shipped programs (the handbook's chapters, each module's
      handbook section) with the checker of the oldest core its peer range
@@ -72,6 +74,12 @@ Gates everything accumulated on local main since the last gate.
 
 - A worker limit goes to a package's test script as `pnpm --filter <package> run test --maxWorkers=2`.
   Written after a bare `test` it is refused by pnpm and the set does not run at all.
+- The tool's own test set (`lf-cli`) leaves about 2,700 folders and 5 GB in the
+  system temp folder on every run, and takes about 24 minutes. Note the time
+  before it starts, and when it ends remove the `lf*-*` folders in `$TMPDIR`
+  made since then, in the same step: a cleanup step of its own sits behind the
+  free disk check and never runs (both happened, 2026-12-23). Remove nothing
+  older and nothing with another name; other projects keep folders there.
 - Give every leg a time limit. A test file that leaks a listening server never
   exits, and the leg then waits for ever (the tool's set did, 2026-12-23).
 
