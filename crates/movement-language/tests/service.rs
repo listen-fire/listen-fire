@@ -69,6 +69,19 @@ fn a_wait_for_only_what_arrives_is_offered() {
     assert!(labels(&items).contains(&"await"), "{:?}", labels(&items));
 }
 
+/// A call written inside a bigger expression is bound, before the check,
+/// to a name of the engine's (characters no author can type). That name is
+/// no variable of the program, so it is not offered.
+#[test]
+fn a_name_the_engine_binds_a_nested_call_to_is_not_offered() {
+    let program = format!("import {{ `@lf/web` as web }} from plugins\n{PROGRAM}");
+    let (text, pos) = typed(&program, "  greeting = Text.upper(run.`Text`)\n", "  big = run.`Text` != null ? web.fetchUrl(run.`Text`) : null\n  x = gr");
+    let items = service().complete(&text, pos);
+    assert!(labels(&items).contains(&"big"), "{:?}", labels(&items));
+    let engine_named: Vec<&str> = labels(&items).into_iter().filter(|label| label.is_empty() || label.chars().any(|c| ('\u{E000}'..='\u{F8FF}').contains(&c))).collect();
+    assert_eq!(engine_named, Vec::<&str>::new());
+}
+
 #[test]
 fn a_binding_below_the_cursor_is_not_yet_in_scope() {
     let pos = after(PROGRAM, "function hello(run: <manual-[:Invocations]->>) {\n", 0);

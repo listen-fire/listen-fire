@@ -290,7 +290,9 @@ fn items_for(service: &Service, source: &str, pos: Pos, context: Context) -> Vec
                 let analysis = &analyzed.analysis;
                 for v in analysis.visible(at) {
                     // A listen's block is fired by its listen alone: nothing may call it.
-                    if v.symbol.name.contains('.') || v.symbol.listen_handler {
+                    // A call inside a bigger expression is bound to a name of
+                    // the engine's, which no author wrote or can type.
+                    if v.symbol.name.contains('.') || v.symbol.listen_handler || movement_checker::families::calls::is_nested_call_name(&v.symbol.name) {
                         continue;
                     }
                     let kind = match v.symbol.kind {
