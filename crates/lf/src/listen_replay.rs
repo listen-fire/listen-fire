@@ -566,7 +566,7 @@ async fn retry_one(session: &Session, retrying: Retrying<'_>) -> Result<Retried,
             let module = fact.adapter.as_deref().unwrap_or("its module");
             return Ok(Retried::Waiting(format!("{named}: the arrival {arrival} still waits: {module} could not be reached to read delivery {delivery_id} again ({why})")));
         }
-        Err(Unanswered::Refused(why)) => return let_go(format!("its module could not read delivery {delivery_id} again ({why})")),
+        Err(Unanswered::Refused(why) | Unanswered::BudgetSpent(why)) => return let_go(format!("its module could not read delivery {delivery_id} again ({why})")),
     };
     let mut doors = LfDoors::of_session(session, EventSink::Queue, &|| {});
     doors.listens = vec![listen.clone()];

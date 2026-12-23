@@ -1,12 +1,13 @@
 // A plugin component that asks the host's models role (model_asker/), through the real binary: models=@lf/anthropic
 // fills the role from a fake registry, pointed at a fake Messages API on loopback, and the plugin `@acme/asker` is added
-// from the same registry. A plugin that declares `models` is answered by the model and the run is charged the cost
-// the host's door answered; the same plugin built without the declaration is refused when it asks, by name, and the
+// from the same registry. A plugin that declares `models` is answered by the model and, while a step of a run calls
+// it, the run is charged the cost the host's door answered, and each ask is held to what the run may still spend
+// (an ask made at any other time is answered and charged to no run); the same plugin built without the declaration is refused when it asks, by name, and the
 // fake is never reached; a component that imports the models role without declaring it is refused by `check`.
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -110,6 +111,18 @@ async function askerProject(options: { wasm: string; capabilities: string[]; add
   return { at, asked: fake.received };
 }
 
+function runsKept(dir: string): Array<{ status: string; spent: number }> {
+  const db = new DatabaseSync(join(dir, '.lf', 'state.db'));
+  try {
+    return z.array(z.object({ status: z.string(), spent: z.number() })).parse(db.prepare('select status, spent_microdollars as spent from run').all());
+  } finally {
+    db.close();
+  }
+}
+
+/** The cap `models.test.ts` uses for a call whose prompt alone costs more than is left. */
+const CAP_BELOW_ONE_ASK = '\nmaxRunCostUsd: 0.000001\n';
+
 function spentByRuns(dir: string): number[] {
   const db = new DatabaseSync(join(dir, '.lf', 'state.db'));
   try {
@@ -141,6 +154,25 @@ test('listen-fire run: a declaring plugin asked while the host judges a listen i
   const spent = spentByRuns(at.dir);
   assert.ok(spent.length > 0, `the listen ran a function: ${run.out}`);
   assert.deepEqual(spent, spent.map(() => 0), 'the ask was paid for and charged to no run');
+});
+
+test("listen-fire run: a declaring plugin's ask past the run's budget is refused before it is sent, and the run parks at its cap", async () => {
+  const { declared } = askers();
+  const { at, asked } = await askerProject({ wasm: declared, capabilities: ['models'] });
+  appendFileSync(join(at.dir, 'lf.yaml'), CAP_BELOW_ONE_ASK);
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.equal(asked.length, 0, `the model was never reached: ${run.out}`);
+  assert.match(run.out, /^run \S+ named:name_it parked/m);
+  assert.ok(runsKept(at.dir).some((kept) => kept.status === 'parked'), run.out);
+  assert.ok(!companies(at.dir).includes(ANSWER), 'the answer was not written');
+});
+
+test('listen-fire run: under a spent cap, an ask made while the host judges a listen is still answered', async () => {
+  const { declared } = askers();
+  const { at, asked } = await askerProject({ wasm: declared, capabilities: ['models'], program: FILTERED_PROGRAM });
+  appendFileSync(join(at.dir, 'lf.yaml'), CAP_BELOW_ONE_ASK);
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.equal(asked.length, 1, `the filter's ask was made outside a step, so no budget held it: ${run.out}`);
 });
 
 test('listen-fire run: the same plugin built without the declaration is refused when it asks', async () => {

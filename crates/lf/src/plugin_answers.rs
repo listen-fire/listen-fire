@@ -233,7 +233,7 @@ impl HostFunctions<'_> {
                 Err(why) => refused(why),
             },
             Err(Unanswered::Unreachable(why)) => Ok(PluginAnswer::Unreachable(why)),
-            Err(Unanswered::Refused(why)) => refused(why),
+            Err(Unanswered::Refused(why) | Unanswered::BudgetSpent(why)) => refused(why),
         }
     }
 

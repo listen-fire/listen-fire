@@ -69,7 +69,7 @@ Where each runs:
 | 2, the capabilities | yes | yes | for the module `core:` names | yes |
 | 3, `connect` for a role | yes | yes | for the module `core:` names | yes |
 
-- An adapter or plugin component whose lock declares `models` is lent `lf:module/host-models@0.1.0`; the cost of each answer rides the module's own answer, and is charged to a run only while a step of that run is calling the module (an adapter call or a plugin call). An ask made at any other time (a listen's poll, a webhook's set up or tear down, a plugin's answer to the host, a probe made by `check`) is answered, and its cost is charged to no run and recorded nowhere. One that asks without declaring it is refused when it asks: `<module> asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)`.
+- An adapter or plugin component whose lock declares `models` is lent `lf:module/host-models@0.1.0`; the cost of each answer rides the module's own answer, and is charged to a run only while a step of that run is calling the module (an adapter call or a plugin call). An ask made at any other time (a listen's poll, a webhook's set up or tear down, a plugin's answer to the host, a probe made by `check`) is answered, and its cost is charged to no run and recorded nowhere. While a step of a run calls it, each ask is held to that run's budget as a judge's is, and a refusal parks the run at its cap. One that asks without declaring it is refused when it asks: `<module> asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)`.
 - A file that does not read as a WebAssembly component is placed by `add` as it is. Loading it refuses it, and compares again.
 - `add` writes nothing when a check refuses the module.
 

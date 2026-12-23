@@ -1589,10 +1589,7 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
                 Hv::File { descriptor, .. } => descriptor,
                 _ => return Err(Fault("files.resolveFileText file is a file the engine holds".into())),
             };
-            let remaining = match args.get("budget").and_then(|b| b.get("remainingMicrodollars")) {
-                None | Some(Json::Null) => None,
-                Some(n) => Some(n.as_f64().ok_or_else(|| Fault("files.resolveFileText budget is {remainingMicrodollars: number | null}".into()))?),
-            };
+            let remaining = remaining_budget(args, "files.resolveFileText")?;
             match file_text(host, &file, remaining).await {
                 Ok(answer) => {
                     host.charge(answer.get("cost"));
@@ -1621,10 +1618,7 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
         // build serves it too.
         "llm.arbitrateEntities" => {
             let question = judge_question(&mut host.wire.borrow_mut(), args)?;
-            let budget = match args.get("budget").and_then(|b| b.get("remainingMicrodollars")) {
-                None | Some(Json::Null) => None,
-                Some(n) => Some(n.as_f64().ok_or_else(|| Fault(format!("{label} budget is {{remainingMicrodollars: number | null}}")))?),
-            };
+            let budget = remaining_budget(args, label)?;
             let question = js_of_json(&question);
             let judging = crate::remote_slots::Judging { question: &question, run_id: Some(&host.run_id), budget, late: Some(host.late.clone()) };
             let answer = crate::remote_slots::judged(judging).await;
@@ -1732,7 +1726,7 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
         settings: None,
         origin: host.adapters.origin(),
     };
-    let (answer, spent) = crate::protocol::spending(crate::externals::rpc_reaching(running, call)).await;
+    let (answer, spent) = crate::protocol::spending(remaining_budget(args, LABEL)?, crate::externals::rpc_reaching(running, call)).await;
     // What the answer's `cost` says it spent rides the engine's own cost
     // lines; on a failure there are none to ride, so it goes to the run's
     // account directly.
@@ -1742,6 +1736,16 @@ async fn invoke_plugin(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
     };
     let answer = match answer {
         Ok(answer) => answer,
+        // A refused ask ends the run at its cap as a judge's does: the engine is answered the budget's refusal, with what the call spent.
+        Err(crate::externals::Unanswered::BudgetSpent(_)) => {
+            let cost = Js::Arr(cost_lines(&spent));
+            host.charge(Some(&cost));
+            let refusal = Js::Obj(obj! {
+                "error" => Js::Obj(obj! { "kind" => Js::str("budget"), "message" => Js::str(crate::llm_calls::BUDGET_SPENT) }),
+                "cost" => cost,
+            });
+            return Ok(Ok(Some(host.wire.borrow().write(&Hv::of_js(&refusal)))));
+        }
         Err(unanswered) => {
             // A plugin component whose request the run's limit refused fails the run by that limit.
             if let Some(reached) = past_the_limit() {
@@ -1831,6 +1835,14 @@ fn stored_plugin_files(host: &SegmentHost<'_>, files: Option<&Js>) -> Result<Vec
     Ok(made)
 }
 
+/// What the run may still spend, as the engine sends it with a priced call (`budget`); none when the run has no cap.
+fn remaining_budget(args: &Json, label: &str) -> Result<Option<f64>, Fault> {
+    match args.get("budget").and_then(|b| b.get("remainingMicrodollars")) {
+        None | Some(Json::Null) => Ok(None),
+        Some(n) => n.as_f64().map(Some).ok_or_else(|| Fault(format!("{label} budget is {{remainingMicrodollars: number | null}}"))),
+    }
+}
+
 fn read_wire(host: &SegmentHost<'_>, value: Option<&Json>) -> Result<Hv, Fault> {
     host.wire.borrow_mut().read(value.unwrap_or(&Json::Null)).map_err(Fault)
 }
@@ -1881,7 +1893,7 @@ async fn adapters_call(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
     if args.get("filesIn").is_some() && files_in != Some("resources") {
         return Err(Fault(format!("adapters.call {method} filesIn is \"resources\" or absent")));
     }
-    let (called, spent) = crate::protocol::spending(host.adapters.call(&instance, &method, &call_args)).await;
+    let (called, spent) = crate::protocol::spending(remaining_budget(args, "adapters.call")?, host.adapters.call(&instance, &method, &call_args)).await;
     // What the module said it spent rides the answer, failed or not: the
     // engine's ledger charges it at once, so the cap counts it before the
     // segment's next priced call, and the host's account matches.
@@ -1905,6 +1917,9 @@ async fn adapters_call(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
                 Js::Obj(map) => map,
                 _ => Obj::new(),
             };
+            if failed.is_budget_spent() {
+                error.insert("kind".into(), Js::str("budget"));
+            }
             error.insert("ref".into(), Js::Num((errors.len() - 1).into()));
             json!({ "error": json_of_js(&Js::Obj(error)) })
         }

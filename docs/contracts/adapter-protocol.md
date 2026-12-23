@@ -60,6 +60,12 @@ in the body, not the path.
   that hands out links to itself (a page it serves) builds them from it. It is
   absent when the module takes no inbound requests or nothing serves its
   door. module-kit gives it as `ctx.config.inboundUrl`.
+- `budget` (optional, within version 2): on a call a step of a run makes, what
+  that run may still spend, `{ "remainingMicrodollars": number | null }` (null:
+  no cap). Absent on a call made outside a step: a listen's poll, a webhook's
+  set up or tear down, a plugin's answer to the host, a probe by `check`. A
+  module that asks the host's models passes it on, and the module kit does
+  (the next sections). A module that does not know it ignores it.
 - `hostRelease` (on a slot request only, from 2.8) is the release of the
   `listen-fire` that sent it, its core version (`"0.15.2"`). A runner sends it on
   its requests to the slots it fills (store, movements, secrets). A module
@@ -2269,6 +2275,19 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   A run is charged that cost only while a step of that run is calling the
   module. An ask made at any other time (a listen's poll, a webhook's set up, a
   probe made by `check`) is answered and its cost is charged to no run.
+
+  An ask may carry `budget`: the call's `budget` less what that call's earlier
+  asks cost (the module kit does this). The host refuses an ask that would
+  take the run past it before the models module is asked, by the rule a
+  judge's ask is held to (the run's budget is spent, or the prompt alone,
+  priced at the models module's published prices, costs more than is left), and
+  answers 200 `{ "error": { "kind": "budget", "message": "this run's cost budget is spent: the priced call was refused before it started" }, "cost": [] }`,
+  its `cost` what the ask spent before it was refused. An ask with no
+  `budget`, or `null` as `remainingMicrodollars`, is answered as before. Two
+  asks a call has in flight together carry the same figure, so a call can pass
+  the budget by what it has in flight. A host that is not listen-fire may put
+  `budget` on the calls it makes for a step and refuse an ask past what the ask
+  carries; one that does neither answers every ask, as 0.18.0 did.
 - **The host's OCR.** Any module the host started may ask its ocr slot for
   the text of a scanned PDF or an image ([ocr-slot.md](ocr-slot.md)):
 
@@ -2652,6 +2671,7 @@ Inside the envelope (HTTP 200, `ok: false`):
 | `adapter_error` | true | Your code failed (the flag is not yet acted on: [Limits](#limits-and-timeouts)) |
 | `write_not_applied` | false | A write the vendor refused or never received: nothing changed there, and sending it again is safe |
 | `write_may_have_applied` | false | A write that may have reached the vendor (its answer was lost, or it failed in a way that does not say): sending it again may apply it twice |
+| `budget_spent` | false | A model ask the call made was refused past the run's budget ([the host's models](#kinds-settings-spend-and-the-hosts-models)). The host parks the run at its cap, as it does for a judge's refused ask. A write that sent its vendor a request before the refusal answers `write_may_have_applied` instead. A call that catches the refusal and answers anyway keeps its answer: a judge's answer is replaced by the refusal, a module's is not, since a write that landed must not be lost |
 | `bad_request` | false | `params` did not match the method's schema (the message is `<method>: <path>: <problem>`), or you refused the request (a cursor you never minted) |
 | `protocol_version` | false | The request's `protocolVersion` is not `"2"` |
 

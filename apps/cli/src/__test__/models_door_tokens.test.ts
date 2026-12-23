@@ -10,10 +10,11 @@ import { join, resolve } from 'node:path';
 import { after, test } from 'node:test';
 import { z } from 'zod';
 
-import { project } from './example';
+import { companies, project } from './example';
 import { withAnthropicModels } from './role_module';
 
 const ANSWER = 'Vireo, named by a model';
+const BUDGET_SPENT = "this run's cost budget is spent: the priced call was refused before it started";
 
 const closing: Array<() => Promise<void> | void> = [];
 after(async () => {
@@ -21,7 +22,7 @@ after(async () => {
 });
 
 /** A Messages API that streams `ANSWER` to every request. */
-async function fakeMessagesApi(): Promise<string> {
+async function fakeMessagesApi(onAsk: () => void = () => undefined): Promise<string> {
   const events: Array<[string, object]> = [
     ['message_start', { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'fake', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }],
     ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
@@ -33,6 +34,7 @@ async function fakeMessagesApi(): Promise<string> {
   const server = createServer((request, response) => {
     request.resume();
     request.on('end', () => {
+      onAsk();
       response.writeHead(200, { 'content-type': 'text/event-stream' });
       response.end(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
     });
@@ -117,6 +119,24 @@ test('listen-fire run: a token listen-fire never issued is refused 401 unauthori
   const run = await at.run('run', '--event', 'events/company_created.json');
   assert.equal(run.code, 0, run.out);
   assert.deepEqual(stateOf(at.dir, 'acme_crm').probed[0]?.refusedWithAnotherToken, { models: 401, ocr: 401, records: 401, plugins: 401 });
+});
+
+// The call carries the run's budget to the process, which sends it on with its ask; the door refuses an ask the budget
+// does not cover, and the process answers `budget_spent`, which parks the run at its cap.
+test("listen-fire run: a process adapter's ask past the run's budget is refused at the door, and the run parks at its cap", async () => {
+  let reached = 0;
+  const fake = await fakeMessagesApi(() => (reached += 1));
+  const at = await withAnthropicModels(project(), { baseUrl: fake });
+  closing.push(() => at.close());
+  const { dir } = at;
+  appendFileSync(join(dir, 'externals/acme_crm/lf-external.yaml'), '  ACME_CRM_ASK_MODEL: "1"\ncapabilities: [models]\n');
+  appendFileSync(join(dir, 'lf.yaml'), '\nmaxRunCostUsd: 0.000001\n');
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  const [asked] = stateOf(dir, 'acme_crm').asked;
+  assert.deepEqual([asked?.status, asked?.body], [200, { error: { kind: 'budget', message: BUDGET_SPENT }, cost: [] }], run.out);
+  assert.equal(reached, 0, 'the model was never reached');
+  assert.match(run.out, /^run \S+ \S+ parked/m);
+  assert.deepEqual(companies(dir), [], 'the CRM holds no company');
 });
 
 // A process alone under its token is told apart from nothing: its path's name is not compared, so a module that

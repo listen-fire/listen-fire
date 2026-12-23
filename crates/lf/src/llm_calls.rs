@@ -183,15 +183,39 @@ impl Meter {
 /// One call through the host's models door (protocol.ts `HostModelRequest`),
 /// made by `models`, the models role's module, for a module that asked: the reply's
 /// text (and, for a `schema` request, the reply read as JSON in `data`), and
-/// its cost as `{ microdollars, label }` lines. No budget: a served module's call
-/// is charged to its run through that module's own answer.
+/// its cost as `{ microdollars, label }` lines. An ask that carries `budget` (what the run may still
+/// spend: the call's, less what its earlier asks cost) is held to it as a judge's ask is held to its
+/// judgment's: one that would take the run past it is answered `{ error: { kind: "budget", message }, cost }`
+/// before the models module is asked. An ask with none (made outside a step of a run, or by a kit built
+/// before the budget) is answered and charged to no run here: a served module's call is charged to its run
+/// through that module's own answer.
 /// The module's failure is passed on as it words it: an installed models module
 /// strips its key and its address from its own texts.
 pub async fn host_model_call(body: &Js, models: Option<&ModelsModule>) -> Result<Js, String> {
-    asked_call(body, models, &Meter::new(None)).await.map_err(|refused| match refused {
-        ChatError::BudgetSpent => BUDGET_SPENT.to_owned(),
-        ChatError::Failed(message) => message,
-    })
+    let meter = Meter::new(asked_budget(body)?);
+    match asked_call(body, models, &meter).await {
+        Ok(answer) => Ok(answer),
+        Err(ChatError::BudgetSpent) => Ok(Js::Obj(obj! {
+            "error" => Js::Obj(obj! { "kind" => Js::str("budget"), "message" => Js::str(BUDGET_SPENT) }),
+            "cost" => door_cost(&meter.charged()),
+        })),
+        Err(ChatError::Failed(message)) => Err(message),
+    }
+}
+
+/// What the run may still spend, as an ask carries it (`budget.remainingMicrodollars`); none when it
+/// carries none or the run has no cap.
+fn asked_budget(body: &Js) -> Result<Option<f64>, String> {
+    const SHAPE: &str = "a budget is {remainingMicrodollars: number | null}";
+    match body.get("budget") {
+        None | Some(Js::Null) => Ok(None),
+        Some(budget @ Js::Obj(_)) => match budget.get("remainingMicrodollars") {
+            Some(Js::Num(n)) => n.as_f64().map(Some).ok_or_else(|| SHAPE.to_owned()),
+            None | Some(Js::Null) => Ok(None),
+            Some(_) => Err(SHAPE.to_owned()),
+        },
+        Some(_) => Err(SHAPE.to_owned()),
+    }
 }
 
 /// `host_model_call` under `meter`: checked against what it has left before the call, by the check an
@@ -341,6 +365,7 @@ thread_local! {
 /// Its asks belong to no judgment: each is made as `host_model_call` makes it, and the answer carries its `cost`,
 /// which the module's kit adds to its own answer. As for a process module, that cost is charged to a run only while a
 /// step of the run is calling the module (`protocol::spending`); an ask made at any other time is answered and charged to no run.
+/// An ask is held to the budget it carries, which the call carried to the module (`host_model_call`).
 #[cfg(feature = "wasm")]
 pub fn adapter_door() -> module_component::ModelsDoor {
     ADAPTER_ASKS.with(|opened| {
@@ -1454,6 +1479,58 @@ pub(crate) mod tests {
                 assert_eq!(meter.spent.get(), 2_500);
             })
             .await;
+    }
+
+    fn refusal() -> String {
+        format!(r#"{{"error":{{"kind":"budget","message":"{BUDGET_SPENT}"}},"cost":[]}}"#)
+    }
+
+    #[tokio::test]
+    async fn door_ask_that_carries_a_spent_budget_is_refused_before_the_module_is_asked() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (module, calls) = models_module(answered(10), None).await;
+                let body = Js::parse(br#"{"label":"l","system":"s","userMessage":"u","budget":{"remainingMicrodollars":0}}"#).unwrap();
+                let answer = host_model_call(&body, Some(&module)).await.unwrap();
+                assert_eq!(answer.to_json(), refusal());
+                assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn door_ask_whose_prompt_costs_more_than_is_left_is_refused() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (module, calls) = models_module(answered(10), Some(priced_at(10.0, 30.0))).await;
+                // 400 characters is 100 tokens in, at $10 per million: 1,000 microdollars, and 1 is left.
+                let prompt = "x".repeat(400);
+                let body = Js::parse(format!(r#"{{"label":"l","system":"s","userMessage":"{prompt}","budget":{{"remainingMicrodollars":1}}}}"#).as_bytes()).unwrap();
+                let answer = host_model_call(&body, Some(&module)).await.unwrap();
+                assert_eq!(answer.to_json(), refusal());
+                assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn door_ask_with_no_budget_or_a_null_one_is_answered() {
+        tokio::task::LocalSet::new()
+            .run_until(async {
+                let (module, calls) = models_module(answered(10), None).await;
+                for body in [r#"{"label":"l","system":"s","userMessage":"u"}"#, r#"{"label":"l","system":"s","userMessage":"u","budget":{"remainingMicrodollars":null}}"#] {
+                    let answer = host_model_call(&Js::parse(body.as_bytes()).unwrap(), Some(&module)).await.unwrap();
+                    assert_eq!(answer.get("text"), Some(&Js::str("hi")));
+                }
+                assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn door_ask_whose_budget_is_not_a_budget_is_refused() {
+        let body = Js::parse(br#"{"label":"l","system":"s","userMessage":"u","budget":"x"}"#).unwrap();
+        assert_eq!(host_model_call(&body, None).await.unwrap_err(), "a budget is {remainingMicrodollars: number | null}");
     }
 
     #[tokio::test]
