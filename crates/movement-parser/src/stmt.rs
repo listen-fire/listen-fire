@@ -4278,7 +4278,7 @@ impl Parser {
 
     /// A typed parameter list with the `(` consumed; through the `)`.
     fn parse_param_list(&mut self) -> SResult<Vec<MovementParam>> {
-        let mut params = Vec::new();
+        let mut params: Vec<MovementParam> = Vec::new();
         loop {
             self.skip_all_ws();
             if self.is(')') {
@@ -4287,10 +4287,21 @@ impl Parser {
             }
             let param_start = self.pos;
             let param_name = self.read_name("a parameter name")?;
+            if let Some(before) = params.last().filter(|p| p.optional) {
+                return self.fail_at(
+                    format!("Only the last parameter may be optional ('?'): '{}' comes before '{param_name}'", before.name),
+                    param_start,
+                );
+            }
             self.skip_inline_ws();
+            let optional = self.is('?');
+            if optional {
+                self.pos += 1;
+                self.skip_inline_ws();
+            }
             // No `: <type>` — the CALLER supplies it; the checker owns the rule.
             if self.is(',') || self.is(')') {
-                params.push(MovementParam { name: param_name, type_: None, span: self.span_from(param_start) });
+                params.push(MovementParam { name: param_name, type_: None, optional, span: self.span_from(param_start) });
                 if self.is(',') {
                     self.pos += 1;
                     continue;
@@ -4301,7 +4312,7 @@ impl Parser {
             self.expect(":", &format!("after the parameter '{param_name}'"))?;
             self.skip_all_ws();
             let type_ = self.read_param_type(&param_name, None)?;
-            params.push(MovementParam { name: param_name, type_: Some(type_), span: self.span_from(param_start) });
+            params.push(MovementParam { name: param_name, type_: Some(type_), optional, span: self.span_from(param_start) });
             self.skip_all_ws();
             if self.is(',') {
                 self.pos += 1;
@@ -4975,7 +4986,7 @@ impl Parser {
                 span: path.span,
             },
         };
-        MovementParam { name, type_: Some(ParamTypeRef::Name(type_)), span }
+        MovementParam { name, type_: Some(ParamTypeRef::Name(type_)), optional: false, span }
     }
 
     /// `listen to <traversal>`: a head with hops off a name (or off nothing,

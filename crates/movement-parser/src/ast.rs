@@ -931,6 +931,9 @@ pub struct MovementParam {
     pub name: String,
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
     pub type_: Option<ParamTypeRef>,
+    /// `name?: <T>`: the caller may leave the last parameter out.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
     pub span: Span,
 }
 

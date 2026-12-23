@@ -1376,6 +1376,9 @@ export interface MovementParam {
    * declaration promises its callers, so leaving it out is refused.
    */
   type?: ParamTypeRef;
+  /** `name?: <T>`: the caller may leave the last parameter out. Only the last
+   *  parameter may carry it; present only when set. */
+  optional?: true;
   span: Span;
 }
 
