@@ -987,12 +987,12 @@ fn a_member_parked_after_the_catalog_changed_code_the_run_had_passed_resumes_in_
 /// `statement`'s members parked inside `fetch` under a catalog whose `url`
 /// is declared `parked` (or not declared), resumed under one whose `url` is
 /// `resumed`: how the run ended, and what `fetch` was asked.
-fn resumed_after_fetch_input_changed(statement: &str, parked: Option<&str>, resumed: Option<&str>) -> (String, Vec<Json>) {
-    let declared = |ty: Option<&str>| {
+fn resumed_after_fetch_input_changed(statement: &str, parked: Option<Json>, resumed: Option<Json>) -> AfterChange {
+    let declared = |ty: Option<Json>| {
         let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
         let types = &mut catalog["plugins"]["@words/w/fetch"]["argTypes"];
         match ty {
-            Some(ty) => types["url"] = json!(ty),
+            Some(ty) => types["url"] = ty,
             None => *types = json!({}),
         }
         Catalog::from_json(&catalog.to_string()).unwrap()
@@ -1008,6 +1008,7 @@ fn resumed_after_fetch_input_changed(statement: &str, parked: Option<&str>, resu
     let outcome = block_on(run(&mut Hosts::new().modules(&mut words).store(&mut parks), &input)).unwrap();
     assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}\n{statement}");
     let (_, state) = parks.suspended.pop().unwrap();
+    let saved = held(&plain(&state), "p0").iter().map(|p0| p0["declared"]["type"].clone()).collect();
     let mut words = Words::default();
     let input = input.catalog(declared(resumed));
     let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input, &state, Wake::Arrival)).unwrap();
@@ -1015,7 +1016,16 @@ fn resumed_after_fetch_input_changed(statement: &str, parked: Option<&str>, resu
         Outcome::Finished(_) => "Finished".to_string(),
         other => format!("{other:?}"),
     };
-    (ended, words.configs("fetch"))
+    AfterChange { ended, asked: words.configs("fetch"), saved }
+}
+
+/// How a resumed run ended, what `fetch` was asked, and the type its park
+/// saved for the engine's parameter.
+#[derive(Debug, PartialEq)]
+struct AfterChange {
+    ended: String,
+    asked: Vec<Json>,
+    saved: Vec<Json>,
 }
 
 /// A plugin member parked under one catalog resumes under another as the
@@ -1026,11 +1036,25 @@ fn resumed_after_fetch_input_changed(statement: &str, parked: Option<&str>, resu
 fn a_plugin_member_resumes_as_the_function_written_in_place_when_its_input_type_changed_or_was_never_declared() {
     let in_place = "map([\"a\", \"b\"], (x) => words.fetch(x))";
     let plugin = "map([\"a\", \"b\"], words.fetch)";
-    for (parked, resumed) in [(Some("json"), Some("text")), (None, None)] {
-        let written = resumed_after_fetch_input_changed(in_place, parked, resumed);
-        assert_eq!(written, ("Finished".to_string(), vec![json!({ "url": "b" })]), "{parked:?} then {resumed:?}");
-        assert_eq!(resumed_after_fetch_input_changed(plugin, parked, resumed), written, "{parked:?} then {resumed:?}");
+    for (parked, resumed, saved) in [(Some(json!("json")), Some(json!("text")), json!({ "field": "json" })), (None, None, json!({ "field": null }))] {
+        let written = resumed_after_fetch_input_changed(in_place, parked.clone(), resumed.clone());
+        assert_eq!((written.ended.as_str(), &written.asked), ("Finished", &vec![json!({ "url": "b" })]), "{parked:?} then {resumed:?}");
+        let handed = resumed_after_fetch_input_changed(plugin, parked.clone(), resumed.clone());
+        assert_eq!((handed.ended, handed.asked), (written.ended, written.asked), "{parked:?} then {resumed:?}");
+        assert_eq!(handed.saved, vec![saved], "{parked:?}");
     }
+}
+
+/// A plugin's input of a composite declared type is saved in the catalog's
+/// form, which is the form the checker writes a list of text in, and reads
+/// back on resume.
+#[test]
+fn a_plugin_member_of_a_list_input_saves_the_catalogs_form_and_resumes() {
+    let list = json!({ "kind": "list", "of": "text" });
+    let resumed = resumed_after_fetch_input_changed("map([[\"a\"], [\"b\"]], words.fetch)", Some(list.clone()), Some(list.clone()));
+    assert_eq!(resumed.saved, vec![json!({ "field": list })]);
+    assert_eq!(serde_json::to_value(movement_checker::types::field::Ty::List { of: std::rc::Rc::new(movement_checker::types::field::Ty::Text), unordered: false }.to_schema()).unwrap(), list);
+    assert_eq!(resumed.ended, "Finished");
 }
 
 /// What the park of a member stopped inside a plugin saves for the engine's
