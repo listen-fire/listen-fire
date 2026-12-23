@@ -73,6 +73,45 @@ describe('the function list on the check answer', () => {
     expect(effects.handed).toMatchObject({ complete: false });
   });
 
+  it('follows a call into an imported function and names its connection by its file', () => {
+    const library = [
+      'import { `luminance/currency` as convert } from plugins',
+      '',
+      'export function rate(): <number> {',
+      '  return convert(100, "PLN", "USD", Date.today("Europe/London"))',
+      '}',
+      '',
+      'export function later() {',
+      '  await sleep(1d)',
+      '}',
+      '',
+    ].join('\n');
+    const snapshot: CatalogSnapshot = JSON.parse(JSON.stringify({ ...SNAPSHOT, files: { 'lib/a': { source: library } } }));
+    const source = [
+      'import { rate, later } from "lib/a"',
+      '',
+      'export function check(): <boolean> {',
+      '  return rate() > 1',
+      '}',
+      '',
+      'function waits() {',
+      '  f = later',
+      '  f()',
+      '}',
+      '',
+      'function starts() {',
+      '  fire later()',
+      '}',
+      '',
+    ].join('\n');
+    const answer = checkAnswerInRust(source, snapshot, { languageVersion: LANGUAGE_VERSION, functions: true });
+    expect(answer.diagnostics.filter((d) => d.severity === undefined)).toEqual([]);
+    const effects = Object.fromEntries((answer.functions ?? []).map((f) => [f.name, f.effects]));
+    expect(effects.check).toEqual({ suspends: false, writes: [], links: [], reads: [], ai: false, now: true, fires: [], complete: true });
+    expect(effects.waits).toMatchObject({ suspends: true, complete: true });
+    expect(effects.starts).toMatchObject({ suspends: false, fires: ['lib/a:later'], complete: true });
+  });
+
   it('is absent when not asked for', () => {
     const answer = checkAnswerInRust(SOURCE, SNAPSHOT, { languageVersion: LANGUAGE_VERSION });
     expect('functions' in answer).toBe(false);
