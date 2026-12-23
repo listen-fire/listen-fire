@@ -201,16 +201,18 @@ export interface MovementRunResult {
    * cancelled.
    */
   cancelled?: boolean;
-  /** What the function returned, when it finished with a value. A boolean, a
-   *  number, text or null is itself; a date or a time is its ISO text, as the
-   *  language holds it; a record is a plain object of its fields, in their
-   *  order, read down to plain data; a list is an array; a file is the file
-   *  the host made, as in `writes`. Absent when the function returned nothing,
-   *  parked, or was cancelled. */
+  /** What the function returned, when it finished with a value and the call
+   *  asked (`readsReturned`). A boolean, a number, text or null is itself; a
+   *  date or a time is its ISO text, as the language holds it; a record is a
+   *  plain object of its fields, in their order, read down to plain data; a
+   *  list is an array; a file is the file the host made, as in `writes`.
+   *  Absent when the call did not ask, or the function returned nothing,
+   *  parked, or was cancelled. Handed to the caller only: no host keeps it. */
   returned?: unknown;
-  /** The function finished with a value that has no plain form (a function,
-   *  or one nested past the engine's limit): why. The run completed; there is
-   *  then no `returned`. */
+  /** Why a value the function returned is not handed back, when the call
+   *  asked: it has no plain form (a function), it nests deeper than the
+   *  asker takes, or it would make the result larger than the result size
+   *  limit. The run completed; there is then no `returned`. */
   returnedUnwritable?: string;
   /**
    * Race frames whose settlement was DEFERRED under batch resume (asks-as-adapter
