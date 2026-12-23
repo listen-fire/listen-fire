@@ -406,3 +406,44 @@ fn a_fire_starts_a_function_of_the_program_and_not_a_plugin() {
     assert_eq!(codes(&twin), Vec::<&str>::new());
     assert_eq!(codes(&plugin).len(), 1, "{plugin:?} {twin:?}");
 }
+
+/// A system's records, written and read, and plugins taking structured data
+/// by position and as an options key, and text.
+const WIRE: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{"Company":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"}},"writableRoots":{"Company":{"fields":{"Name":"text"},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}},"credentials":{},"plugins":{
+  "luminance/post":{"args":["q","data"],"priced":false,"effects":{},"requiredArgs":["q"],"argTypes":{"q":"text","data":"json"},"output":{"kind":"value","type":"text"}},
+  "luminance/postd":{"args":["data"],"priced":false,"effects":{},"requiredArgs":["data"],"argTypes":{"data":"json"},"output":{"kind":"value","type":"number"}},
+  "luminance/ini":{"args":["name"],"priced":false,"effects":{},"requiredArgs":["name"],"argTypes":{"name":"text"},"output":{"kind":"value","type":"text"}}
+}}"#;
+
+/// The errors of `body`, in a function holding a system's record `c`.
+fn wire_errors(body: &str) -> Vec<(String, String)> {
+    let catalog = CatalogSnapshot::load(WIRE).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let head = "import { crm as crm_module } from adapters\ncrm = connect crm_module\nimport { `luminance/post` as post, `luminance/postd` as postd, `luminance/ini` as ini } from plugins\nnode Entry {\n  name: <text>\n}\n";
+    let source = format!("{head}function go(c: <crm-[:Company]->>) {{\n{body}\n  return 1\n}}\n");
+    // Read without the two sided guard: these refusals are in words of their own.
+    movement_checker::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| (d.code, d.message)).collect()
+}
+
+/// What a value crossing to a module is refused with tells the user the form
+/// that works now, by position: each remedy, written as it says with the
+/// program's own names, checks clean. Before, each named the argument
+/// (`'data: r.name'`), a form a call by position refuses.
+#[test]
+fn each_remedy_at_the_wire_written_as_it_says_checks_clean() {
+    let mut differ = Vec::new();
+    for (refused, remedy, written) in [
+        ("  x = postd(write crm-[:Companies]-> { Name: \"a\" })", "Run the write first ('r = write …') and pass 'r' or one of its fields ('r.name') in its place", "  r = write crm-[:Companies]-> { Name: \"a\" }\n  x = postd(r)\n  y = postd(r.Name)"),
+        ("  x = ini(write crm-[:Companies]-> { Name: \"a\" })", "Run the write first ('r = write …') and pass one of its fields ('r.name') in its place", "  r = write crm-[:Companies]-> { Name: \"a\" }\n  x = ini(r.Name)"),
+        ("  x = ini(node { name: \"n\" })", "Pass one of the values it would hold in its place", "  x = ini(\"n\")"),
+        ("  x = postd(c)", "Pass a dict of the fields it needs in its place ('{ name: r.name, … }')", "  x = postd({ Name: c.Name })"),
+        ("  x = post(\"q\", { data: c })", "Pass a dict of the fields it needs in its place ('{ name: r.name, … }')", "  x = post(\"q\", { data: { Name: c.Name } })"),
+    ] {
+        let told = wire_errors(refused);
+        let clean = wire_errors(written);
+        if !(told.len() == 1 && told[0].1.ends_with(remedy) && clean.is_empty()) {
+            differ.push(format!("{refused}: {told:?}\n  {written}: {clean:?}"));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}

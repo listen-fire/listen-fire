@@ -227,7 +227,7 @@ impl Checker<'_> {
         self.report(
             codes::CALL_ARG_TYPE,
             format!(
-                "'{callee}' takes every field of the record it is given as '{name}', and this {} {}, whose fields are read from its system one at a time. Pass a dict of the fields it needs ('{name}: {{ name: r.name, … }}')",
+                "'{callee}' takes every field of the record it is given as '{name}', and this {} {}, whose fields are read from its system one at a time. Pass a dict of the fields it needs in its place ('{{ name: r.name, … }}')",
                 if problem.may { "may be" } else { "is" },
                 describe_position(position)
             ),
@@ -365,10 +365,10 @@ impl Checker<'_> {
         let is_write = matches!(arg, CallArg::Write { .. });
         let what = if is_write { "a write" } else { "a 'node { … }' literal" };
         let repair = if is_write {
-            let whole = if is_structured_or_open(declared) { format!("'{name}: r' or ") } else { String::new() };
-            format!("Run the write first ('r = write …') and pass {whole}one of its fields ('{name}: r.name')")
+            let whole = if is_structured_or_open(declared) { "'r' or " } else { "" };
+            format!("Run the write first ('r = write …') and pass {whole}one of its fields ('r.name') in its place")
         } else {
-            format!("Pass one of the values it would hold ('{name}: …')")
+            "Pass one of the values it would hold in its place".to_string()
         };
         self.report(
             codes::CALL_ARG_TYPE,
