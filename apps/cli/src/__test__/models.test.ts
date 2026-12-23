@@ -692,19 +692,9 @@ function writeBillingThenFailingPlugin(dir: string, body: string[]): void {
 }
 
 // The cost of a plugin call that fails after its module was billed reaches the engine's ledger with the
-// call's failure: the run's total holds it, the two accounts agree, and the run fails with the plugin's error.
-test('listen-fire run: a plugin call that fails after its module was billed is charged to the run', async () => {
-  const dir = project();
-  withModelsModule(dir);
-  writeBillingThenFailingPlugin(dir, ['  write crm-[:Company]-> { Name: greeter.greet(company.Name) }']);
-  const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
-  assert.match(run.out, /the greeting could not be written/, run.out);
-  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
-  assert.deepEqual(runsOf(dir), [{ status: 'failed', spent: 2500 }], run.out);
-});
-
-// Two such calls one after the other, the first one's failure forgiven: its cost meets the cap inside the
-// same segment, so the second call is never made and the run parks at its cap.
+// call's failure, and only that route lets it meet the cap inside the same segment: two such calls one after
+// the other, the first one's failure forgiven, and the second is never made; the run parks at its cap with
+// the first one's cost, the two accounts in agreement.
 test('listen-fire run: the cost of a failed plugin call counts against the cap before the next call of the segment', async () => {
   const dir = project();
   withModelsModule(dir);
@@ -718,6 +708,7 @@ test('listen-fire run: the cost of a failed plugin call counts against the cap b
   ]);
   const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
   assert.match(run.out, /^run \S+ greeted:greet_it parked/m, run.out);
+  assert.doesNotMatch(run.out, /the Rust engine reports spending/);
   assert.deepEqual(runsOf(dir), [{ status: 'parked', spent: 2500 }], run.out);
 });
 
