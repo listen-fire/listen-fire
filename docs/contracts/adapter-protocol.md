@@ -2307,6 +2307,15 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   the budget by the cost of the asks in flight. A host that is not listen-fire may put
   `budget` on the calls it makes for a step and refuse an ask past what the ask
   carries; one that does neither answers every ask, as 0.18.0 did.
+
+  A Node host answers the same refusals in the same words. Its door
+  (`answerModels` in `@listen-fire/engine`) and the door a component loaded
+  by `@listen-fire/embed` asks through (`moduleHost.models`) answer an ask
+  whose `budget` is zero or less with the refusal above, without asking the
+  host's models; neither prices the prompt first, since a Node host holds no
+  price table. The host's models may answer the same refusal themselves, with
+  what they spent. A host whose models throw `HostModelNotLent(module)` is
+  answered the 403 above, in its words.
 - **The host's OCR.** Any module the host started may ask its ocr slot for
   the text of a scanned PDF or an image ([ocr-slot.md](ocr-slot.md)):
 

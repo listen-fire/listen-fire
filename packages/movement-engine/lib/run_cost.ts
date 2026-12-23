@@ -15,7 +15,7 @@
 
 import { z } from 'zod';
 
-import type { Budget, CostLine } from 'engine-contracts';
+import { BUDGET_SPENT_MESSAGE, type Budget, type CostLine } from 'engine-contracts';
 
 export type { Budget, CostLine };
 
@@ -79,7 +79,7 @@ export const NO_BUDGET_LIMIT: Budget = { remainingMicrodollars: null };
  */
 export class BudgetExhausted extends Error {
   constructor(readonly cost: CostLine[]) {
-    super("this run's cost budget is spent: the priced call was refused before it started");
+    super(BUDGET_SPENT_MESSAGE);
     this.name = 'BudgetExhausted';
   }
 }
