@@ -223,10 +223,16 @@ fn too_deep_message() -> String {
 pub async fn segment(host: Host, input: SegmentInput) -> Json {
     let ledger = crate::ledger::Ledger::new(&input.spend);
     let mut done = match run(&host, &input, &ledger).await {
-        Ok(result) => json!({ "result": result }),
+        // Moved in, never through `json!`, which writes the result out again
+        // (crate::env, `tagged`).
+        Ok(result) => member("result", result),
         Err(Stop::Declined(reason)) => return json!({ "declined": reason }),
         Err(Stop::Thrown(failure)) => json!({ "thrown": failure.to_json() }),
-        Err(Stop::Failed(failure, result)) => json!({ "failed": { "error": failure.to_json(), "result": result } }),
+        Err(Stop::Failed(failure, result)) => {
+            let mut failed = member("result", result);
+            failed["error"] = failure.to_json();
+            member("failed", failed)
+        }
         Err(Stop::Cancelled | Stop::Parked(_) | Stop::EndedQuietly) => {
             unreachable!("a cancel, a park or a quiet end ends the body, and the run returns its result")
         }
@@ -244,6 +250,13 @@ pub async fn segment(host: Host, input: SegmentInput) -> Json {
         done["cost"] = json!(cost);
     }
     done
+}
+
+/// `{ key: value }`.
+fn member(key: &str, value: Json) -> Json {
+    let mut object = serde_json::Map::new();
+    object.insert(key.to_string(), value);
+    Json::Object(object)
 }
 
 /// The extraction keyword, which this engine runs on no
