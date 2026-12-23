@@ -187,6 +187,12 @@ pub struct SegmentInput {
     /// Off for a host that reads no such member.
     #[serde(default)]
     pub records_returned: bool,
+    /// The deepest the asker takes the returned value: a map or list nested
+    /// past it is not written, and the result says why in
+    /// `returnedUnwritable`. Absent: the engine's own limit
+    /// (`env::MAX_WIRE_NESTING`).
+    #[serde(default)]
+    pub max_returned_depth: Option<usize>,
     /// What the host asks the trace to record (crate::recording). Absent:
     /// the trace as it was before recording existed.
     #[serde(default)]
@@ -215,8 +221,8 @@ fn default_file_chars() -> f64 {
     50_000.0
 }
 
-fn too_deep_message() -> String {
-    format!("a value nested more than {} levels deep can not be handed to the host", crate::env::MAX_WIRE_NESTING)
+fn too_deep_message(levels: usize) -> String {
+    format!("a value nested more than {levels} levels deep can not be handed to the host")
 }
 
 /// The segment entry: the run, and its `done`.
@@ -1151,10 +1157,11 @@ impl Run<'_> {
     /// and what it returned is only ever recorded.
     fn add_returned(&self, result: &mut Json, scope: &Rc<Scope>) {
         let value = scope.resolve_own(RETURN_SLOT).unwrap_or_else(crate::combinator::null_slot);
-        // Read no deeper than the host can be handed, so a value of any depth
-        // is found too deep before any stack runs out under it.
-        match crate::record::plain_value_within(&crate::record::held(value), crate::env::MAX_WIRE_NESTING) {
-            Ok(None) => result["returnedUnwritable"] = json!(too_deep_message()),
+        // Read no deeper than the asker takes it, so a value of any depth is
+        // found too deep before any stack runs out under it.
+        let levels = self.input.max_returned_depth.unwrap_or(crate::env::MAX_WIRE_NESTING).min(crate::env::MAX_WIRE_NESTING);
+        match crate::record::plain_value_within(&crate::record::held(value), levels) {
+            Ok(None) => result["returnedUnwritable"] = json!(too_deep_message(levels)),
             Ok(Some(plain)) => result["returned"] = self.wire.encode_result(&plain),
             Err(EvalError::Thrown { message, .. } | EvalError::Fallback(message)) => result["returnedUnwritable"] = json!(message),
             Err(_) => result["returnedUnwritable"] = json!("it has no plain form"),
@@ -2785,7 +2792,7 @@ impl Run<'_> {
     pub(crate) fn encode(&self, value: &Js) -> Result<Json, Failure> {
         self.wire.encode(value).map_err(|crate::env::HeldRecord(kind)| {
             if kind == crate::env::TOO_DEEP {
-                return Failure::engine("MOVENG_RUNTIME", too_deep_message());
+                return Failure::engine("MOVENG_RUNTIME", too_deep_message(crate::env::MAX_WIRE_NESTING));
             }
             Failure::unreproduced(
                 &format!("handing a record held as a value ({}) to the host", crate::record::describe_kind(&kind)),
@@ -3566,7 +3573,43 @@ mod tests {
                 let past = returning(env::MAX_WIRE_NESTING + 1, wrap);
                 assert_eq!(past["result"]["movementName"], json!("Deep"), "{wrap}: the run completes");
                 assert!(past["result"].get("returned").is_none(), "{wrap}");
-                assert_eq!(past["result"]["returnedUnwritable"], json!(too_deep_message()), "{wrap}");
+                assert_eq!(past["result"]["returnedUnwritable"], json!(too_deep_message(env::MAX_WIRE_NESTING)), "{wrap}");
+            }
+        });
+    }
+
+    /// The asker says how deep it takes the returned value: whole at that
+    /// depth, unwritable one past it with the asker's number in the reason.
+    #[test]
+    fn a_returned_value_is_held_to_the_depth_the_asker_names() {
+        let returning = |levels: usize, asked: usize, wrap: &str| {
+            let items: Vec<&str> = (0..levels).map(|n| if n % 2 == 0 { "0" } else { "1" }).collect();
+            let source = format!("function Deep() {{\n  x = reduce([{}], (acc, i) => {{ return {wrap} }}, [])\n  return x\n}}", items.join(","));
+            let mut input = segment_input(&source, json!(null), &[]);
+            input["event"] = Json::Null;
+            input["movementName"] = json!("Deep");
+            input["recordsReturned"] = json!(true);
+            input["maxReturnedDepth"] = json!(asked);
+            input["args"] = json!([]);
+            drive_input(input, plain_host(json!({}))).0
+        };
+        let depth = |mut wire: &Json| {
+            let mut levels = 0;
+            while let Some(inner) = wire.get(1).and_then(|members| members.get(0)) {
+                wire = if wire[0] == "o" { &inner[1] } else { inner };
+                levels += 1;
+            }
+            levels
+        };
+        crate::deep::with_room(|| {
+            for wrap in ["{ v: acc }", "[acc]", "i == 0 ? [acc] : { v: acc }"] {
+                let whole = returning(128, 128, wrap);
+                assert!(whole["result"].get("returnedUnwritable").is_none(), "{wrap}: {}", whole["result"]["returnedUnwritable"]);
+                assert_eq!(depth(&whole["result"]["returned"]), 128, "{wrap}");
+                let past = returning(129, 128, wrap);
+                assert_eq!(past["result"]["movementName"], json!("Deep"), "{wrap}: the run completes");
+                assert!(past["result"].get("returned").is_none(), "{wrap}");
+                assert_eq!(past["result"]["returnedUnwritable"], json!("a value nested more than 128 levels deep can not be handed to the host"), "{wrap}");
             }
         });
     }
