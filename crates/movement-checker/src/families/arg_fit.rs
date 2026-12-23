@@ -350,8 +350,9 @@ impl Checker<'_> {
             may_hold: handed.may_hold.as_ref(),
             span,
         };
-        self.hold_at_the_wire(input, &mut |checker| {
-            checker.fit_handed(fit, handed, written, (raw, span));
+        self.hold_at_the_wire(input, &mut |checker, sent| {
+            let sent = sent.map(|value| Handed { value: Some(value), call: handed.call.clone(), ..Handed::default() });
+            checker.fit_handed(fit, sent.as_ref().unwrap_or(handed), written, (raw, span));
         });
         self.noting_handed(|| handed.clone())
     }

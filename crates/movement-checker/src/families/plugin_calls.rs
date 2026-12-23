@@ -181,15 +181,24 @@ impl Checker<'_> {
     /// fit judges what the wire leaves; a declared value type is judged by the
     /// fit first, as a function's argument is, and the wire then refuses only
     /// what the fit takes but a module cannot read.
-    pub(crate) fn hold_at_the_wire(&mut self, input: WireInput, fit: &mut dyn FnMut(&mut Self)) {
+    ///
+    /// `fit` is handed what the wire sends in place of a record it took
+    /// (structured data, or absence where the record may be absent), or
+    /// `None` to judge the value as it was handed.
+    pub(crate) fn hold_at_the_wire(&mut self, input: WireInput, fit: &mut dyn FnMut(&mut Self, Option<Ty>)) {
         if is_structured_or_open(input.declared) {
-            if self.structured_at_the_wire(&input) == AtTheWire::Fit {
-                fit(self);
+            match self.structured_at_the_wire(&input) {
+                AtTheWire::Refused => {}
+                AtTheWire::Taken => {
+                    let may_be_absent = matches!(input.record, Some(Position::MaybeEmpty(_))) || input.value.is_some_and(crate::types::field::may_be_absent);
+                    fit(self, Some(if may_be_absent { crate::types::field::maybe_absent(Ty::Json) } else { Ty::Json }));
+                }
+                AtTheWire::Fit => fit(self, None),
             }
             return;
         }
         let told = self.diagnostics.len();
-        fit(self);
+        fit(self, None);
         if !self.diagnostics[told..].iter().any(crate::diagnostic::Diagnostic::is_error) {
             self.refused_at_the_wire(&input);
         }
@@ -199,7 +208,7 @@ impl Checker<'_> {
     /// record or a file inside the value is refused; a record handed as the
     /// whole value is taken and sent as its fields, unless it holds a file or
     /// its fields are read from its system one at a time. Any other value is
-    /// the function's fit's.
+    /// the function's fit's, absence included.
     pub(crate) fn structured_at_the_wire(&mut self, input: &WireInput) -> AtTheWire {
         let WireInput { callee, name, record, span, .. } = *input;
         // Where a plugin takes a record at all, it takes it as the WHOLE
@@ -213,9 +222,11 @@ impl Checker<'_> {
         // The whole argument a record is handed its fields, all at once:
         // none may be a file, and a record whose fields are read from its
         // system one at a time has none to hand.
-        let whole = input.held.clone().or_else(|| record.map(|r| HeldHandle { steps: Vec::new(), handle: Ty::record(Some(r.clone())), may: false }));
+        let Some(whole) = input.held.clone().or_else(|| record.map(|r| HeldHandle { steps: Vec::new(), handle: Ty::record(Some(r.clone())), may: false })) else {
+            return AtTheWire::Fit;
+        };
         let purpose = format!("hands it to '{callee}' as '{name}', which takes every field (line {})", span.start.line);
-        let Some(problem) = whole.and_then(|whole| self.record_as_fields_problem(whole, &purpose)) else { return AtTheWire::Taken };
+        let Some(problem) = self.record_as_fields_problem(whole, &purpose) else { return AtTheWire::Taken };
         if problem.is_file() {
             self.report(codes::CALL_ARG_TYPE, handle_in_plugin_arg_message(callee, name, &problem), span);
             return AtTheWire::Refused;
@@ -305,9 +316,8 @@ impl Checker<'_> {
             }
             let record = crate::types::field::record_in(member.value.as_ref()).flatten();
             match self.structured_at_the_wire(&member.wire_input(fit.callee, member_ty.as_ref(), record.as_ref(), span)) {
-                AtTheWire::Refused => settled.push(member.key),
-                AtTheWire::Taken if record.is_some() => settled.push(member.key),
-                AtTheWire::Taken | AtTheWire::Fit => {}
+                AtTheWire::Refused | AtTheWire::Taken => settled.push(member.key),
+                AtTheWire::Fit => {}
             }
         }
         let (left, parsed) = self.options_without(handed, written, &settled);
@@ -439,7 +449,7 @@ impl Checker<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AtTheWire {
     Refused,
-    /// Structured data, or an input with no declared type, takes it whole.
+    /// A record handed as the whole value, sent as its fields.
     Taken,
     /// Nothing at the wire refuses it: the function's fit judges it.
     Fit,

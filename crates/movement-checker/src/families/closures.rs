@@ -937,16 +937,18 @@ impl Checker<'_> {
                 caller: Some(crate::families::arg_fit::ArgCaller { callee: callee.to_string(), argument: format!("{argument} '{spelling}' hands it") }),
             };
             let record = crate::types::field::record_in(ty).flatten();
-            let mut fit_member = |checker: &mut Self| checker.fit_member_to_param(&fit, (param, *written), (ty, may_hold, record.as_ref()), span);
             // What a plugin is handed crosses to its module as its own call's argument does.
             if wire && !param.optional {
                 let declared = param.plane.field.as_ref();
                 let held = crate::types::field::handle_within(ty, &crate::families::plugin_calls::held_takes(declared).walk());
                 let input = crate::families::plugin_calls::WireInput { callee, name: &param.name, declared, record: record.as_ref(), value: ty, held, may_hold, span };
-                self.hold_at_the_wire(input, &mut fit_member);
+                self.hold_at_the_wire(input, &mut |checker, sent| match &sent {
+                    Some(sent) => checker.fit_member_to_param(&fit, (param, *written), (Some(sent), None, None), span),
+                    None => checker.fit_member_to_param(&fit, (param, *written), (ty, may_hold, record.as_ref()), span),
+                });
                 continue;
             }
-            fit_member(self);
+            self.fit_member_to_param(&fit, (param, *written), (ty, may_hold, record.as_ref()), span);
         }
     }
 

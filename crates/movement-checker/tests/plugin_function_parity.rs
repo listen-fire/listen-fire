@@ -6,7 +6,18 @@
 //! `twin` in: the diagnostics, codes, words, places and fixes, are equal.
 //! A plugin held in a name is the same function value its twin is, so a
 //! call through the name is told what a call through the twin's name is.
-//! What only a plugin has is what crossing to a module asks of a value.
+//! What only a plugin has is what crossing to a module asks of a value, and
+//! it is kept on purpose:
+//! - a record whose fields the program holds, handed to structured data, is
+//!   taken and sent as its fields, where a function's `<json>` parameter
+//!   refuses a record; by position and as a key of the options record alike;
+//! - a record of a system handed to structured data, and a record or a file
+//!   inside a value, are refused;
+//! - a write or a node written in place, and a closure written in place, are
+//!   refused in words of their own;
+//! - a pure plugin may stand in a listen's filter or a wait's WHERE;
+//! - the remedy "declare the type as one that may be absent" is a function's
+//!   only, as a plugin's declaration is its module's, not the caller's.
 
 #[path = "support/sides.rs"]
 mod sides;
@@ -94,6 +105,12 @@ fn both(source: &str) -> (Said, Said) {
     const REDECLARE: &str = " or declare the type as one that may be absent: <number | null>";
     let function = said(&format!("{TWIN}\n{source}")).into_iter().map(|(code, error, message, at, fix)| (code, error, message.replace(REDECLARE, ""), at, fix)).collect();
     (said(&format!("{PLUGIN}\n{source}")), function)
+}
+
+/// What a case is told for a plugin and for its twin, each brought in by its
+/// own line: the plugin's, then the twin function's.
+fn both_of((plugin, twin): (&str, &str), source: &str) -> (Said, Said) {
+    (said(&format!("{plugin}\n{source}")), said(&format!("{twin}\n{source}")))
 }
 
 #[test]
@@ -276,4 +293,20 @@ fn a_member_refused_at_the_wire_leaves_the_rest_of_the_options_told() {
     assert_eq!(errors.len(), 2, "{found:?}");
     assert!(errors[0].starts_with("'post' takes structured data for 'data', and 'data.x' is file — a file, not a value."), "{}", errors[0]);
     assert_eq!(errors[1], "'post' expects { data?: json } | null for 'options' (argument 2), which has no key 'nte'");
+}
+
+/// What a plugin's input of structured data and a function's `<json>`
+/// parameter are each brought in by.
+const POST: (&str, &str) = ("import { `luminance/postd` as postd } from plugins", "function postd(data: <json>): <number> { return 1 }");
+
+/// Structured data taken by position takes `null`, and refuses a value that
+/// may be absent, as a function's `<json>` parameter does.
+#[test]
+fn structured_data_by_position_takes_absence_as_a_functions_json_takes_it() {
+    for (call, refused) in [("postd(null)", false), ("postd(m)", true)] {
+        let (plugin, function) = both_of(POST, &places("", call)[0].1);
+        let function = function.into_iter().map(|(code, error, message, at, fix)| (code, error, message.replace(" or declare the type as one that may be absent: <json | null>", ""), at, fix)).collect::<Said>();
+        assert_eq!(codes(&function).len(), usize::from(refused), "{call}: {function:?}");
+        assert_eq!(plugin, function, "{call}");
+    }
 }
