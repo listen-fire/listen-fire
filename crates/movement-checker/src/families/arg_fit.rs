@@ -158,11 +158,7 @@ impl Checker<'_> {
         Some(
             info.params
                 .iter()
-                .map(|param| ClosureParam {
-                    name: param.name.clone(),
-                    plane: param.type_.as_ref().map(|t| self.parameter_plane(&of, &param.name, self.plane_type_of(t, info.decl_scope))).unwrap_or_default(),
-                    written: param.type_.clone(),
-                })
+                .map(|param| ClosureParam::of(param, param.type_.as_ref().map(|t| self.declared_param_plane(&of, param, t, info.decl_scope)).unwrap_or_default()))
                 .collect(),
         )
     }

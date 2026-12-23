@@ -633,7 +633,7 @@ impl Checker<'_> {
         }
         let Some(info) = self.listens.movement_info(id) else { return };
         let (written, decl_scope): (Vec<_>, _) = (info.params.clone(), info.decl_scope);
-        if written.len() != 1 {
+        if !crate::types::position::written_arity(&written).contains(&1) {
             let message = format!(
                 "'{}' takes {} parameters — a function a listen fires takes exactly one, what lands on '-[:{last}]->'",
                 statement.movement,

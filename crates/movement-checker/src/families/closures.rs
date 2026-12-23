@@ -470,8 +470,9 @@ impl Checker<'_> {
         match arm {
             ArmExpression::Closure { closure, span } => {
                 let (body, row) = self.check_closure_walked(closure, scope, None, &format!("an arm of '{kind}'"), 0);
-                if closure.params.len() != expected {
-                    self.report_arm_arity(kind, expected, closure.params.len(), closure.params.first().map(|p| p.name.as_str()), *span);
+                let arity = crate::types::position::written_arity(&closure.params);
+                if !arity.contains(&expected) {
+                    self.report_arm_arity(kind, expected, &arity, closure.params.first().map(|p| p.name.as_str()), *span);
                 }
                 self.absorb(row);
                 (self.closure_returns(closure, body.value, scope), row)
@@ -501,10 +502,10 @@ impl Checker<'_> {
                 self.note_hang_call(holder, span, format!("{written}(…)"));
             }
             self.call_movement(id);
-            if let Some(params) = self.listens.movement_info(id).map(|info| info.params.iter().map(|p| p.name.clone()).collect::<Vec<_>>())
-                && params.len() != expected
+            if let Some((arity, first)) = self.listens.movement_info(id).map(|info| (crate::types::position::written_arity(&info.params), info.params.first().map(|p| p.name.clone())))
+                && !arity.contains(&expected)
             {
-                self.report_arm_arity(kind, expected, params.len(), params.first().map(String::as_str), span);
+                self.report_arm_arity(kind, expected, &arity, first.as_deref(), span);
             }
             return (self.function_returns.get(&id).copied(), self.movement_row(id));
         }
@@ -514,8 +515,8 @@ impl Checker<'_> {
             }
             let row = self.closure_row(id);
             self.absorb(row);
-            if closure.params.len() != expected {
-                self.report_arm_arity(kind, expected, closure.params.len(), closure.params.first().map(|p| p.name.as_str()), span);
+            if !closure.arity().contains(&expected) {
+                self.report_arm_arity(kind, expected, &closure.arity(), closure.params.first().map(|p| p.name.as_str()), span);
             }
             return (self.function_returns.get(&id).copied(), row);
         }
@@ -531,7 +532,8 @@ impl Checker<'_> {
     }
 
     /// `reportArmArity`.
-    fn report_arm_arity(&mut self, kind: &str, expected: usize, got: usize, param: Option<&str>, span: Span) {
+    fn report_arm_arity(&mut self, kind: &str, expected: usize, takes: &std::ops::RangeInclusive<usize>, param: Option<&str>, span: Span) {
+        let got = crate::families::calls::spell_count(takes);
         if expected == 0 {
             let which = param.map_or_else(|| "a parameter".to_string(), |p| format!("'{p}'"));
             self.report(
@@ -604,8 +606,9 @@ impl Checker<'_> {
         // `kept_present`: a FILTER's closure keeps only members that are there (`keepsPresent`).
         let (returns, shape, kept_present) = match &op.r#fn {
             ArmExpression::Closure { closure, span } => {
-                if closure.params.len() != arity {
-                    self.report_arm_arity(spelling, arity, closure.params.len(), closure.params.first().map(|p| p.name.as_str()), *span);
+                let takes = crate::types::position::written_arity(&closure.params);
+                if !takes.contains(&arity) {
+                    self.report_arm_arity(spelling, arity, &takes, closure.params.first().map(|p| p.name.as_str()), *span);
                 }
                 let keeps = if op.op == CollectionOp::Filter { closure.params.first().map(|p| p.name.as_str()) } else { None };
                 let given = crate::checker::Supplied { count: arity, types: &supplied, keeps };
@@ -618,8 +621,8 @@ impl Checker<'_> {
                     .iter()
                     .enumerate()
                     .map(|(index, param)| match &param.type_ {
-                        Some(written) => (ClosureParam { name: param.name.clone(), plane: self.parameter_plane(&of, &param.name, self.plane_type_of(written, scope)), written: Some(written.clone()) }, true),
-                        None => (ClosureParam { name: param.name.clone(), plane: supplied.get(index).cloned().unwrap_or_default(), written: None }, false),
+                        Some(written) => (ClosureParam::of(param, self.declared_param_plane(&of, param, written, scope)), true),
+                        None => (ClosureParam::of(param, supplied.get(index).cloned().unwrap_or_else(|| crate::checker::never_handed(param))), false),
                     })
                     .collect();
                 let callee = format!("the function for '{spelling}'");

@@ -159,6 +159,13 @@ pub struct Checker<'c> {
 /// first `count` parameters, `types` saying what it hands each where the
 /// closure leaves the type out (contextual typing); and, for a filter's
 /// function, the parameter whose presence its answer may prove (`keeps`).
+/// What an untyped parameter no caller hands is: absent, where a call may
+/// leave it out; otherwise nothing is known of it.
+pub fn never_handed(param: &movement_parser::ast::MovementParam) -> crate::types::position::PlaneType {
+    let field = param.optional.then_some(crate::types::field::Ty::Absent);
+    crate::types::position::PlaneType { field, pos: None }
+}
+
 pub struct Supplied<'a> {
     pub count: usize,
     pub types: &'a [crate::types::position::PlaneType],
@@ -1159,7 +1166,7 @@ impl<'c> Checker<'c> {
                     Some(landed) => self.set_types(body, &param.name, crate::types::scope_env::SymbolTypes { pos: Some(landed.clone()), ..Default::default() }),
                     None => {
                         let of = self.movement_param_of(&movement.name, scope);
-                        self.type_param(body, &param.name, type_, scope, &of);
+                        self.type_param(body, param, scope, &of);
                     }
                 }
                 self.note_parameter_entry(&param.name, param.span, body);
@@ -1177,7 +1184,7 @@ impl<'c> Checker<'c> {
             self.report_param_position(type_, scope);
             self.declare_param(body, &param.name, param.span, is_closure_type(type_));
             let of = self.movement_param_of(&movement.name, scope);
-            self.type_param(body, &param.name, type_, scope, &of);
+            self.type_param(body, param, scope, &of);
             self.note_parameter_entry(&param.name, param.span, body);
             match type_ {
                 ParamTypeRef::Union(_) => self.note_closure_undescribed_event(body, &param.name, type_, scope),
@@ -1291,7 +1298,9 @@ impl<'c> Checker<'c> {
         let body = self.scopes.open(Some(scope));
         self.note_extent(closure.span, body);
         for (index, param) in closure.params.iter().enumerate() {
-            if param.type_.is_none() && index >= supplied {
+            // An optional one past what the caller hands is never handed a value.
+            let left_out = param.optional && supplied > 0 && index >= supplied;
+            if param.type_.is_none() && index >= supplied && !left_out {
                 self.report_param_needs_type(&param.name, param.span, label);
             }
             if let Some(ParamTypeRef::Value(value)) = &param.type_ {
@@ -1304,9 +1313,9 @@ impl<'c> Checker<'c> {
             self.declare_param(body, &param.name, param.span, is_closure);
             if let Some(type_) = &param.type_ {
                 self.report_param_position(type_, scope);
-                self.type_param(body, &param.name, type_, scope, &crate::binding_types::ParamOf::closure(closure, self_name));
+                self.type_param(body, param, scope, &crate::binding_types::ParamOf::closure(closure, self_name));
                 self.note_closure_undescribed_event(body, &param.name, type_, scope);
-            } else if let Some(given) = types.get(index) {
+            } else if let Some(given) = types.get(index).cloned().or_else(|| left_out.then(|| never_handed(param))) {
                 let types = crate::types::scope_env::SymbolTypes { pos: given.pos.as_deref().cloned(), field: given.field.clone(), ..Default::default() };
                 self.set_types(body, &param.name, types);
             }

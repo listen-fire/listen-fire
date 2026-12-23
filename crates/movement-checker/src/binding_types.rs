@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use movement_parser::ast::{follow_aliases, ClosureExpression, ConstructionCall, ExprSlot, ParamTypeRef, PathHead, PathRoot, RValue, TypeRef, ValueType};
+use movement_parser::ast::{follow_aliases, ClosureExpression, ConstructionCall, ExprSlot, MovementParam, ParamTypeRef, PathHead, PathRoot, RValue, TypeRef, ValueType};
 use movement_parser::catalog::snapshot::Args;
 use movement_parser::lowering::condition::IsType;
 use movement_parser::lowering::expression::{Expression, StaticValue, TraversalStep};
@@ -552,9 +552,10 @@ impl Checker<'_> {
     }
 
     /// A parameter: the plane its declared type puts it on.
-    pub fn type_param(&mut self, body: ScopeId, name: &str, type_: &ParamTypeRef, declared_in: ScopeId, of: &ParamOf) {
-        let plane = self.parameter_plane(of, name, self.plane_type_of(type_, declared_in));
-        self.set_types(body, name, SymbolTypes { pos: plane.pos.map(|p| *p), field: plane.field, ..SymbolTypes::default() });
+    pub fn type_param(&mut self, body: ScopeId, param: &MovementParam, declared_in: ScopeId, of: &ParamOf) {
+        let Some(type_) = &param.type_ else { return };
+        let plane = self.declared_param_plane(of, param, type_, declared_in);
+        self.set_types(body, &param.name, SymbolTypes { pos: plane.pos.map(|p| *p), field: plane.field, ..SymbolTypes::default() });
     }
 
     /// `asParameter` on a parameter's plane: a record parameter, and every
@@ -582,15 +583,16 @@ impl Checker<'_> {
             ParamTypeRef::Value(_) => None,
         };
         match nullable {
-            Some(true) => PlaneType {
-                field: planes.field.map(crate::types::field::maybe_absent),
-                pos: planes.pos.map(|pos| match *pos {
-                    Position::MaybeEmpty(of) => Box::new(Position::MaybeEmpty(of)),
-                    pos => Box::new(Position::MaybeEmpty(Box::new(pos))),
-                }),
-            },
+            Some(true) => planes.or_absent(),
             _ => planes,
         }
+    }
+
+    /// What a declared parameter's value is, within its function and to a
+    /// caller: its written type, absent too when a call may leave it out.
+    pub fn declared_param_plane(&self, of: &ParamOf, param: &MovementParam, type_: &ParamTypeRef, scope: ScopeId) -> PlaneType {
+        let written = self.plane_type_of(type_, scope);
+        self.parameter_plane(of, &param.name, if param.optional { written.or_absent() } else { written })
     }
 
     fn present_plane_type_of(&self, type_: &ParamTypeRef, scope: ScopeId) -> PlaneType {
@@ -728,7 +730,7 @@ impl Checker<'_> {
                     if plane.field.is_none() && plane.pos.is_none() {
                         return None;
                     }
-                    planes.push(ClosureParam { name: param.name.clone(), plane, written: param.type_.clone() });
+                    planes.push(ClosureParam::of(param, plane));
                 }
                 let returned = self.plane_type_of(returns, scope);
                 if returned.field.is_none() && returned.pos.is_none() {
@@ -749,11 +751,7 @@ impl Checker<'_> {
         let params = closure
             .params
             .iter()
-            .map(|param| ClosureParam {
-                name: param.name.clone(),
-                plane: param.type_.as_ref().map(|t| self.parameter_plane(&of, &param.name, self.plane_type_of(t, scope))).unwrap_or_default(),
-                written: param.type_.clone(),
-            })
+            .map(|param| ClosureParam::of(param, param.type_.as_ref().map(|t| self.declared_param_plane(&of, param, t, scope)).unwrap_or_default()))
             .collect();
         let returns = match &closure.return_type {
             Some(written) => ReturnShape { returns: true, plane: self.plane_type_of(written, scope), may_hold: None },

@@ -47,12 +47,20 @@ pub enum WrittenType {
     Union(Vec<WrittenType>),
     /// Build with `WrittenType::keys`.
     Keys(Vec<WrittenKey>),
-    Closure { params: Vec<(String, WrittenType)>, returns: Box<WrittenType> },
+    Closure { params: Vec<WrittenParam>, returns: Box<WrittenType> },
     Tuple { slots: Vec<WrittenType>, rest: Option<WrittenRest> },
     Dict(Box<WrittenType>),
     Enum { options: Vec<String>, open: bool },
     /// `of & Brand<"a">`, one `& Brand<…>` per brand. Build with `WrittenType::branded`.
     Branded { of: Box<WrittenType>, brands: Vec<String> },
+}
+
+/// A function's parameter: `name: <T>`, or `name?: <T>` where a call may leave it out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenParam {
+    pub name: String,
+    pub type_: WrittenType,
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -154,7 +162,7 @@ impl WrittenType {
                 format!("{{ {} }}", keys.join(", "))
             }
             WrittenType::Closure { params, returns } => {
-                let params: Vec<String> = params.iter().map(|(name, type_)| format!("{}: <{}>", spell_name(name), spell(type_))).collect();
+                let params: Vec<String> = params.iter().map(|p| format!("{}{}: <{}>", spell_name(&p.name), if p.optional { "?" } else { "" }, spell(&p.type_))).collect();
                 format!("({}) => <{}>", params.join(", "), spell(returns))
             }
             WrittenType::Tuple { slots, rest } => {

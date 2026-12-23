@@ -133,6 +133,31 @@ pub struct PlaneType {
     pub field: Option<Ty>,
 }
 
+impl PlaneType {
+    /// The same type, absent too: `T | null`, a record's maybe-empty form.
+    /// Never nested, so a type that says so already is unchanged.
+    pub fn or_absent(self) -> PlaneType {
+        PlaneType {
+            field: self.field.map(|field| if matches!(field, Ty::Absent) { field } else { maybe_absent(field) }),
+            pos: self.pos.map(|pos| match *pos {
+                Position::MaybeEmpty(of) => Box::new(Position::MaybeEmpty(of)),
+                pos => Box::new(Position::MaybeEmpty(Box::new(pos))),
+            }),
+        }
+    }
+
+    /// The type with its absence taken off: what a value handed in its place is.
+    pub fn present(&self) -> PlaneType {
+        PlaneType {
+            field: self.field.as_ref().map(|field| strip_absent(field).clone()),
+            pos: self.pos.as_deref().map(|pos| match pos {
+                Position::MaybeEmpty(of) => of.clone(),
+                pos => Box::new(pos.clone()),
+            }),
+        }
+    }
+}
+
 /// `ReturnShape`: whether a body hands anything back, and what.
 #[derive(Debug, Clone, Default)]
 pub struct ReturnShape {
@@ -149,6 +174,33 @@ pub struct ClosureParam {
     /// The type as its declaration writes it, where one does: a refusal
     /// names its remedies in the author's own spelling.
     pub written: Option<movement_parser::ast::ParamTypeRef>,
+    /// A call may leave it out (`o?: <T>`, the last parameter alone).
+    pub optional: bool,
+}
+
+impl ClosureParam {
+    /// `param` as its declaration writes it, typed `plane`. One a call may
+    /// leave out may be absent, as `o: <T | null>` may: TypeScript's `o?: T`.
+    pub fn of(param: &movement_parser::ast::MovementParam, plane: PlaneType) -> Self {
+        let plane = if param.optional { plane.or_absent() } else { plane };
+        ClosureParam { name: param.name.clone(), plane, written: param.type_.clone(), optional: param.optional }
+    }
+}
+
+/// How many arguments a call of these parameters may hand: every one but an
+/// optional last.
+pub fn arity_of(optional: impl IntoIterator<Item = bool>) -> std::ops::RangeInclusive<usize> {
+    let (mut required, mut total) = (0, 0);
+    for optional in optional {
+        total += 1;
+        required += usize::from(!optional);
+    }
+    required..=total
+}
+
+/// The parameters of a written function, closure or function type, counted.
+pub fn written_arity(params: &[movement_parser::ast::MovementParam]) -> std::ops::RangeInclusive<usize> {
+    arity_of(params.iter().map(|p| p.optional))
 }
 
 /// Where a closure is written: a span is a place only within its file, and
@@ -178,6 +230,16 @@ pub struct ClosureType {
 impl ClosureType {
     pub fn new(label: impl Into<String>, params: Vec<ClosureParam>, returns: ReturnShape, written_at: Option<WrittenAt>) -> Self {
         ClosureType { label: label.into(), params, returns, written_at, candidates: Vec::new() }
+    }
+
+    /// How many of its parameters a call must hand.
+    pub fn required(&self) -> usize {
+        *self.arity().start()
+    }
+
+    /// How many arguments a call may hand.
+    pub fn arity(&self) -> std::ops::RangeInclusive<usize> {
+        arity_of(self.params.iter().map(|p| p.optional))
     }
 
     /// `candidatesOf`: the closures a call of this one may run.

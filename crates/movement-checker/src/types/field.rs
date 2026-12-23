@@ -9,7 +9,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use movement_parser::catalog::types::{Composite, FieldType as SchemaFieldType, JsMap, OwnedFormat, Scalar};
-use movement_parser::catalog::written_type::{WrittenRest, WrittenType};
+use movement_parser::catalog::written_type::{WrittenParam, WrittenRest, WrittenType};
 
 use super::unions::{joined_under, one_record_of};
 use super::position::{ClosureType, EXTRACT_ROOT_NAME, PlaneType, Position, display_name_of, positions_match, record_field_types, same_starting_point};
@@ -2036,12 +2036,26 @@ pub fn plane_fits(source: &PlaneType, target: &PlaneType) -> bool {
     true
 }
 
-/// `closureAssignable`: parameters contravariant, the return covariant.
+/// Whether a parameter typed `plane` may be handed nothing: `plane_fits`
+/// leaves absence to the fit that reports it, and a call of an optional
+/// parameter hands it absent.
+fn plane_takes_absent(plane: &PlaneType) -> bool {
+    match (&plane.field, plane.pos.as_deref()) {
+        (Some(field), _) => may_be_absent(field),
+        (None, Some(pos)) => matches!(pos, Position::MaybeEmpty(_)),
+        (None, None) => true,
+    }
+}
+
+/// `closureAssignable`: parameters contravariant, the return covariant. As
+/// TypeScript, the source may take fewer parameters, and more only where a
+/// call may leave them out; a target's optional parameter is handed absent
+/// too, so the source's in its place must take that.
 pub fn closure_assignable(source: &ClosureType, target: &ClosureType) -> bool {
-    if source.params.len() > target.params.len() {
+    if source.required() > target.params.len() {
         return false;
     }
-    if !source.params.iter().zip(&target.params).all(|(param, target_param)| plane_fits(&target_param.plane, &param.plane)) {
+    if !source.params.iter().zip(&target.params).all(|(param, target_param)| plane_fits(&target_param.plane, &param.plane) && (!target_param.optional || plane_takes_absent(&param.plane))) {
         return false;
     }
     if !target.returns.returns {
@@ -2109,7 +2123,15 @@ pub fn written_position(position: &Position) -> WrittenType {
         Position::MaybeEmpty(of) => WrittenType::or_null(written_position(of)),
         Position::OneOf(members) => WrittenType::union(members.iter().map(written_position)),
         Position::Closure(closure) => WrittenType::Closure {
-            params: closure.params.iter().map(|param| (param.name.clone(), written_plane(&param.plane))).collect(),
+            params: closure
+                .params
+                .iter()
+                .map(|param| match param.optional {
+                    // `o?: <T>` says the absence itself.
+                    true => WrittenParam { name: param.name.clone(), type_: written_plane(&param.plane.present()), optional: true },
+                    false => WrittenParam { name: param.name.clone(), type_: written_plane(&param.plane), optional: false },
+                })
+                .collect(),
             returns: Box::new(written_return(&closure.returns)),
         },
         // The program's own words for what no schema names.

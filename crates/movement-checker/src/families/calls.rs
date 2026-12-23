@@ -1936,6 +1936,21 @@ fn plural(n: usize) -> &'static str {
     if n == 1 { "" } else { "s" }
 }
 
+/// How many arguments a function takes, as a count: `2`, or `1 or 2`.
+pub fn spell_count(takes: &std::ops::RangeInclusive<usize>) -> String {
+    if takes.start() == takes.end() { takes.start().to_string() } else { format!("{} or {}", takes.start(), takes.end()) }
+}
+
+/// `takes 2 arguments`, or, with an optional last parameter, `takes 1 or 2
+/// arguments (the last, 'o', may be left out)`.
+fn takes_words(params: &[ClosureParam]) -> String {
+    let takes = crate::types::position::arity_of(params.iter().map(|p| p.optional));
+    match params.last().filter(|p| p.optional) {
+        Some(last) => format!("takes {} arguments (the last, '{}', may be left out)", spell_count(&takes), last.name),
+        None => format!("takes {} argument{}", takes.end(), plural(*takes.end())),
+    }
+}
+
 impl Checker<'_> {
     /// `fire Name(arguments)`: checked as the call it wraps, then held to
     /// what a run can start on — a function declared at the top of a file,
@@ -2154,8 +2169,8 @@ impl Checker<'_> {
         // its parameters bind nothing here. The arguments are still checked
         // in their own right, and what they hand over is still noted.
         let judged_by_old = matches!(reach, Reach::Fired) && self.resume.is_some();
-        let (names, params) = if judged_by_old { (None, None) } else { (names, params) };
-        self.check_argument_bindings(&call.callee, &call.args, names.as_deref(), call.span, false);
+        let params = if judged_by_old { None } else { params };
+        self.check_argument_bindings(&call.callee, &call.args, params.as_deref(), call.span, false);
         // A plugin's argument values are held to what it declares it takes.
         let plugin = match self.scopes.resolve(scope, &callee) {
             Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Plugin => Some(self.plugin_spec_of(id, &call.callee)),
@@ -2174,8 +2189,7 @@ impl Checker<'_> {
             Resolution::Found(id) if self.scopes.symbol(id).kind == SymbolKind::Movement => self.movement_declared_params(id),
             _ => None,
         };
-        let names: Option<Vec<String>> = params.as_ref().map(|ps| ps.iter().map(|p| p.name.clone()).collect());
-        self.check_argument_bindings(movement, args, names.as_deref(), span, true);
+        self.check_argument_bindings(movement, args, params.as_deref(), span, true);
         self.check_call_args(movement, args, params.as_deref(), None, scope);
     }
 
@@ -2282,10 +2296,10 @@ impl Checker<'_> {
             // A fire at a resume: see `check_call_as`.
             let judged_by_old = matches!(reach, Reach::Fired) && self.resume.is_some();
             if let Some(params) = &params
-                && params.len() != count
+                && !crate::types::position::arity_of(params.iter().map(|p| p.optional)).contains(&count)
                 && !judged_by_old
             {
-                self.report(codes::CALL_ARITY, format!("'{}' takes {} argument{}, got {count}", call.callee, params.len(), plural(params.len())), call.span);
+                self.report(codes::CALL_ARITY, format!("'{}' {}, got {count}", call.callee, takes_words(params)), call.span);
             }
             return (params, self.movement_return(id));
         }
@@ -2322,17 +2336,18 @@ impl Checker<'_> {
     fn closure_call_params(&mut self, call: &CallStatement, closure: &ClosureType) -> Vec<ClosureParam> {
         let candidates: Vec<ClosureType> = closure.candidates().into_iter().cloned().collect();
         let given = call.args.len();
-        let mut arities: Vec<usize> = Vec::new();
+        let mut arities: Vec<std::ops::RangeInclusive<usize>> = Vec::new();
         for candidate in &candidates {
-            if !arities.contains(&candidate.params.len()) {
-                arities.push(candidate.params.len());
+            if !arities.contains(&candidate.arity()) {
+                arities.push(candidate.arity());
             }
         }
-        if arities.iter().any(|&arity| arity != given) {
-            let arity = if let [only] = arities.as_slice() {
-                format!("takes {only} argument{}", plural(*only))
+        if arities.iter().any(|arity| !arity.contains(&given)) {
+            let arity = if let [_] = arities.as_slice() {
+                takes_words(&candidates[0].params)
             } else {
-                format!("may be any of several closures, taking {} arguments", arities.iter().map(usize::to_string).collect::<Vec<_>>().join(" or "))
+                let counts = arities.iter().map(|arity| if arity.start() == arity.end() { arity.start().to_string() } else { format!("{} to {}", arity.start(), arity.end()) });
+                format!("may be any of several closures, taking {} arguments", counts.collect::<Vec<_>>().join(" or "))
             };
             self.report(codes::CALL_ARITY, format!("'{}' {arity}, got {given}", call.callee), call.span);
         }
@@ -2370,7 +2385,7 @@ impl Checker<'_> {
 
     /// `checkArgumentBindings`: named arguments given once, each naming a
     /// parameter, and every parameter supplied.
-    fn check_argument_bindings(&mut self, callee: &str, args: &[CallArg], params: Option<&[String]>, span: Span, partial: bool) {
+    fn check_argument_bindings(&mut self, callee: &str, args: &[CallArg], params: Option<&[ClosureParam]>, span: Span, partial: bool) {
         let mut seen: Vec<&str> = Vec::new();
         for arg in args {
             let Some(name) = arg.name() else { continue };
@@ -2379,10 +2394,11 @@ impl Checker<'_> {
             }
             seen.push(name);
         }
-        let Some(params) = params else { return };
+        let Some(declared) = params else { return };
+        let params: Vec<&str> = declared.iter().map(|p| p.name.as_str()).collect();
         for arg in args {
             if let Some(name) = arg.name()
-                && !params.iter().any(|p| p == name)
+                && !params.contains(&name)
             {
                 let list = if params.is_empty() { "(none)".to_string() } else { params.join(", ") };
                 self.report(codes::CALL_ARG_UNKNOWN, format!("'{name}' is not a parameter of '{callee}' — its parameters are: {list}"), call_arg_span(arg));
@@ -2391,12 +2407,13 @@ impl Checker<'_> {
         if partial {
             return;
         }
-        let supplied: Vec<&str> = args.iter().enumerate().filter_map(|(i, arg)| arg.name().or(params.get(i).map(String::as_str))).collect();
-        let missing: Vec<&String> = params.iter().filter(|p| !supplied.contains(&p.as_str())).collect();
+        let supplied: Vec<&str> = args.iter().enumerate().filter_map(|(i, arg)| arg.name().or(params.get(i).copied())).collect();
+        let required: Vec<&str> = declared.iter().filter(|p| !p.optional).map(|p| p.name.as_str()).collect();
+        let missing: Vec<&&str> = required.iter().filter(|p| !supplied.contains(p)).collect();
         if !missing.is_empty() {
             let which = if missing.len() == 1 { "the argument" } else { "arguments" };
             let listed = missing.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
-            let how = format!("pass one argument per parameter, in order: {callee}({})", params.join(", "));
+            let how = format!("pass one argument per parameter, in order: {callee}({})", required.join(", "));
             self.report(codes::CALL_ARG_MISSING, format!("'{callee}' is missing {which} {listed} — {how}"), span);
         }
     }
@@ -2648,9 +2665,9 @@ impl Checker<'_> {
         for param in &movement.params {
             let is_closure = matches!(&param.type_, Some(movement_parser::ast::ParamTypeRef::Value(movement_parser::ast::ValueType::Closure { .. })));
             self.declare_param(body, &param.name, param.span, is_closure);
-            if let Some(type_) = &param.type_ {
+            if param.type_.is_some() {
                 let of = crate::binding_types::ParamOf { owner: Some(crate::binding_types::NeedOwner::Function(id)), function: movement.name.clone() };
-                self.type_param(body, &param.name, type_, declared_in, &of);
+                self.type_param(body, param, declared_in, &of);
             }
         }
         let what = format!("'{}'", movement.name);
@@ -2819,7 +2836,7 @@ fn params_of_candidates(candidates: &[ClosureType], mut disagree: impl FnMut(usi
             let plane_at = |i: usize| at[i].map_or(&untyped, |p| &p.plane);
             let first_off = (1..candidates.len()).find(|&i| !param_takes_all(&own.plane, plane_at(i)) && !param_takes_all(plane_at(i), &own.plane));
             disagree(index, first, &candidates[first_off.unwrap_or(1)]);
-            ClosureParam { name: own.name.clone(), plane: PlaneType::default(), written: None }
+            ClosureParam { plane: PlaneType::default(), written: None, ..own.clone() }
         })
         .collect()
 }
