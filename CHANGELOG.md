@@ -32,7 +32,7 @@ A patch of the 0.18 key. A text written between double quotes in a statement is 
   - A brand's name: `Brand<"claim:a\\b">` is the claim `claim:a\b` with one backslash. It was `claim:a\\b` with two, so it matched a module claim of that spelling and no longer does.
   - A listen's alias: `listen as "a\q"` is the alias `aq`. Two listens of one movement written `as "aq"` and `as "a\q"` were two aliases, and are now one name twice (`LISTEN_ALIAS_DUPLICATE`).
   - An extract's tier: `extract "qu\ick" from [...]` is the tier `quick`. It was the text `qu\ick`, which no tier is, so the check refused it.
-- Messages that name a value print it as a string literal, so a value with a quote, a backslash or `${` is shown the way a program writes it. Only the text of a message changes, never its code.
+- Messages that name a text choice, a listen's alias or an extract's tier print it as a string literal, so a value with a quote, a backslash or `${` is shown the way a program writes it. So does the alias in the `listens` command's lines. Other messages that quote a text, such as an import path or a dict key, still print it between plain quotes. Only the text of a message changes, never its code.
 
 ### Fixed
 
