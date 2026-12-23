@@ -210,6 +210,18 @@ fn a_changed_argument_count_is_a_misfit() {
     assert_eq!(message(&found[0]), "`Decide` takes 1 argument, and this fire passes 2");
 }
 
+/// A parameter the current text adds as optional is left out by an old
+/// fire, as a call may leave it out; too many is still a misfit.
+#[test]
+fn a_fire_may_leave_out_an_optional_last_parameter() {
+    let added = "function Decide(d: <text>, note?: <text>) { }\n";
+    let answer = ask(waiting(GO_FIRES_DECIDE, vec![at(5, 3)]), Some(added), json!({}));
+    assert_eq!(findings(&answer).len(), 0, "{answer:#}");
+    let old = "function Decide(d: <text>, e: <text>, f: <text>) { }\nfunction Go() {\n  fire Decide(\"x\", \"y\", \"z\")\n}\n";
+    let answer = ask(waiting(old, vec![at(5, 3)]), Some(added), json!({}));
+    assert_eq!(findings(&answer).iter().map(message).collect::<Vec<_>>(), ["`Decide` takes 1 or 2 arguments, and this fire passes 3"], "{answer:#}");
+}
+
 #[test]
 fn a_record_of_another_record_type_is_a_misfit() {
     let old = "function Decide(co: <c-[:Companies]->>) { }\nfunction Go() {\n  c-[co:Companies]-> {\n    fire Decide(co)\n  }\n}\n";
