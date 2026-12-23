@@ -153,6 +153,7 @@ export {
 
 /** The modules `listen-fire install` placed, checked against `lf.lock` (docs/contracts/module-lock.md). */
 export { InstalledModuleRefused, loadInstalledModules, type InstalledRefusalCode } from './installed';
+export type { HostModels, ModuleHostLending } from 'module-kit/component_host';
 
 /** A program a tenant saved: its source, the release it was checked under,
  *  and the check's plan of each of its listens, read once on save. */

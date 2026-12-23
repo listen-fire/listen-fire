@@ -13,7 +13,7 @@ import type { Stats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 
 import { MANIFEST_PROTOCOL_VERSION, PROTOCOL_MINOR, type WireCoreSlotShape } from 'engine-contracts';
-import { loadComponentBytes } from 'module-kit/component_host';
+import { loadComponentBytes, type ModuleHostLending } from 'module-kit/component_host';
 
 import type { PackagedModule } from '.';
 
@@ -67,8 +67,9 @@ export async function verifyInstalled(folder: string): Promise<Map<string, Modul
   return verifyProject(dirname(absolute));
 }
 
-/** Every module `listen-fire install` placed, ready for `createEmbeddedHost`, in byte order of names. The first refused module throws before any component loads, and each is loaded from the bytes that were checked. */
-export async function loadInstalledModules(folder: string, options: { lendAnyAddress?: boolean } = {}): Promise<PackagedModule[]> {
+/** Every module `listen-fire install` placed, ready for `createEmbeddedHost`, in byte order of names. The first refused module throws before any component loads, and each is loaded from the bytes that were checked.
+ *  `moduleHost` is what the product lends a module that declares it: a module that declares `models` is refused at load without `moduleHost.models`. */
+export async function loadInstalledModules(folder: string, options: { lendAnyAddress?: boolean; moduleHost?: ModuleHostLending } = {}): Promise<PackagedModule[]> {
   const verdicts = await verifyInstalled(folder);
   const ready: VerifiedModule[] = [];
   for (const verdict of verdicts.values()) {
@@ -94,6 +95,7 @@ export async function loadInstalledModules(folder: string, options: { lendAnyAdd
         reachesAnyHost: reachesAnyHost !== null,
         ...(addressField !== null ? { addressField, lendAnyAddress: options.lendAnyAddress === true } : {}),
         declared: { package: name, capabilities },
+        ...(options.moduleHost !== undefined ? { moduleHost: options.moduleHost } : {}),
       });
       return { module, package: name };
     }),

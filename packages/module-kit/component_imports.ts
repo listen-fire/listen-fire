@@ -292,6 +292,9 @@ function refuse(what: string): () => never {
   };
 }
 
+/** The interface a component that declares `models` asks its host's models through. */
+export const HOST_MODELS = 'lf:module/host-models';
+
 /** The version of `wasi:random/random` this host lends: the one `wit/module.wit` imports. */
 export const RANDOM_VERSION = '0.3.0';
 
@@ -407,11 +410,34 @@ function logAt(log: ModuleLog, line: { level: string; message: string }): void {
   }
 }
 
-/** Every import a component built from module-kit's world has, by interface. */
-export function componentImports(input: { shim: HttpShim; reaches: readonly string[]; reachesAnyHost: boolean; calls: InstanceCalls; log?: ModuleLog }): Record<string, Record<string, unknown>> {
-  const { shim, reaches, reachesAnyHost, calls, log = INSTANCE_LOG } = input;
+/** Every import a component built from module-kit's world has, by interface.
+ *  `models` answers `lf:module/host-models`'s `call` (the request and its answer
+ *  as JSON text), lent only to a component whose package declares `models`. */
+export function componentImports(input: {
+  shim: HttpShim;
+  reaches: readonly string[];
+  reachesAnyHost: boolean;
+  calls: InstanceCalls;
+  log?: ModuleLog;
+  models?: (request: string) => Promise<string>;
+}): Record<string, Record<string, unknown>> {
+  const { shim, reaches, reachesAnyHost, calls, log = INSTANCE_LOG, models } = input;
   const monotonicNow = () => process.hrtime.bigint();
   return {
+    ...(models !== undefined
+      ? {
+          [HOST_MODELS]: {
+            // A thrown text is the `result`'s error arm; a thrown Error would trap the component.
+            call: async (request: string): Promise<string> => {
+              try {
+                return await models(request);
+              } catch (failure) {
+                throw failure instanceof Error ? failure.message : String(failure);
+              }
+            },
+          },
+        }
+      : {}),
     'lf:module/host': {
       log: (level: string, message: string) => logAt(log, { level, message }),
       // Which call asks cannot be told here: this host lends each call's base
@@ -473,4 +499,4 @@ export function componentImports(input: { shim: HttpShim; reaches: readonly stri
 
 /** The imports that are `async` in the component's world beyond WASI 0.3's
  *  own: jco suspends the component on them (JSPI) instead of blocking. */
-export const SUSPENDING_IMPORTS = ['wasi:io/poll#poll', 'wasi:io/poll#[method]pollable.block'];
+export const SUSPENDING_IMPORTS = ['wasi:io/poll#poll', 'wasi:io/poll#[method]pollable.block', `${HOST_MODELS}#call`];
