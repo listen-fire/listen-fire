@@ -64,7 +64,11 @@ async function ended(source: string, limit?: number, options: { maxSegmentSecond
   }
 }
 
-function run(source: string, limit: number | undefined, { maxSegmentSeconds, control }: { maxSegmentSeconds?: number; control?: TestHostOverrides['control'] } = {}) {
+function run(
+  source: string,
+  limit: number | undefined,
+  { maxSegmentSeconds, control, readsReturned }: { maxSegmentSeconds?: number; control?: TestHostOverrides['control']; readsReturned?: boolean } = {},
+) {
   restore(CALL_DEPTH_VAR, limit === undefined ? undefined : String(limit));
   return runMovement({
     source: PRELUDE + source,
@@ -74,6 +78,7 @@ function run(source: string, limit: number | undefined, { maxSegmentSeconds, con
     catalog,
     credentialIds: credentialIdsFor(catalog, (name) => `cred-${name}`),
     ...(maxSegmentSeconds !== undefined ? { maxSegmentSeconds } : {}),
+    ...(readsReturned === true ? { readsReturned } : {}),
     host: makeTestHost({ adapters: { resolve: () => adapter }, ...(control !== undefined ? { control } : {}) }),
   });
 }
@@ -156,7 +161,7 @@ describe('the WASM engine, going too deep', () => {
       `function m(msg: <inbox-[:message]->>) {\n  x = reduce([${Array(levels).fill('1').join(',')}], (acc, i) => { return { v: acc } }, {})\n  ${end}\n}`;
     expect(await ended(nested(2000, 'return x'))).toBeUndefined();
     // The asker takes a returned value 128 levels deep, so a deeper one completes the run and says why.
-    const result = await run(nested(2000, 'return x'), undefined);
+    const result = await run(nested(2000, 'return x'), undefined, { readsReturned: true });
     expect('returned' in result).toBe(false);
     expect(result.returnedUnwritable).toBe('a value nested more than 128 levels deep can not be handed to the host');
     for (const end of ['return 1', 'return x']) {

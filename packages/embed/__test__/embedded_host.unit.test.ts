@@ -551,8 +551,17 @@ listen to manual-[:Invocations]-> fire file
     expect(await host.run('globex', { program: 'file' })).toEqual([]);
   });
 
-  it("carries what a manual run's function returned, and nothing for one that parks", async () => {
-    const { host, notes } = setup();
+  it("hands a manual run that asks what its function returned", async () => {
+    const store = memoryEmbeddedHostStore();
+    const committed: unknown[] = [];
+    const commit = store.runHost.parks.commitSegment.bind(store.runHost.parks);
+    jest.spyOn(store.runHost.parks, 'commitSegment').mockImplementation(async (segment) => {
+      committed.push(segment.settle);
+      return commit(segment);
+    });
+    const written: Written[] = [];
+    const notes = notesModule(written, new Map());
+    const host = createEmbeddedHost({ modules: [notes], store, moduleHost: () => ({ validateResults: true }) });
     await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
     const program = (body: string) => `import { notes } from adapters
 import { north } from credentials
@@ -568,12 +577,27 @@ listen to manual-[:Invocations]-> fire go
     await host.save('acme', { name: 'done', source: program('return "done"') });
     await host.save('acme', { name: 'later', source: program('await sleep(1h)\n  return "late"') });
 
-    const [done] = await host.run('acme', { program: 'done' });
+    const [done] = await host.run('acme', { program: 'done', readsReturned: true });
     expect(done?.outcome).toMatchObject({ ok: true, parked: false, returned: 'done' });
 
-    const [later] = await host.run('acme', { program: 'later' });
+    // Not asked: nothing of it.
+    const [unasked] = await host.run('acme', { program: 'done' });
+    expect(unasked?.outcome).toMatchObject({ ok: true, parked: false });
+    expect(unasked !== undefined && unasked.outcome.ok && 'returned' in unasked.outcome).toBe(false);
+
+    const [later] = await host.run('acme', { program: 'later', readsReturned: true });
     expect(later?.outcome).toMatchObject({ ok: true, parked: true });
     expect(later !== undefined && later.outcome.ok && 'returned' in later.outcome).toBe(false);
+  });
+
+  it('hands back nothing a run fired by a listen returned', async () => {
+    const { host, notes, written } = setup();
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+    await host.save('acme', { name: 'n', source: copier('north', 'N').replace('}\n\nlisten to', '  return "copied"\n}\n\nlisten to') });
+    const [fired] = (await host.dispatch('acme', { adapterType: 'notes', connection: 'north', arrivals: [noteArrived('one')] })).runs;
+    expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: 'N one' }]);
+    expect(fired?.outcome).toMatchObject({ ok: true, parked: false });
+    expect(fired !== undefined && fired.outcome.ok && 'returned' in fired.outcome).toBe(false);
   });
 
   it('refuses a module that is not among its modules', async () => {

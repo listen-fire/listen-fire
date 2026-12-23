@@ -418,8 +418,13 @@ export interface EmbeddedHost {
   /** Run one program now: an Invocation lands on the manual unit's
    *  `Invocations`, `text` its `Text` (listen-fire's `listen-fire run <movement> --text`),
    *  and every listen of the program on it that fires runs. None, when the
-   *  program is not saved or declares no such listen. */
-  run(tenant: string, request: { program: string; text?: string }): Promise<EmbeddedRunOutcome[]>;
+   *  program is not saved or declares no such listen. `readsReturned`: each
+   *  outcome this call hands back carries what its function returned
+   *  (`returned`, or `returnedUnwritable` saying why it has none), as
+   *  `runMovement` answers it; absent, nothing is asked. What the host keeps
+   *  of a run never carries it, and a run that waits and finishes later, on
+   *  a `tick`, hands back none. */
+  run(tenant: string, request: { program: string; text?: string; readsReturned?: boolean }): Promise<EmbeddedRunOutcome[]>;
   /** Start every run a delivery queued that its `dispatch` did not (once a
    *  run lease has passed since it), and step on every run whose timer is
    *  due by `now`, every run woken by an arrival, and every run that owes a
@@ -889,7 +894,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  was never kept (its process died between the two writes): any other
    *  is in hand already. Throws, its row left for a later `tick`, when a
    *  write fails. */
-  const startQueued = async (fire: FireRow): Promise<EmbeddedRunOutcome | null> => {
+  const startQueued = async (fire: FireRow, asked: { readsReturned: boolean }): Promise<EmbeddedRunOutcome | null> => {
     const { tenant, runId, arrival } = fire;
     const found = await queuedListen(fire);
     if (found === null) {
@@ -952,7 +957,10 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     let outcome: EmbeddedRunOutcome;
     let parked = false;
     try {
-      const result = await marks.holding(store.runHost, () => runMovement({ ...run.input, runId: run.runId, host: hostFor(run) }));
+      // Asked on this call only, never kept on the run's record: a later step reads that record.
+      const result = await marks.holding(store.runHost, () =>
+        runMovement({ ...run.input, runId: run.runId, host: hostFor(run), ...(asked.readsReturned ? { readsReturned: true } : {}) }),
+      );
       parked = result.parked === true;
       outcome = outcomeOf(run, result);
     } catch (error) {
@@ -988,12 +996,16 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    * a tick's sweep forgets none of the delivery's arrivals before its runs'
    * waits read them.
    */
-  const deliver = (tenant: string, programs: readonly SavedProgram[], delivery: Delivery, source: DeliverySource): Promise<DispatchOutcome> =>
+  const deliver = (tenant: string, input: Delivering): Promise<DispatchOutcome> =>
     // Judging an arrival lends a module no state; each run it starts is its own origin (`hostFor`).
-    inCallOrigin({ kind: 'arrival' }, () => delivering(tenant, { programs, delivery, source }));
+    inCallOrigin({ kind: 'arrival' }, () => delivering(tenant, input));
 
-  const delivering = (tenant: string, input: { programs: readonly SavedProgram[]; delivery: Delivery; source: DeliverySource }): Promise<DispatchOutcome> => {
-    const { programs, delivery, source } = input;
+  /** `readsReturned`: the runs the delivery starts hand back what their
+   *  functions returned; never the runs it wakes. */
+  type Delivering = { programs: readonly SavedProgram[]; delivery: Delivery; source: DeliverySource; readsReturned: boolean };
+
+  const delivering = (tenant: string, input: Delivering): Promise<DispatchOutcome> => {
+    const { programs, delivery, source, readsReturned } = input;
     return marks.holding(store.runHost, async () => {
       const at = now();
       const lines: string[] = [];
@@ -1115,7 +1127,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       for (const fire of fires) {
         const key = fireKeyOf(fire.runId);
         try {
-          const outcome = await startQueued({ ...fire, arrivalMark: kept.arrivalMark });
+          const outcome = await startQueued({ ...fire, arrivalMark: kept.arrivalMark }, { readsReturned });
           if (outcome !== null) outcomes.push(outcome);
         } catch (error) {
           failures.push(`${fire.program}, the arrival ${fire.arrival.identity} on ${fire.arrival.edge}: ${messageOf(error)}`);
@@ -1261,7 +1273,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  parked. */
   const stepRow = async (row: DueRow, dueBy: string, stepped: EmbeddedRunOutcome[]): Promise<'done' | 'busy'> => {
     if (row.kind === FIRE_EVENT_WORK_KIND) {
-      const outcome = await startQueued(row.fire);
+      // A row a tick starts has no caller waiting on what its function returned.
+      const outcome = await startQueued(row.fire, { readsReturned: false });
       if (outcome !== null) stepped.push(outcome);
       return 'done';
     }
@@ -1494,13 +1507,14 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
 
     async dispatch(tenant, delivery) {
       await refuseMisaddressed(tenant, delivery);
-      return deliver(tenant, await store.programs.list(tenant), delivery, 'emit');
+      return deliver(tenant, { programs: await store.programs.list(tenant), delivery, source: 'emit', readsReturned: false });
     },
 
-    async run(tenant, { program: name, text }) {
+    async run(tenant, { program: name, text, readsReturned }) {
       const program = (await store.programs.list(tenant)).find((p) => p.name === name);
       if (program === undefined) return [];
-      return (await deliver(tenant, [program], { adapterType: MANUAL, arrivals: [invocationOf({ firedAt: now(), ...(text !== undefined ? { text } : {}) })] }, 'cli')).runs;
+      const delivery = { adapterType: MANUAL, arrivals: [invocationOf({ firedAt: now(), ...(text !== undefined ? { text } : {}) })] };
+      return (await deliver(tenant, { programs: [program], delivery, source: 'cli', readsReturned: readsReturned === true })).runs;
     },
 
     async tick(at = now()) {

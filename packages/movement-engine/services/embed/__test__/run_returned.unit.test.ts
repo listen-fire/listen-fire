@@ -1,23 +1,30 @@
-// What `runMovement` answers with when the function returned a value: the
-// plain form of it, and nothing for a function that returned nothing or
-// parked. A pure function writes no run row and wakes nothing.
+// What `runMovement` answers with when the caller asks for what the function
+// returned (`readsReturned`): the plain form of it, and nothing for a
+// function that returned nothing or parked. A run that does not ask is asked
+// nothing of it. A pure function writes no run row and wakes nothing.
 
 import { LANGUAGE_VERSION, mockCatalogSnapshot } from 'movement-lang';
 
 import { tenantIdOf } from 'engine-contracts';
 import type { EngineHost } from '../../movement_engine/host';
+import { runSegmentInRust } from '../../movement_engine/rust_engine';
 import { makeFakeParkSink } from '../../movement_engine/test_host';
+import { TEAM as SCRIPTED_TEAM, hostWith, scriptedEngine } from '../../movement_engine/__test__/scripted_engine';
 import { argumentOf, runMovement, type RunMovementInput } from '../../../public/movement-engine';
 import { inProcessHost } from '../in_process_host';
 
 const TEAM = tenantIdOf('00000000-0000-0000-0000-0000000000a1');
 const FIRED_AT = '2026-12-23T10:00:00.000Z';
 
+const EVENT = { pipelineInputId: 'embed-run', adapterType: 'manual', triggerType: 'webhook', payload: {} } as const;
+
+// Every run here asks for what its function returned, unless `extra` says otherwise.
 async function run(source: string, host: EngineHost = inProcessHost(), extra: Partial<RunMovementInput> = {}) {
   return runMovement({
+    readsReturned: true,
     source,
     // The function is the entry; no arrival started it.
-    event: { pipelineInputId: 'embed-run', adapterType: 'manual', triggerType: 'webhook', payload: {} },
+    event: EVENT,
     teamId: TEAM,
     catalog: mockCatalogSnapshot({}),
     host,
@@ -53,6 +60,48 @@ describe('runMovement returned', () => {
   it('returns a list as an array', async () => {
     expect((await run(fn('return [1, "x", { n: 2 }]'))).returned).toEqual([1, 'x', { n: 2 }]);
   });
+
+  it('a run that does not ask has neither member', async () => {
+    const result = await run(fn('return 42'), inProcessHost(), { readsReturned: undefined });
+    expect('returned' in result).toBe(false);
+    expect('returnedUnwritable' in result).toBe(false);
+    // Nor does its request to the engine ask: no `recordsReturned`, no `maxReturnedDepth`.
+    for (const readsReturned of [undefined, false]) {
+      const served = await hostWith({});
+      const { engine, started } = scriptedEngine(() => ({ done: { result: {} } }));
+      const input: RunMovementInput = { source: fn('return 42'), event: EVENT, teamId: SCRIPTED_TEAM, catalog: mockCatalogSnapshot({}), host: served.host, ...(readsReturned !== undefined ? { readsReturned } : {}) };
+      await runSegmentInRust({ input, context: served.context }, engine).catch(() => undefined);
+      expect(started).toHaveLength(1);
+      expect(started[0]).not.toHaveProperty('recordsReturned');
+      expect(started[0]).not.toHaveProperty('maxReturnedDepth');
+    }
+    // A run that asks sends both.
+    const served = await hostWith({});
+    const { engine, started } = scriptedEngine(() => ({ done: { result: {} } }));
+    const input: RunMovementInput = { source: fn('return 42'), event: EVENT, teamId: SCRIPTED_TEAM, catalog: mockCatalogSnapshot({}), host: served.host, readsReturned: true };
+    await runSegmentInRust({ input, context: served.context }, engine).catch(() => undefined);
+    expect(started[0]).toMatchObject({ recordsReturned: true, maxReturnedDepth: 128 });
+  });
+
+  it('a value larger than the result may be is unwritable and the run completes', async () => {
+    const big = fn(`return [${Array(50).fill(`"${'x'.repeat(40)}"`).join(', ')}]`);
+    expect(((await run(big)).returned as unknown[]).length).toBe(50);
+    const result = await run(big, inProcessHost(), { limits: { maxResultBytes: 1000 } });
+    expect('returned' in result).toBe(false);
+    expect(result.returnedUnwritable).toBe('a value that makes the result larger than its limit of 1000 bytes can not be handed to the host');
+    expect(result.movementName).toBe('go');
+  });
+
+  it(
+    'a value that shares its members is not expanded',
+    async () => {
+      // 40 levels of `x = [x, x]`: 2^40 members written out, a few dozen in memory.
+      const result = await run(fn(`x = reduce([${Array(40).fill('1').join(',')}], (acc, i) => { return [acc, acc] }, [1])\nreturn x`));
+      expect('returned' in result).toBe(false);
+      expect(result.returnedUnwritable).toBe('a value that makes the result larger than its limit of 67108864 bytes can not be handed to the host');
+    },
+    10_000,
+  );
 
   it('has no returned member for a function that returns nothing', async () => {
     const result = await run(fn('x = 1'));

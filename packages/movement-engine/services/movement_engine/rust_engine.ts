@@ -505,10 +505,9 @@ function segmentInput(
       ...(input.movementName !== undefined ? { movementName: input.movementName } : {}),
       event,
       ...(args !== undefined ? { args } : {}),
-      // A host reads what the function returned, on the segment that finishes it.
-      recordsReturned: true,
-      // How deep a value the host takes back as `returned` (returned_depth.ts).
-      maxReturnedDepth: maxReturnedDepth(),
+      // Only a caller that reads what the function returned asks for it, and
+      // says how deep a value it takes back (returned_depth.ts).
+      ...(input.readsReturned === true ? { recordsReturned: true, maxReturnedDepth: maxReturnedDepth() } : {}),
       // The segment the run host opened: every host request names it.
       segmentId: context.segmentId,
       ...(input.credentialIds !== undefined ? { credentialIds: input.credentialIds } : {}),

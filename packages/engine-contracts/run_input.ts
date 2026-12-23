@@ -99,6 +99,11 @@ export interface RunInput {
   /** Rehearse every target: each is resolved `dryRun`, so the host captures
    *  its writes (into the host's write sink) rather than performing them. */
   dryRun?: boolean;
+  /** The caller reads what the function returned: the result then carries
+   *  `returned`, or `returnedUnwritable` saying why it has none. Absent ⇒
+   *  not asked: the engine is asked for nothing of it, and the result is as
+   *  it was before `returned` existed. (The Rust engine.) */
+  readsReturned?: boolean;
   /**
    * Where to suspend the run's flows, by address: just before a statement, or
    * just before the k-th call a statement makes (an address ending in that

@@ -79,6 +79,7 @@ const runInputSchema = z.object({
   catalog: catalogSchema,
   runId: z.string().optional(),
   dryRun: z.boolean().optional(),
+  readsReturned: z.boolean().optional(),
   suspendAt: z.array(z.string()).optional(),
   credentialIds: z.record(z.string(), z.string()).optional(),
   limits: z
