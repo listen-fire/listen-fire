@@ -817,7 +817,7 @@ describe('an installed module that keeps state', () => {
     const [loaded, ...more] = await loadInstalledModules(installed(['state']));
     expect(more).toEqual([]);
     expect(loaded?.package).toBe(KEEPER);
-    expect(loaded?.module.statePackage).toBe(KEEPER);
+    expect(loaded !== undefined && 'module' in loaded ? loaded.module.statePackage : undefined).toBe(KEEPER);
   });
 
   it('is refused when its lock manifest declares nothing, as its component imports state', async () => {
@@ -827,7 +827,7 @@ describe('an installed module that keeps state', () => {
   });
 
   it('declaring connect reads ready, and the loader refuses it by name', async () => {
-    await expect(loadInstalledModules(installed(['connect']))).rejects.toThrow('lf.capabilities names "connect", which this module-kit does not lend (it lends: state, models)');
+    await expect(loadInstalledModules(installed(['connect']))).rejects.toThrow('lf.capabilities names "connect", which this module-kit does not lend (it lends: state, models, and files when the host is given a file store (fileStore))');
   });
 });
 

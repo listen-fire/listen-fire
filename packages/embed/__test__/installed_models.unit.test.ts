@@ -44,11 +44,11 @@ function airtableProject(): string {
 test('a lock of components that declare no models loads as before with no moduleHost', async () => {
   const [airtable, ...more] = await loadInstalledModules(join(airtableProject(), 'lf-modules'));
   expect(more).toEqual([]);
-  expect(airtable?.module.manifest.adapterType).toBe('airtable');
+  expect(airtable !== undefined && 'module' in airtable && airtable.module.manifest.adapterType).toBe('airtable');
 });
 
 test("the product's models are handed to each component as it loads", async () => {
-  const fromBytes = jest.spyOn(componentHost, 'loadComponentBytes');
+  const fromBytes = jest.spyOn(componentHost, 'loadModuleBytes');
   const models: HostModels = async () => ({ text: 'never asked', cost: [] });
   await loadInstalledModules(join(airtableProject(), 'lf-modules'), { moduleHost: { models } });
   expect(fromBytes).toHaveBeenCalledTimes(1);

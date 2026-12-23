@@ -18,26 +18,32 @@ import { WireArrival, listenPlanSchema, memberPlans, tenantIdOf, type Arrival, t
 import {
   STATE_ID_FIELD,
   adapterInProcess,
+  checkFileLimits,
   inCallOrigin,
   inProcessValidationDefault,
   limitedModuleState,
   memoryKv,
   memoryModuleState,
   noCredential,
+  noFileStoreRefusal,
   refusingFiles,
   secretsCredential,
   type AdapterModuleDefinition,
+  type FileLimits,
   type InProcessAdapterModule,
   type LentFiles,
+  type ModuleFileStore,
   type ModuleHost,
   type ModuleLog,
   type ModuleStateStore,
+  type InProcessPluginModule,
+  pluginsInProcess,
 } from 'module-kit';
 import { assertMaxReturnedDepthConfigured, refuseUnreadableReadsReturned } from 'movement-engine/public/boot-checks';
 import { buildCatalogSnapshot, type CatalogAdapterInput } from 'movement-engine/public/catalog';
-import { MovementEngineError, inProcessHost, introspectAdapter, type InProcessHostOptions } from 'movement-engine/public/embed';
+import { MovementEngineError, inProcessHost, introspectAdapter, pricedModels, type InProcessHostOptions } from 'movement-engine/public/embed';
 import type { EngineHost } from 'movement-engine/public/host';
-import { reportRunCost } from 'movement-engine/public/models';
+import { reportRunCost, reportRunCostLine } from 'movement-engine/public/models';
 import {
   arrivalReceiptKey,
   arrivalTriggerOf,
@@ -56,8 +62,12 @@ import {
   type PlannedListen,
 } from 'movement-engine/public/inbound';
 import type { Adapter } from 'movement-engine/public/adapter';
+
+import { catalogPlugins, pluginInvoker, pluginTable, type PackagedPlugin, type PluginEntry } from './plugins';
+import { MODELS_ROLE_EMPTY, type PackagedRole } from './roles';
 import {
   ENGINE_VERSION,
+  MovementRunFailed,
   checkAnswerInRust,
   parsePinned,
   resumeMovement,
@@ -152,9 +162,28 @@ export {
   type UnjudgedArrival,
 } from './system';
 
+/** Where the files a component moves are kept, and the memory store for a test. */
+export { memoryFileStore, type FileLimits, type ModuleFileStore } from 'module-kit';
+
 /** The modules `listen-fire install` placed, checked against `lf.lock` (docs/contracts/module-lock.md). */
-export { InstalledModuleRefused, loadInstalledModules, type InstalledRefusalCode } from './installed';
-export type { HostModels, ModuleHostLending } from 'module-kit/component_host';
+export {
+  InstalledModuleRefused,
+  loadInstalledModules,
+  loadVerifiedModules,
+  lockEntryText,
+  verifyLockEntry,
+  type InstalledLoading,
+  type InstalledRefusalCode,
+  type ModuleVerdict,
+  type RoleChoice,
+  type VerifiedModule,
+} from './installed';
+export type { HostModels, ModuleHostLending, NodeRole } from 'module-kit/component_host';
+
+/** A role module wired by hand: a component loaded from bytes the product holds (`loadRoleBytes`), made what
+ *  `createEmbeddedHost` takes (`packagedRole`), or the engine's object over one role alone. */
+export { loadRoleBytes, type RoleComponent, type RoleLoading } from 'module-kit/component_role_host';
+export { MODELS_ROLE_EMPTY, fileStoreOverRole, hostModelsOverRole, judgeOverRole, modelsOverRole, ocrOverRole, packagedRole, type PackagedRole } from './roles';
 
 /** A program a tenant saved: its source, the release it was checked under,
  *  and the check's plan of each of its listens, read once on save. */
@@ -243,11 +272,13 @@ export interface PackagedModule {
   package: string;
 }
 
+export type { PackagedPlugin } from './plugins';
+
 export interface EmbeddedHostOptions {
   /** Every module a tenant may connect: the host's own bare, a packaged one
    *  with its package's name. A stored connection names its module by adapter
    *  type, so the same list loads it again after a restart. */
-  modules: readonly (AdapterModuleDefinition<LentFiles> | PackagedModule)[];
+  modules: readonly (AdapterModuleDefinition<LentFiles> | PackagedModule | PackagedPlugin | PackagedRole)[];
   /** Default: in memory, gone when the process exits. */
   store?: EmbeddedHostStore;
   /** Where each connection's credential is kept. Default: in memory. */
@@ -260,12 +291,18 @@ export interface EmbeddedHostOptions {
   /** What a loaded module's context holds beyond its tenant and credential.
    *  Default: a log that keeps only warnings and errors, no files, state in
    *  memory per connection, answers validated outside production. */
-  moduleHost?: (input: { tenant: string; connection: string }) => Partial<Omit<ModuleHost, 'tenant' | 'credential' | 'moduleState'>>;
+  moduleHost?: (input: { tenant: string; connection: string }) => Partial<Omit<ModuleHost, 'tenant' | 'credential' | 'moduleState' | 'fileStore' | 'fileLimits'>>;
   /** Where a module that keeps state keeps it, by tenant, the credential's
    *  state id (which this host makes, in the credential's field
    *  `lf_state_id`) and the module's package. Default: in memory, gone when
    *  the process exits. */
   moduleState?: ModuleStateStore;
+  /** Where the files a component moves are kept, one call at a time, each naming the tenant whose
+   *  file it is. Required when a module declares `files`: `createEmbeddedHost` refuses without it.
+   *  A file a vendor owns never reaches this store: the kit refuses a component's read of it first. */
+  fileStore?: ModuleFileStore;
+  /** The numbers that bound a call's files; each one not given is the number `listen-fire` itself holds. */
+  fileLimits?: Partial<FileLimits>;
   /** The numbers that bound a `jwtBearer` credential's token, by their
    *  `LF_TOKEN_*` names (docs/contracts/adapter-protocol.md). One not given
    *  here is read from the environment, else its default; read once, and a
@@ -438,6 +475,63 @@ export interface EmbeddedHost {
   tick(now?: Date): Promise<EmbeddedRunOutcome[]>;
 }
 
+/** Where each engine part a role fills comes from: the role module given, else the product's own object, never both. */
+const ROLE_PARTS = { models: 'engine.llm.extractCall', judge: 'engine.llm.arbitrateEntities', files: 'fileStore', ocr: 'moduleHost().ocr' } as const;
+
+/**
+ * The engine's parts the role modules fill, beside the product's own: one module in each role, and a role
+ * module beside the product's object for the same part is refused, so neither is dropped unseen. A run that asks
+ * a model when nothing fills the models role fails in listen-fire's words, naming how to fill it.
+ */
+function filledRoles(roles: readonly PackagedRole[], options: EmbeddedHostOptions): { llm: Partial<EngineHost['llm']>; fileStore: ModuleFileStore | undefined; ocr: ModuleHost['ocr'] } {
+  const seen = new Map<PackagedRole['role'], string>();
+  for (const { role, package: name } of roles) {
+    const earlier = seen.get(role);
+    if (earlier !== undefined) throw new Error(`createEmbeddedHost was given two modules that fill the ${role} role, ${shown(earlier)} and ${shown(name)}: a host runs one module in each role. Keep one of them.`);
+    seen.set(role, name);
+  }
+  const llm: Partial<EngineHost['llm']> = { ...options.engine?.llm };
+  let fileStore = options.fileStore;
+  let ocr: ModuleHost['ocr'];
+  const twice = (role: PackagedRole) => new Error(`createEmbeddedHost was given ${shown(role.package)} and ${ROLE_PARTS[role.role]}: pass one of them`);
+  for (const role of roles) {
+    switch (role.role) {
+      case 'models':
+        if (llm.extractCall !== undefined) throw twice(role);
+        llm.extractCall = pricedModels({ extractCall: role.extractCall }).extractCall;
+        break;
+      case 'judge':
+        if (llm.arbitrateEntities !== undefined) throw twice(role);
+        llm.arbitrateEntities = role.arbitrateEntities;
+        break;
+      case 'files':
+        if (fileStore !== undefined) throw twice(role);
+        fileStore = role.fileStore;
+        break;
+      case 'ocr': {
+        // A module's read is charged to the call being served, which rides that call's answer to its run.
+        const { read } = role.ocr;
+        ocr = {
+          read: async (input) => {
+            const { text, pages, cost } = await read(input);
+            cost.forEach(reportRunCostLine);
+            return { text, pages };
+          },
+        };
+        break;
+      }
+      default:
+        return role satisfies never;
+    }
+  }
+  llm.extractCall ??= {
+    call: async () => {
+      throw new Error(MODELS_ROLE_EMPTY);
+    },
+  };
+  return { llm, fileStore, ocr };
+}
+
 const WARNINGS_ONLY: ModuleLog = {
   debug: () => {},
   info: () => {},
@@ -450,6 +544,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   // Read only by a run that asks for what its function returned: a setting of
   // nonsense refuses the host here, not that run.
   assertMaxReturnedDepthConfigured();
+  if (options.fileLimits !== undefined) checkFileLimits(options.fileLimits);
   const now = options.now ?? (() => new Date());
   const log = options.log ?? WARNINGS_ONLY;
   const store = options.store ?? memoryEmbeddedHostStore({ now: () => now().getTime() });
@@ -457,7 +552,24 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const moduleState = options.moduleState ?? memoryModuleState();
   // What every module is lent, and the host's own deletes, through the same checks.
   const keptState = limitedModuleState(moduleState);
-  const registered = options.modules.map((entry) => ('package' in entry ? entry : { module: entry, package: undefined }));
+  const packagedPlugins: PackagedPlugin[] = [];
+  const registered: Array<{ module: AdapterModuleDefinition<LentFiles>; package: string | undefined }> = [];
+  const roles: PackagedRole[] = [];
+  for (const entry of options.modules) {
+    if ('plugin' in entry) packagedPlugins.push(entry);
+    else if ('role' in entry) roles.push(entry);
+    else registered.push('package' in entry ? entry : { module: entry, package: undefined });
+  }
+  const filled = filledRoles(roles, options);
+  const { fileStore } = filled;
+  const pluginEntries = pluginTable(packagedPlugins);
+  if (packagedPlugins.length > 0 && options.engine?.llm?.transforms !== undefined) {
+    throw new Error(`createEmbeddedHost was given plugin modules (${packagedPlugins.map((held) => shown(held.package)).join(', ')}) and engine.llm.transforms: pass one of them`);
+  }
+  for (const { plugin, package: name } of packagedPlugins) {
+    if (plugin.movesFiles === true && fileStore === undefined) throw new Error(noFileStoreRefusal(shown(name)));
+  }
+  const pluginPlugins = new Map<string, InProcessPluginModule>();
   const modules = new Map<string, AdapterModuleDefinition<LentFiles>>();
   const holders = new Map<string, string>();
   for (const { module, package: name } of registered) {
@@ -468,6 +580,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     if (earlier !== undefined) throw new Error(`two modules have the adapter type "${shown(adapterType)}": ${shown(earlier)} and ${shown(holder)}. Keep one of them.`);
     holders.set(adapterType, holder);
     modules.set(adapterType, module);
+    if (module.movesFiles === true && fileStore === undefined) throw new Error(noFileStoreRefusal(shown(name ?? module.name)));
   }
   const packages = new Map(registered.flatMap(({ module, package: name }) => (name !== undefined ? [[module.manifest.adapterType, approvedModuleName(name)] as const] : [])));
   const tokenSettings: TokenSettings = { ...tokenSettingsOf((name) => options.tokenSettings?.[name] ?? process.env[name]), allowTokenAddressOverride: options.allowTokenAddressOverride === true };
@@ -657,12 +770,39 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       validateResults: inProcessValidationDefault(process.env),
       // Charged to the call being served, so what a step's call spent rides that call's answer to its run.
       spend: { charge: (line) => reportRunCost({ source: { kind: 'adapter', name: line.label }, microdollars: line.microdollars }) },
+      ...(filled.ocr !== undefined ? { ocr: filled.ocr } : {}),
       ...options.moduleHost?.({ tenant, connection: connection.name }),
       tenant,
       credential,
       moduleState: keptState,
+      ...(fileStore !== undefined ? { fileStore } : {}),
+      ...(options.fileLimits !== undefined ? { fileLimits: options.fileLimits } : {}),
     });
     return { entry: { module, instance }, hasStateId, record };
+  };
+
+  /** The plugin module a tenant calls, loaded once per tenant: nothing it declares is a credential, so one instance serves every run. */
+  const pluginInstanceOf = (tenant: string, entry: PluginEntry): InProcessPluginModule => {
+    const key = `${connectionKey(tenant, entry.package)}`;
+    const known = pluginPlugins.get(key);
+    if (known !== undefined) return known;
+    const instance = pluginsInProcess(entry.definition, {
+      log: WARNINGS_ONLY,
+      files: refusingFiles(`this host keeps no files for ${entry.package}`),
+      kv: memoryKv(),
+      validateResults: inProcessValidationDefault(process.env),
+      // As an adapter's: charged to the call being served, which the plugin call's meter counts for its run.
+      spend: { charge: (line) => reportRunCost({ source: { kind: 'adapter', name: line.label }, microdollars: line.microdollars }) },
+      ...(filled.ocr !== undefined ? { ocr: filled.ocr } : {}),
+      ...options.moduleHost?.({ tenant, connection: entry.package }),
+      tenant,
+      credential: noCredential(`${entry.package} declares no credential`),
+      moduleState: keptState,
+      ...(fileStore !== undefined ? { fileStore } : {}),
+      ...(options.fileLimits !== undefined ? { fileLimits: options.fileLimits } : {}),
+    });
+    pluginPlugins.set(key, instance);
+    return instance;
   };
 
   // Outside any run: a module's calls here may read its state, never write it.
@@ -690,7 +830,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
           return [name, { adapters: [adapterType], ...(declared !== undefined ? { credential: declared.name } : {}) }];
         }),
       ),
-      plugins: {},
+      plugins: catalogPlugins([...new Set([...pluginEntries.values()].map((entry) => pluginInstanceOf(tenant, entry).manifest))]),
     });
   };
 
@@ -734,11 +874,19 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       // The park's own write marks the run parked (`parks.commit`).
       records: { ensureRun: async () => {}, markParked: async () => {} },
     });
+    // Every call a run makes, to an adapter or a plugin, is made inside the run, so it is lent what a run's call is.
+    const inRun = <T>(call: () => T): T => inCallOrigin({ kind: 'run', runId: run.runId }, call);
     return inProcessHost({
       ...options.engine,
+      llm: {
+        ...filled.llm,
+        ...(pluginEntries.size > 0
+          ? { transforms: pluginInvoker({ table: pluginEntries, tenant: run.tenant, instanceOf: (entry) => pluginInstanceOf(run.tenant, entry), fileStore, fileLimits: options.fileLimits, around: inRun }) }
+          : {}),
+      },
       adapters: {
         resolve: ({ adapterType, credentialsId }) => resolve(run.tenant, adapterType, credentialsId),
-        around: (_segmentId, call) => inCallOrigin({ kind: 'run', runId: run.runId }, call),
+        around: (_segmentId, call) => inRun(call),
       },
       // A run reaches only its own tenant's connections.
       credentials: {
@@ -754,8 +902,12 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     });
   };
 
+  /** The run's total after a segment that spent what `result` says. */
+  const spentBy = (run: EmbeddedRun, result: Pick<MovementRunResult, 'runSpentMicrodollars' | 'spentMicrodollars'>): number =>
+    result.runSpentMicrodollars ?? run.spentMicrodollars + (result.spentMicrodollars ?? 0);
+
   const outcomeOf = (run: EmbeddedRun, result: MovementRunResult): EmbeddedRunOutcome => {
-    run.spentMicrodollars = result.runSpentMicrodollars ?? run.spentMicrodollars + (result.spentMicrodollars ?? 0);
+    run.spentMicrodollars = spentBy(run, result);
     return {
       ...namesOf(run),
       outcome: {
@@ -769,7 +921,11 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     };
   };
 
-  const failureOf = (run: EmbeddedRun, error: string): EmbeddedRunOutcome => ({ ...namesOf(run), outcome: { ok: false, error } });
+  /** A segment that failed: the run keeps what it spent before it failed, as listen-fire's run row keeps it. */
+  const failureOf = (run: EmbeddedRun, error: unknown): EmbeddedRunOutcome => {
+    if (error instanceof MovementRunFailed) run.spentMicrodollars = spentBy(run, error.partial);
+    return { ...namesOf(run), outcome: { ok: false, error: messageOf(error) } };
+  };
 
   /** Each saved program as a delivery reads it, by its content: read once,
    *  not per delivery or arrival. */
@@ -974,7 +1130,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       parked = result.parked === true;
       outcome = outcomeOf(run, result);
     } catch (error) {
-      outcome = failureOf(run, messageOf(error));
+      outcome = failureOf(run, error);
     }
     await store.runs.put(run);
     // A run that parked was marked so by its park's write.
@@ -1223,7 +1379,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         return { kind: 'completed', deferredRaceFrames, ...(endsRun ? { settle: settled('completed', outcome.outcome) } : {}) };
       } catch (error) {
         const message = messageOf(error);
-        const failure = failureOf(run, message);
+        const failure = failureOf(run, error);
         stepped.push(failure);
         await store.runs.put(run);
         await settleRun(run, settled('failed', failure.outcome));

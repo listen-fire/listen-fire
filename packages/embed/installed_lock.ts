@@ -16,10 +16,12 @@ export type InstalledRefusalCode =
   | 'LOCK_FIELD_UNKNOWN'
   | 'MODULE_FOLDER_LINKED'
   | 'MODULE_NOT_INSTALLED'
+  | 'MODULE_NAME_INVALID'
   | 'MODULE_NOT_READABLE'
   | 'MODULE_MANIFEST_MISMATCH'
   | 'MODULE_KIND_NOT_INSTALLABLE'
   | 'MODULE_ROLE_NOT_SUPPORTED'
+  | 'MODELS_ROLE_EMPTY'
   | 'MODULE_PROTOCOL_UNSPOKEN'
   | 'MODULE_CHECKSUM_MISMATCH';
 
@@ -438,6 +440,12 @@ export function errorCode(error: unknown): string | undefined {
 export function readLock(bytes: Uint8Array): Lock {
   const text = utf8Text(bytes);
   if (text === undefined) throw lockUnreadable('it is not UTF-8 text');
+  const { modules, holdsRoles } = readLockRoot(text);
+  return { modules: sortedFields(modules).map(([name, entry]) => readLockEntry({ name, entry, holdsRoles, refusals: LOCK_REFUSALS })) };
+}
+
+/** The lock as text, down to its entries: the checks of the lock as a whole, which the folder path and a host that picks one entry share. */
+export function readLockRoot(text: string): { modules: ReadonlyMap<string, JsonValue>; holdsRoles: boolean } {
   let root: JsonValue;
   try {
     root = parseJson(text);
@@ -460,31 +468,40 @@ export function readLock(bytes: Uint8Array): Lock {
   }
   const modules = root.fields.get('modules');
   if (modules?.kind !== 'object') throw lockUnreadable('it has no "modules" object');
-  return { modules: sortedFields(modules.fields).map(([name, entry]) => readEntry({ name, entry, holdsRoles })) };
+  return { modules: modules.fields, holdsRoles };
 }
 
-function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }): LockedModule {
-  const { name, entry } = read;
+/** The texts a refusal of one entry is worded in: the lock's own, or those of a host that holds the entry apart from the file. */
+export interface EntryRefusals {
+  unreadable(what: string): InstalledModuleRefused;
+  fieldUnknown(field: string): InstalledModuleRefused;
+}
+
+const LOCK_REFUSALS: EntryRefusals = { unreadable: lockUnreadable, fieldUnknown };
+
+export function readLockEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean; refusals: EntryRefusals }): LockedModule {
+  const { name, entry, refusals } = read;
+  const { unreadable } = refusals;
   const module = parseModuleName(name);
-  if (module === undefined) throw lockUnreadable(`"${shown(name)}" is not a module name`);
-  if (module.role !== undefined && !read.holdsRoles) throw lockUnreadable(`"${name}" fills a role, which lock format 1 cannot hold`);
-  if (!isInstallable(module)) throw lockUnreadable(reserved(name));
-  if (entry.kind !== 'object') throw lockUnreadable(`${name} is not an object`);
+  if (module === undefined) throw unreadable(`"${shown(name)}" is not a module name`);
+  if (module.role !== undefined && !read.holdsRoles) throw unreadable(`"${name}" fills a role, which lock format 1 cannot hold`);
+  if (!isInstallable(module)) throw unreadable(reserved(name));
+  if (entry.kind !== 'object') throw unreadable(`${name} is not an object`);
   for (const [field] of sortedFields(entry.fields)) {
-    if (!ENTRY_FIELDS.has(field)) throw fieldUnknown(`modules.${name}.${shown(field)}`);
+    if (!ENTRY_FIELDS.has(field)) throw refusals.fieldUnknown(`modules.${name}.${shown(field)}`);
   }
   const optionalText = (key: string): string | undefined => {
     const value = entry.fields.get(key);
     if (value === undefined) return undefined;
-    if (value.kind !== 'string') throw lockUnreadable(`${name} has a "${key}" that is not text`);
+    if (value.kind !== 'string') throw unreadable(`${name} has a "${key}" that is not text`);
     return value.value;
   };
   const text = (key: string): string => {
     const value = optionalText(key);
-    if (value === undefined) throw lockUnreadable(`${name} has no "${key}"`);
+    if (value === undefined) throw unreadable(`${name} has no "${key}"`);
     return value;
   };
-  const notA = (field: { key: string; value: string }, what: string) => lockUnreadable(`${name} has a "${field.key}" that is not ${what} (${shown(field.value)})`);
+  const notA = (field: { key: string; value: string }, what: string) => unreadable(`${name} has a "${field.key}" that is not ${what} (${shown(field.value)})`);
   const checked = (field: { key: string; value: string }, rule: { is: (text: string) => boolean; what: string }): string => {
     if (!rule.is(field.value)) throw notA(field, rule.what);
     return field.value;
@@ -493,7 +510,7 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
   const version = checked({ key: 'version', value: text('version') }, { is: (value) => versionOf(value) !== undefined, what: 'a version' });
   const readListed = (): boolean => {
     const listedValue = entry.fields.get('listed');
-    if (listedValue !== undefined && listedValue.kind !== 'boolean') throw lockUnreadable(`${name} has a "listed" that is not true or false`);
+    if (listedValue !== undefined && listedValue.kind !== 'boolean') throw unreadable(`${name} has a "listed" that is not true or false`);
     return listedValue?.value === true;
   };
   const readRange = (): string => {
@@ -501,7 +518,7 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
     const range = rangeOf(rangeText);
     if (range === undefined) throw notA({ key: 'range', value: rangeText }, 'a version range');
     if (!rangeHolds(range, version)) {
-      throw lockUnreadable(`${name} has the "range" ${rangeText}, which does not hold its "version" ${version}`);
+      throw unreadable(`${name} has the "range" ${rangeText}, which does not hold its "version" ${version}`);
     }
     return rangeText;
   };
@@ -509,13 +526,13 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
   if (nodeValue !== undefined) {
     const registry = REGISTRY_FIELDS.find((field) => entry.fields.has(field));
     if (registry !== undefined) {
-      throw lockUnreadable(`${name} has both "node" and "${registry}": a Node module is pinned by its npm integrity, never by a registry entry`);
+      throw unreadable(`${name} has both "node" and "${registry}": a Node module is pinned by its npm integrity, never by a registry entry`);
     }
-    const pin = readNodePin({ name, value: nodeValue });
+    const pin = readNodePin({ name, value: nodeValue, refusals });
     const listed = readListed();
     const rangeText = readRange();
     // A Node module comes only through the list: nothing else names its package and checksum.
-    if (!listed) throw lockUnreadable(`${name} runs as a Node module but is not "listed": a Node module is added only through the modules list`);
+    if (!listed) throw unreadable(`${name} runs as a Node module but is not "listed": a Node module is added only through the modules list`);
     return { name, role: module.role, module, version, range: rangeText, listed, runs: 'node', node: pin };
   }
   const source = checked({ key: 'source', value: text('source') }, { is: isRegistryAddress, what: 'a registry address' });
@@ -525,14 +542,14 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
   const listed = readListed();
   const rangeText = readRange();
   const manifestValue = entry.fields.get('manifest');
-  if (manifestValue === undefined) throw lockUnreadable(`${name} has no "manifest"`);
-  if (manifestValue.kind !== 'object') throw lockUnreadable(`${name} has a "manifest" that is not an object`);
-  const manifest = readManifest({ name, version, fields: manifestValue.fields, value: manifestValue });
+  if (manifestValue === undefined) throw unreadable(`${name} has no "manifest"`);
+  if (manifestValue.kind !== 'object') throw unreadable(`${name} has a "manifest" that is not an object`);
+  const manifest = readManifest({ name, version, fields: manifestValue.fields, value: manifestValue, refusals });
   const fields = { name, role: module.role, module, version, source, digest, range: rangeText, listed };
   const kept = checksum === undefined ? {} : { checksum };
   switch (manifest.runs) {
     case 'component':
-      if (checksum === undefined) throw lockUnreadable(`${name} runs as a component but has no "checksum"`);
+      if (checksum === undefined) throw unreadable(`${name} runs as a component but has no "checksum"`);
       return { ...fields, runs: 'component', checksum, manifest: manifest.manifest };
     case 'remote':
       return { ...fields, runs: 'remote', ...kept, manifest: manifest.manifest };
@@ -544,21 +561,22 @@ function readEntry(read: { name: string; entry: JsonValue; holdsRoles: boolean }
 }
 
 /** A lock entry's `node` block, each field checked as the list's entry was. */
-function readNodePin(read: { name: string; value: JsonValue }): NodePin {
-  const { name, value } = read;
-  if (value.kind !== 'object') throw lockUnreadable(`${name} has a "node" that is not an object`);
+function readNodePin(read: { name: string; value: JsonValue; refusals: EntryRefusals }): NodePin {
+  const { name, value, refusals } = read;
+  const { unreadable } = refusals;
+  if (value.kind !== 'object') throw unreadable(`${name} has a "node" that is not an object`);
   for (const [field] of sortedFields(value.fields)) {
-    if (!NODE_FIELDS.has(field)) throw fieldUnknown(`modules.${name}.node.${shown(field)}`);
+    if (!NODE_FIELDS.has(field)) throw refusals.fieldUnknown(`modules.${name}.node.${shown(field)}`);
   }
   const text = (key: string): string => {
     const found = value.fields.get(key);
-    if (found === undefined) throw lockUnreadable(`${name} has no "node.${key}"`);
-    if (found.kind !== 'string') throw lockUnreadable(`${name} has a "node.${key}" that is not text`);
+    if (found === undefined) throw unreadable(`${name} has no "node.${key}"`);
+    if (found.kind !== 'string') throw unreadable(`${name} has a "node.${key}" that is not text`);
     return found.value;
   };
   const checked = (key: string, what: string, is: (text: string) => boolean): string => {
     const field = text(key);
-    if (!is(field)) throw lockUnreadable(`${name} has a "node.${key}" that is not ${what} (${shown(field)})`);
+    if (!is(field)) throw unreadable(`${name} has a "node.${key}" that is not ${what} (${shown(field)})`);
     return field;
   };
   return {
@@ -599,9 +617,10 @@ function isEnginesRange(text: string): boolean {
   });
 }
 
-function readManifest(entry: { name: string; version: string; fields: ReadonlyMap<string, JsonValue>; value: JsonValue }): ManifestByKind {
-  const { name, version, fields } = entry;
-  const notManifest = (why: string) => lockUnreadable(`the manifest for ${name} is not a module manifest: ${why}`);
+function readManifest(entry: { name: string; version: string; fields: ReadonlyMap<string, JsonValue>; value: JsonValue; refusals: EntryRefusals }): ManifestByKind {
+  const { name, version, fields, refusals } = entry;
+  const { unreadable } = refusals;
+  const notManifest = (why: string) => unreadable(`the manifest for ${name} is not a module manifest: ${why}`);
   for (const [key, value] of sortedFields(fields)) {
     if (!holdsOnlyWholeNumbers(value)) throw notManifest(`the manifest's "${shown(key)}" holds a number that is not a whole number`);
   }
@@ -653,8 +672,8 @@ function readManifest(entry: { name: string; version: string; fields: ReadonlyMa
     }
     locked = { runs, manifest: { ...read, protocol, reaches, reachesAnyHost, addressField, capabilities } };
   }
-  if (written !== name) throw lockUnreadable(`the manifest for ${name} names ${written}`);
-  if (manifestVersion !== version) throw lockUnreadable(`the manifest for ${name} says version ${shown(manifestVersion)}, not ${version}`);
+  if (written !== name) throw unreadable(`the manifest for ${name} names ${written}`);
+  if (manifestVersion !== version) throw unreadable(`the manifest for ${name} says version ${shown(manifestVersion)}, not ${version}`);
   return locked;
 }
 

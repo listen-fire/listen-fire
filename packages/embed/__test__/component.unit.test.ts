@@ -320,12 +320,14 @@ describe('the hello fixture through the loader', () => {
     }
   });
 
-  it("refuses a request that names no call, by name, before it leaves", async () => {
+  it("refuses a request that names no call before it leaves, and fails the call telling the caller to rebuild", async () => {
     const server = await holding(1);
     try {
       const hello = await loadComponent(HELLO, { reaches: [] });
-      const answer = JSON.parse(await hello.call(context({ baseUrlOverride: server.url }), envelope({ url: `${server.url}/hello`, untagged: true })));
-      expect(answer.error).toMatch(/must go through its call's ctx\.fetch: this one names no call/);
+      // Refused before it leaves, and the call fails with the rebuild remedy (the module's own text, "this one names no call", goes to the module).
+      await expect(hello.call(context({ baseUrlOverride: server.url }), envelope({ url: `${server.url}/hello`, untagged: true }))).rejects.toThrow(
+        'module "hello" was built against an older module-kit than this host runs (it sent a request through the global fetch): rebuild it against this module-kit',
+      );
       expect(server.requests()).toBe(0);
     } finally {
       server.close();
@@ -407,10 +409,10 @@ componentize({ witPath: ${JSON.stringify(join(fixture, 'stranger.wit'))}, world:
     await expect(loadComponent(out)).rejects.toThrow(/stranger\.wasm imports lf:stranger\/extra, which this host does not lend/);
   });
 
-  it('refuses a module that offers functions, naming where it runs', async () => {
+  it('refuses a module that offers functions, naming the loader that loads it', async () => {
     const dictionary = join(REPO, 'test-modules/dictionary/dist/dictionary.wasm');
     await expect(loadComponentModule(dictionary)).rejects.toThrow(
-      'module "dictionary" offers functions (a plugin module), and this loader loads adapters only: run it in listen-fire, which runs a plugin module\'s component',
+      'module "dictionary" offers functions (a plugin module), and loadComponentModule and loadComponentBytes answer adapters: load it with loadModuleBytes',
     );
   });
 
