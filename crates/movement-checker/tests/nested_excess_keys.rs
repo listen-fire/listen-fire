@@ -269,3 +269,39 @@ fn a_list_written_in_a_branch_of_a_conditional_is_walked() {
     let told = one_refusal(errors(&format!("{PRELUDE}{f}function g(n: <number>): <number> {{\n  return f({{ items: n > 0 ? [{{ qty: 1, z: 2 }}] : [] }})\n}}\n")));
     assert!(told.ends_with("has no key 'z'"), "{told}");
 }
+
+#[test]
+fn a_spread_inside_a_record_written_in_place_keeps_its_keys_unchecked_and_the_written_keys_checked() {
+    let f = "function q(v: <{ qty: number }>): <number> {\n  return 1\n}\n";
+    let call = |member: &str| errors(&format!("{PRELUDE}{f}function g(n: <number>): <number> {{\n  s = {{ qty: 1, extra: 2 }}\n  return q({member})\n}}\n"));
+    assert_eq!(call("{ ...s }"), Vec::<String>::new());
+    assert_eq!(call("{ ...s, qty: 2 }"), Vec::<String>::new());
+    let told = one_refusal(call("{ ...s, qty: 2, bad: 3 }"));
+    assert!(told.ends_with("which has no key 'bad'"), "{told}");
+}
+
+#[test]
+fn a_parenthesised_record_is_walked_as_a_written_one() {
+    refused_in_place("<{ qty: number }>", "({ qty: 1, qtty: 2 })", ", which has no key 'qtty' — did you mean 'qty'?");
+}
+
+#[test]
+fn a_record_written_as_the_argument_of_a_nested_call_is_judged_by_that_calls_parameter() {
+    let f = "function q(v: <{ qty: number }>): <number> {\n  return 1\n}\nfunction p(v: <number>): <number> {\n  return v\n}\n";
+    let told = one_refusal(errors(&format!("{PRELUDE}{f}function g(n: <number>): <number> {{\n  return p(q({{ qty: 1, more: 2 }}))\n}}\n")));
+    assert!(told.ends_with("which has no key 'more'"), "{told}");
+}
+
+#[test]
+fn a_record_written_in_a_return_is_refused_for_a_key_the_declared_type_lacks() {
+    let told = errors(&format!("{PRELUDE}function k(n: <number>): <{{ qty: number }}> {{\n  return {{ qty: 1, qtty: 2 }}\n}}\n"));
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("has no key 'qtty'"), "{told:?}");
+}
+
+#[test]
+fn a_union_key_present_in_one_member_with_the_wrong_type_is_refused() {
+    let told = body("  return r.pick({ x: \"a\" })");
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("MOV_CALL_ARG_TYPE"), "{told:?}");
+}
