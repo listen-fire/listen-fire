@@ -334,8 +334,8 @@ export interface PluginSpec {
    */
   argTypes?: Record<string, PluginArgType>;
   /**
-   * Arguments (⊆ `args`) a call MUST supply: a call missing one is
-   * MOV_THROUGH_ARG_MISSING.
+   * Arguments (⊆ `args`) a call MUST supply, by position: a call missing one
+   * is MOV_CALL_ARITY and MOV_CALL_ARG_MISSING, as a function's is.
    *
    * This is an AUTHORING gate, not a runtime one, and the two stay
    * deliberately different: the engine's skip-on-absent sentinel covers a
@@ -380,10 +380,10 @@ export interface PluginSpec {
    * feeds them from the `from [ … ]` source, which is why a stage never writes
    * one and `args` deliberately excludes them.
    *
-   * A PLAIN call has no extraction behind it, so it writes them itself: they
-   * are accepted there, and a required one omitted is
-   * MOV_PLUGIN_FED_BY_EXTRACTION naming the argument. The same parameter, two
-   * ways of being filled — not two parameters.
+   * A call has no extraction behind it, so it writes them itself: a required
+   * one is a parameter by position, and omitted it is MOV_CALL_ARITY and
+   * MOV_CALL_ARG_MISSING naming it. The same parameter, two ways of being
+   * filled — not two parameters.
    */
   fedArgs?: PluginFedArg[];
   /**

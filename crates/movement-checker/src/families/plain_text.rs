@@ -112,7 +112,7 @@ pub(crate) struct Meeting<'a> {
 
 /// A value as an author wrote it: a slot of the program's text, or an
 /// expression already read out of one (an argument inside a listen's filter
-/// or a wait's WHERE, a member of a plugin's settings record).
+/// or a wait's WHERE, a member of a plugin's options record).
 #[derive(Clone, Copy)]
 pub(crate) enum Writing<'a> {
     Slot(&'a ExprSlot, ScopeId),

@@ -91,7 +91,7 @@ describe('a plugin call reads as a function call', () => {
   });
 
   it('four values by position give the same type error (the count is told apart)', () => {
-    const typed = (found: Said[]): Said[] => found.filter((d) => d.code !== 'MOV_THROUGH_BAD_ARG' && d.code !== 'MOV_CALL_ARITY');
+    const typed = (found: Said[]): Said[] => found.filter((d) => d.code !== 'MOV_CALL_ARITY');
     const { plugin, fn } = sideBySide('100, "PLN", "USD", Date.today("Europe/London")');
     expect(typed(fn).map((d) => [d.code, d.error])).toEqual([['MOV_CALL_ARG_TYPE', true]]);
     expect(typed(plugin)).toEqual(typed(fn));
