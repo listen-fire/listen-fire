@@ -60,12 +60,23 @@ async function addToken(dir: string, name: string, url: string, token: string, h
 
 async function twoServers(): Promise<{ issues: FakeMcpServer; crm: FakeMcpServer; dir: string; close(): Promise<void> }> {
   const issues = await startFakeMcpServer({ kind: 'issues', token: 'linear-token' });
-  const crm = await startFakeMcpServer({ kind: 'crm', token: 'crm-key', header: 'X-Api-Key' });
-  const dir = mcpProject(TRIAGE);
-  await connectForTokens(dir);
-  assert.match(await addToken(dir, 'linear', issues.url, 'linear-token'), /added linear \(mcp, credential mcp_token\)/);
-  assert.match(await addToken(dir, 'crm_mcp', crm.url, 'crm-key', 'X-Api-Key'), /added crm_mcp \(mcp, credential mcp_token\)/);
-  return { issues, crm, dir, close: async () => (await issues.close(), await crm.close()) };
+  let crm: FakeMcpServer | undefined;
+  const close = async () => {
+    await issues.close();
+    await crm?.close();
+  };
+  // A setup that throws never hands `close` back, and a server left listening keeps the whole test process alive.
+  try {
+    crm = await startFakeMcpServer({ kind: 'crm', token: 'crm-key', header: 'X-Api-Key' });
+    const dir = mcpProject(TRIAGE);
+    await connectForTokens(dir);
+    assert.match(await addToken(dir, 'linear', issues.url, 'linear-token'), /added linear \(mcp, credential mcp_token\)/);
+    assert.match(await addToken(dir, 'crm_mcp', crm.url, 'crm-key', 'X-Api-Key'), /added crm_mcp \(mcp, credential mcp_token\)/);
+    return { issues, crm, dir, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 /** `listen-fire <args>`, run beside this process: the fake servers answer from it, so

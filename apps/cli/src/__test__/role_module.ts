@@ -56,14 +56,14 @@ export async function withRoleModules(dir: string, modules: RoleModule[], option
   const { added = true } = options;
   const registry = await startFakeRegistry();
   const list = await startFakeModulesList();
-  for (const { wasm, written, manifest, listed, reachesAnyHost } of modules) {
-    registry.push(repositoryOf(written), '1.0.0', { manifest: { version: '1.0.0', ...manifest }, wasm: readFileSync(wasm) });
-    list.follow(written, registry, listed ?? [], reachesAnyHost === undefined ? {} : { reachesAnyHost });
-  }
   const close = async () => void (await Promise.all([registry.close(), list.close()]));
   const env = { LF_MODULES_LIST: list.base, LF_CACHE_DIR: options.cacheDir ?? join(dir, '.cache') };
   const run = (...args: string[]) => lf(dir, args, { env }).done;
   try {
+    for (const { wasm, written, manifest, listed, reachesAnyHost } of modules) {
+      registry.push(repositoryOf(written), '1.0.0', { manifest: { version: '1.0.0', ...manifest }, wasm: readFileSync(wasm) });
+      list.follow(written, registry, listed ?? [], reachesAnyHost === undefined ? {} : { reachesAnyHost });
+    }
     if (!added) return { dir, env, run, close, registry, list };
     const core: string[] = [];
     for (const { written } of modules) {
