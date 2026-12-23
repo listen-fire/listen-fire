@@ -224,3 +224,28 @@ fn a_release_pin_the_tool_refuses_lists_nothing_and_says_why() {
     assert!(doc["error"].as_str().is_some_and(|e| e.starts_with(refusal)), "{doc}");
     assert!(doc.get("functions").is_none() && doc.get("unlistedFiles").is_none(), "{doc}");
 }
+
+/// A file of the project imported by another: its connection is its own,
+/// so the importer's function names it with the file it is in.
+#[test]
+fn a_call_into_an_imported_file_names_that_file_s_connection() {
+    let library = "import { shouts } from adapters\nw = connect shouts\n\nexport function note(title: <text>) {\n  write w-[:Note]-> { Title: title }\n}\n";
+    let project = Project::new("import", "import { note } from \"lib\"\n\nfunction go(t: <text>) {\n  note(t)\n}\n\nfunction s(t: <text>) {\n  fire note(t)\n}\n");
+    std::fs::write(project.0.join("movements/lib.mvt"), library).unwrap();
+    let file = project.file();
+    let (code, out) = project.lf(&["check", "--functions"]);
+    assert_eq!(code, 0, "{out}");
+    let lines: Vec<&str> = out.lines().collect();
+    for line in [
+        format!("{file}: go(t: text)  suspends: no  writes: lib:w  links: -  reads: -  ai: no  now: no  fires: -  complete: yes"),
+        format!("{file}: s(t: text)  suspends: no  writes: -  links: -  reads: -  ai: no  now: no  fires: lib:note  complete: yes"),
+    ] {
+        assert!(lines.contains(&line.as_str()), "missing {line}\nin {out}");
+    }
+    let (_, out) = project.lf(&["check", "--functions", "--json"]);
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let go = doc["functions"].as_array().unwrap().iter().find(|f| f["name"] == "go").expect("go").clone();
+    assert_eq!(go["effects"]["writes"], json!(["lib:w"]), "{go}");
+    let note = doc["functions"].as_array().unwrap().iter().find(|f| f["name"] == "note").expect("the library's own list").clone();
+    assert_eq!(note["effects"]["writes"], json!(["w"]), "in its own file, a connection is named as that file connects it: {note}");
+}
