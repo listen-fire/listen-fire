@@ -70,7 +70,7 @@ mod request_limits;
 mod state;
 
 pub use request_limits::{ASKING_PER_CALL, Admitted, MOST_REQUEST_WAIT, NotAdmitted, RequestBounds, RequestGate, RequestLimits, REQUESTS_WAITING_PER_CALL};
-pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelAsks, ModelsDoor};
+pub use host_models::{AskingModels, HOST_MODELS, MODEL_CALLS_PER_INSTANCE, MODEL_REQUEST_BYTES, MODELS_ONLY_TO_A_DECLARING_MODULE, ModelAsk, ModelAsks, ModelsDoor};
 pub use net::{
     Address, CONNECT_WITHIN, CONNECTING_IN_PROCESS, CONNECTING_PER_MODULE, CONNECTIONS_PER_MODULE, Closed, Connecting, Connects, LENDS_ONLY_TO_A_ROLE, NAME_BYTES, NET, READ_BYTES, TLS_WITHIN,
     WRITE_BYTES, Within, shown,
@@ -513,7 +513,7 @@ impl Loading {
             cache_dir: None,
             contract: Contract::Adapter,
             connecting: Connecting::Refused(LENDS_ONLY_TO_A_ROLE.to_owned()),
-            models: AskingModels::Refused(MODELS_ONLY_TO_A_ROLE.to_owned()),
+            models: AskingModels::Refused(MODELS_ONLY_TO_A_DECLARING_MODULE.to_owned()),
             memory_limit: MEMORY_LIMIT,
             declared,
             module: "this module".to_owned(),
@@ -1109,10 +1109,6 @@ impl ComponentModule {
             (Contract::Adapter, Connecting::To(_)) => return Err(ComponentError::Load(LENDS_ONLY_TO_A_ROLE.to_owned())),
             (Contract::Adapter, Connecting::Refused(_)) | (Contract::Role { .. }, _) => {}
         }
-        match (&contract, &models) {
-            (Contract::Adapter, AskingModels::To(_)) => return Err(ComponentError::Load(MODELS_ONLY_TO_A_ROLE.to_owned())),
-            (Contract::Adapter, AskingModels::Refused(_)) | (Contract::Role { .. }, _) => {}
-        }
         let engine = engine(cache_dir.as_deref())?;
         let component = Component::from_binary(&engine, bytes).map_err(|e| ComponentError::load(doing, e))?;
         let capabilities = state::capabilities_in(&engine, &component)?;
@@ -1184,10 +1180,6 @@ impl ComponentModule {
     /// The instance running now is not shared with it, and its log lines are taken with the new one's.
     pub fn restarting(&self, models: AskingModels) -> Result<Self, ComponentError> {
         let loaded = &self.loaded;
-        match (&loaded.contract, &models) {
-            (Contract::Adapter, AskingModels::To(_)) => return Err(ComponentError::Load(MODELS_ONLY_TO_A_ROLE.to_owned())),
-            (Contract::Adapter, AskingModels::Refused(_)) | (Contract::Role { .. }, _) => {}
-        }
         Ok(self.made_again(Again { connecting: loaded.connecting.clone(), models: Arc::new(models), logs: loaded.logs.clone() }))
     }
 

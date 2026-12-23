@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use listeners::on_listen_fires_runtime;
 use module_component::{
-    AskingModels, Capabilities, ComponentError, ComponentModule, Contract, Loading, MODELS_ONLY_TO_A_ROLE, ModelAsk, ModelsDoor, Reaches, capabilities_of,
+    AskingModels, Capabilities, ComponentModule, Contract, Loading, MODELS_ONLY_TO_A_DECLARING_MODULE, ModelAsk, ModelsDoor, Reaches, capabilities_of,
 };
 
 const JUDGE: &str = "lf:module/judge@0.1.0";
@@ -132,11 +132,53 @@ fn a_module_lent_no_model_calls_is_answered_why() {
     });
 }
 
+/// The plugin component of apps/cli/src/__test__/model_asker (a component of the adapter contract that declares `models`): `name-it`
+/// asks the models role for one answer and returns the reply.
+fn adapter_asker() -> Vec<u8> {
+    static BUILT: OnceLock<PathBuf> = OnceLock::new();
+    let path = BUILT.get_or_init(|| {
+        let script = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../apps/cli/src/__test__/model_asker/build.mjs");
+        let output = Command::new("node")
+            .arg(&script)
+            .output()
+            .unwrap_or_else(|e| panic!("running `node {}` (needs Node and `pnpm install`): {e}", script.display()));
+        assert!(output.status.success(), "`node {}` failed:\n{}", script.display(), String::from_utf8_lossy(&output.stderr));
+        PathBuf::from(String::from_utf8(output.stdout).unwrap().lines().next().unwrap().trim())
+    });
+    std::fs::read(path).unwrap()
+}
+
+async fn name_it(models: AskingModels) -> String {
+    let module = ComponentModule::load_bytes(&adapter_asker(), Loading { models, ..Loading::new(Reaches::default(), declares_state_and_files()) }).unwrap();
+    let envelope = r#"{"protocolVersion":"2","method":"invokePlugin","params":{"name":"name-it","config":{"name":"Vireo"},"extractedContext":{}},"settings":{},"cacheScopeId":"c"}"#;
+    String::from_utf8(module.call("t", envelope.as_bytes()).await.unwrap()).unwrap()
+}
+
 #[test]
-fn an_adapter_is_never_lent_model_calls() {
-    let (door, _asks) = ModelsDoor::open();
-    let refused = ComponentModule::load_bytes(&asker(), Loading { models: AskingModels::To(door), ..Loading::new(Reaches::default(), declares_state_and_files()) }).err().unwrap();
-    assert_eq!(refused, ComponentError::Load(MODELS_ONLY_TO_A_ROLE.to_owned()));
+fn an_adapter_component_passed_a_door_reaches_it() {
+    on_listen_fires_runtime(async {
+        let (door, mut asks) = ModelsDoor::open();
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let counted = asked.clone();
+        tokio::task::spawn_local(async move {
+            while let Some(ModelAsk { answer, .. }) = asks.recv().await {
+                counted.set(counted.get() + 1);
+                let _ = answer.send(Ok(r#"{"text":"Vireo, named","cost":[{"microdollars":5,"label":"fake/model"}]}"#.to_owned()));
+            }
+        });
+        let answered = name_it(AskingModels::To(door)).await;
+        assert_eq!(asked.get(), 1, "{answered}");
+        assert!(answered.contains("Vireo, named"), "{answered}");
+        assert!(answered.contains(r#""microdollars":5"#), "the door's cost rides the module's answer: {answered}");
+    });
+}
+
+#[test]
+fn an_adapter_component_passed_the_refusal_is_told_it_when_it_asks() {
+    on_listen_fires_runtime(async {
+        let answered = name_it(AskingModels::Refused(MODELS_ONLY_TO_A_DECLARING_MODULE.to_owned())).await;
+        assert!(answered.contains(MODELS_ONLY_TO_A_DECLARING_MODULE), "{answered}");
+    });
 }
 
 /// The caller stops waiting: the instance still waits for the host's answer, as a call past its

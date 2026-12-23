@@ -16,8 +16,8 @@ pub const HOST_MODELS: &str = "lf:module/host-models@0.1.0";
 pub const MODEL_REQUEST_BYTES: usize = 4 * 1024 * 1024;
 pub const MODEL_CALLS_PER_INSTANCE: usize = 4;
 
-/// Why a module that does not fill a role asking the models role is lent nothing.
-pub const MODELS_ONLY_TO_A_ROLE: &str = "listen-fire lends the models role only to a module that fills a role";
+/// Why a module that asks the models role without declaring the capability is lent nothing. The host decides who is lent a door by what it passes in `Loading::models`.
+pub const MODELS_ONLY_TO_A_DECLARING_MODULE: &str = "listen-fire lends the models role only to a module that declares the capability models";
 
 const DOOR_CLOSED: &str = "listen-fire stopped answering model calls before this one was answered";
 
