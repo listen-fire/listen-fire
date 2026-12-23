@@ -870,3 +870,29 @@ fn a_member_parked_inside_a_plugin_the_catalog_no_longer_has_fails_its_resume_na
         assert!(words.asked.is_empty(), "{:?}", words.asked);
     }
 }
+
+/// What a reader of the run sees of a plugin member, recorded with values:
+/// the member's parameter set under the engine's name (`p0`), then the
+/// plugin's own entry, its arguments under the plugin's names.
+#[test]
+fn a_plugin_members_call_is_traced_as_a_closure_members_is() {
+    let source = program("", "  r = map([\"Vireo Robotics\"], words.initials)\n");
+    assert_eq!(errors(&source), Vec::<String>::new());
+    let (mut words, mut traced) = (Words::default(), Traced::default());
+    let outcome = block_on(run(&mut Hosts::new().modules(&mut words).trace(&mut traced), &input(&source).recording(Recording::values()))).unwrap();
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    let read: Vec<Json> = traced.0.iter().filter(|e| e["kind"] != json!("recording")).map(|e| {
+        let mut e = e.clone();
+        e.as_object_mut().unwrap().remove("place");
+        e
+    }).collect();
+    assert_eq!(read, vec![
+        json!({ "kind": "call", "callee": "m", "frame": "", "args": {} }),
+        json!({ "kind": "statement", "address": "s0" }),
+        json!({ "kind": "block", "address": "s0.c0", "root": "map", "positions": 1.0, "recorded": 1.0 }),
+        json!({ "kind": "assign", "address": "s0.c0.i0", "name": "p0", "value": { "value": "Vireo Robotics" } }),
+        json!({ "kind": "statement", "address": "s0.c0.i0.s0" }),
+        json!({ "kind": "plugin", "address": "s0.c0.i0.s0", "plugin": "@words/w/initials", "args": { "name": { "value": "Vireo Robotics" } }, "result": { "value": "VR" }, "returned": "value", "fields": ["value"], "durationMs": 0.0 }),
+        json!({ "kind": "assign", "address": "s0", "name": "r", "value": { "value": ["VR"] } }),
+    ]);
+}
