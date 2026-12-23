@@ -12,11 +12,14 @@ use crate::tree::{MExpr, MapKey, MapMember};
 use crate::util::utf16::Utf16;
 
 /// Where a plugin is called: a plain call writes the arguments a stage is
-/// fed, a `through [ … ]` stage never does.
+/// fed, a `through [ … ]` stage never does. A call inside an expression (a
+/// listen's filter, a wait's WHERE) takes the inputs a plain call takes by
+/// position, and no settings record after them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginCallSite {
     Plain,
     Stage,
+    Expression,
 }
 
 /// A positional call that does not fit the plugin's parameters.
@@ -101,12 +104,18 @@ impl PluginSpec {
     /// order. The spec keeps the fed parameters apart from the author's, and
     /// every plugin declares its fed one first, so fed-then-author is that order.
     pub fn positional_params(&self, site: PluginCallSite) -> Vec<&str> {
-        let fed = match site {
-            PluginCallSite::Plain => self.fed_args.iter().flatten().filter(|fed| fed.required == Some(true)).map(|fed| fed.name.as_str()).collect(),
-            PluginCallSite::Stage => Vec::new(),
-        };
         let required = self.required_args.as_deref().unwrap_or_default();
-        fed.into_iter().chain(self.args.iter().filter(|a| required.contains(a)).map(String::as_str)).collect()
+        self.fed_written(site).into_iter().chain(self.args.iter().filter(|a| required.contains(a)).map(String::as_str)).collect()
+    }
+
+    /// The fed inputs a call at `site` writes by position: a stage writes none.
+    fn fed_written(&self, site: PluginCallSite) -> Vec<&str> {
+        match site {
+            PluginCallSite::Plain | PluginCallSite::Expression => {
+                self.fed_args.iter().flatten().filter(|fed| fed.required == Some(true)).map(|fed| fed.name.as_str()).collect()
+            }
+            PluginCallSite::Stage => Vec::new(),
+        }
     }
 
     /// The one judgement of how many arguments a call hands: `given` are
@@ -119,10 +128,7 @@ impl PluginSpec {
         if given > params.len() + usize::from(settings) {
             return Some(PluginCountProblem { count: PluginCount::TooMany, got, at: None });
         }
-        let fed: Vec<&str> = match site {
-            PluginCallSite::Plain => self.fed_args.iter().flatten().filter(|fed| fed.required == Some(true)).map(|fed| fed.name.as_str()).collect(),
-            PluginCallSite::Stage => Vec::new(),
-        };
+        let fed = self.fed_written(site);
         let missing: Vec<String> = params.iter().skip(given).filter(|param| !named.contains(param) && !fed.contains(param)).map(|param| param.to_string()).collect();
         (!missing.is_empty()).then_some(PluginCountProblem { count: PluginCount::TooFew { missing }, got, at: None })
     }
@@ -155,11 +161,16 @@ impl PluginSpec {
         }
     }
 
-    /// Whether the plugin has inputs a call writes in its settings record.
+    /// Whether the plugin has inputs a call at `site` writes in its settings
+    /// record: a call inside an expression writes no settings record.
     pub fn takes_settings(&self, site: PluginCallSite) -> bool {
+        let fed = match site {
+            PluginCallSite::Plain => self.fed_args.as_deref().unwrap_or_default(),
+            PluginCallSite::Stage => &[],
+            PluginCallSite::Expression => return false,
+        };
         let positional = self.positional_params(site);
-        let fed = self.fed_args.iter().flatten().map(|f| &f.name).filter(|_| site == PluginCallSite::Plain);
-        self.args.iter().chain(fed).any(|arg| !positional.contains(&arg.as_str()))
+        self.args.iter().chain(fed.iter().map(|f| &f.name)).any(|arg| !positional.contains(&arg.as_str()))
     }
 
     /// `bindPluginArgs`: positional arguments named by `positional_params`;
@@ -261,37 +272,57 @@ fn bind_settings(record: &RecordLiteral<'_>, params: &[&str], binding: &mut Plug
     }
 }
 
-/// What a lone record literal argument holds, as `name: value` text in the
-/// order written; `None` where the argument is not a record literal or one
-/// of its entries is not `name: value`.
-pub fn record_members(arg: &CallArg) -> Option<Vec<(String, String)>> {
-    let record = record_literal(arg)?;
-    let src = Utf16::new(&record.slot.raw);
-    let MExpr::Map { entries, .. } = &record.tree else { return None };
+/// A record literal's members as written: each key (a key written as a
+/// string is the same key written bare) and its value's text, in the order
+/// written. `None` where a member is a spread.
+pub type MemberTexts = Vec<(String, String)>;
+
+/// What the record literal `raw` holds (`MemberTexts`); `None` where `raw`
+/// is not a record literal or a member is a spread.
+pub fn record_member_texts(raw: &str) -> Option<MemberTexts> {
+    let tree = crate::expr::parse_expression_raw(raw).ok()?;
+    member_texts(&tree, &Utf16::new(raw))
+}
+
+/// The members of every record literal written in `raw` as the only
+/// argument of a call (`f({ … })`), in the order written: what a plugin
+/// called inside an expression was handed, read back as written.
+pub fn lone_record_arguments(raw: &str) -> Vec<MemberTexts> {
+    if !raw.contains('{') {
+        return Vec::new();
+    }
+    let Ok(tree) = crate::expr::parse_expression_raw(raw) else { return Vec::new() };
+    let src = Utf16::new(raw);
+    let mut found = Vec::new();
+    let mut pending = vec![&tree];
+    while let Some(expr) = pending.pop() {
+        if let MExpr::Call { args, .. } = expr
+            && let [only] = args.as_slice()
+            && only.name.is_none()
+            && let Some(members) = member_texts(&only.value, &src)
+        {
+            found.push((expr.at().start, members));
+        }
+        crate::tree::shared::expr(expr, &mut |inner| pending.push(inner));
+    }
+    found.sort_by_key(|(start, _)| *start);
+    found.into_iter().map(|(_, members)| members).collect()
+}
+
+fn member_texts(tree: &MExpr, src: &Utf16) -> Option<MemberTexts> {
+    let MExpr::Map { entries, .. } = tree else { return None };
     entries
         .iter()
         .map(|member| match member {
-            MapMember::Entry { key: MapKey::Name(key), value } => {
+            MapMember::Entry { key, value } => {
+                let key = match key {
+                    MapKey::Name(name) => name.text.clone(),
+                    MapKey::String(string) => string.text.clone(),
+                };
                 let at = value.at();
-                Some((key.text.clone(), src.text(at.start, at.end)))
+                Some((key, src.text(at.start, at.end)))
             }
-            _ => None,
+            MapMember::Spread(_) => None,
         })
         .collect()
-}
-
-impl PluginSpec {
-    /// The call written by position from a record's members: each
-    /// positional input's value in the declared order, where the record's
-    /// keys are exactly those inputs; else the call with the inputs' names.
-    pub fn written_by_position(&self, callee: &str, site: PluginCallSite, members: &[(String, String)]) -> String {
-        let params = self.positional_params(site);
-        let exact = members.len() == params.len() && params.iter().all(|param| members.iter().filter(|(key, _)| key == param).count() == 1);
-        let values: Vec<String> = if exact {
-            params.iter().filter_map(|param| members.iter().find(|(key, _)| key == param).map(|(_, text)| text.clone())).collect()
-        } else {
-            params.iter().map(|param| param.to_string()).collect()
-        };
-        format!("{callee}({})", values.join(", "))
-    }
 }

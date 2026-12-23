@@ -256,12 +256,17 @@ impl Checker<'_> {
     /// `bindPluginStage`: a stage's arguments by position, each misfit
     /// reported. A stage still written with named arguments leaves the
     /// plugin's order for the parser's finding's fix.
-    fn bind_plugin_stage(&mut self, plugin: &PluginCall, spec: Option<&movement_parser::catalog::types::PluginSpec>) -> Vec<movement_parser::ast::NamedArg> {
+    fn bind_plugin_stage(&mut self, plugin: &PluginCall, spec: Option<&movement_parser::catalog::types::PluginSpec>, scope: ScopeId) -> Vec<movement_parser::ast::NamedArg> {
         let Some(spec) = spec else { return plugin.args.clone() };
         use movement_parser::catalog::plugin_args::PluginCallSite;
         if let Some(first) = plugin.args.first() {
             let at = first.value.span.start;
             self.named_orders.insert((at.line, at.col), crate::families::plugin_calls::plugin_arg_order(spec, PluginCallSite::Stage));
+        }
+        if let ([only], []) = (plugin.positional.as_slice(), plugin.args.as_slice())
+            && self.report_lone_record(&plugin.plugin, (spec, PluginCallSite::Stage), (only, scope), plugin.span)
+        {
+            return plugin.args.clone();
         }
         let bound = spec.bind_stage_args(plugin);
         for misfit in &bound.misfits {
@@ -307,7 +312,7 @@ impl Checker<'_> {
         if let Some(effects) = spec.as_ref().and_then(|s| s.effects.as_ref()) {
             self.absorb_suspend(effects.suspend == Some(true));
         }
-        let args = self.bind_plugin_stage(plugin, spec.as_ref());
+        let args = self.bind_plugin_stage(plugin, spec.as_ref(), scope);
         let types = crate::families::plugin_calls::PluginArgTypes::of(spec.as_ref(), movement_parser::catalog::plugin_args::PluginCallSite::Stage);
         for arg in &args {
             self.report_plugin_bad_arg(&plugin.plugin, spec.as_ref(), &arg.name, arg.value.span, false);

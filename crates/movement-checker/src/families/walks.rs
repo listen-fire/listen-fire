@@ -1904,15 +1904,20 @@ impl crate::checker::Checker<'_> {
     /// The hops a head walks (`parsed.steps` of its probe), when it parses to
     /// a plain hop chain.
     pub(crate) fn head_steps(head: &PathHead) -> Option<Vec<TraversalStep>> {
+        match crate::slots::expression_of_text(&Self::head_text(head)).ok()? {
+            Expression::Traverse { steps, .. } => Some(steps),
+            _ => None,
+        }
+    }
+
+    /// A head's hops written as an expression, the steps read from it.
+    fn head_text(head: &PathHead) -> String {
         let root = match &head.root {
             None => String::new(),
             Some(PathRoot::Name { name }) => crate::families::names::spell_name(name),
             Some(PathRoot::Expression { .. }) => "__movement_expression_root__".to_string(),
         };
-        match crate::slots::expression_of_text(&format!("{root}{}.`__movement_head_probe__`", head.hops_raw)).ok()? {
-            Expression::Traverse { steps, .. } => Some(steps),
-            _ => None,
-        }
+        format!("{root}{}.`__movement_head_probe__`", head.hops_raw)
     }
 
     /// `rootValueType`: what a head's root holds on the value plane.
@@ -2051,6 +2056,7 @@ impl crate::checker::Checker<'_> {
             let mut typing = Typing::new(&env, head.span);
             typing.observed = self.observing();
             typing.unfetched_hops = unfetched;
+            typing.lone_records = movement_parser::catalog::plugin_args::lone_record_arguments(&Self::head_text(head));
             typing.step_root = match &head.root {
                 Some(PathRoot::Name { name }) => Some(crate::families::names::spell_name(name)),
                 _ => None,

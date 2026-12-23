@@ -2,13 +2,20 @@
 //! does (`'f' takes 4 arguments, got 2`), then what only a plugin has: that
 //! its inputs go by position, their names, and the settings record. One
 //! record handed where several inputs are taken by position is told so once,
-//! with the call written by position.
+//! with the call written by position, wherever the call is written.
 
-use movement_checker::{CheckOptions, check_source};
+#[path = "support/sides.rs"]
+mod sides;
+use sides::check_source;
+use movement_checker::CheckOptions;
 use movement_parser::catalog::types::CatalogSnapshot;
 
-/// The embedding product's plugin: four required inputs, taken by position.
-const FOUR_INPUTS: &str = r#"{"adapters":{},"credentials":{},"plugins":{
+/// The embedding product's plugin: four required inputs, taken by position;
+/// and a system whose orders a listen and a wait read.
+const FOUR_INPUTS: &str = r#"{"adapters":{"shop":{"canFire":true,"constructionArgs":[],"schemas":{"":{"positions":{
+  "Order":{"properties":{"Amount":"number","Note":"text"},"edges":{"Items":{"target":"Order","readable":false,"listenable":true,"delivery":"connection"}}}},
+  "collections":{"Orders":{"target":"Order","listenable":true,"delivery":"connection"}},"writableRoots":{}}}}},
+  "credentials":{},"plugins":{
   "luminance/currency":{"args":["amount","base","target","date"],"priced":false,"effects":{},"pure":true,
     "requiredArgs":["amount","base","target","date"],
     "argTypes":{"amount":"number","base":"text","target":"text","date":"date"},
@@ -22,8 +29,23 @@ const FOUR_INPUTS: &str = r#"{"adapters":{},"credentials":{},"plugins":{
     "argTypes":{"payload":"json"},"output":{"kind":"value","type":"number"}},
   "luminance/oneRecord":{"args":["input"],"priced":false,"effects":{},"pure":true,"requiredArgs":["input"],
     "argTypes":{"input":{"kind":"dict","of":"json","shape":{"amount":"number","base":"text","target":"text","date":"date"}}},
-    "output":{"kind":"value","type":"number"}}
+    "output":{"kind":"value","type":"number"}},
+  "luminance/kitRecord":{"args":["input"],"priced":false,"effects":{},"pure":true,"requiredArgs":["input"],
+    "argTypes":{"input":{"kind":"dict","of":"json"}},"output":{"kind":"value","type":"number"}},
+  "luminance/untyped":{"args":["input"],"priced":false,"effects":{},"pure":true,"requiredArgs":["input"],
+    "output":{"kind":"value","type":"number"}},
+  "luminance/shapedThenText":{"args":["input","to"],"priced":false,"effects":{},"pure":true,"requiredArgs":["input","to"],
+    "argTypes":{"input":{"kind":"dict","of":"json","shape":{"amount":"number"}},"to":"text"},"output":{"kind":"value","type":"number"}},
+  "luminance/kitThenText":{"args":["input","to"],"priced":false,"effects":{},"pure":true,"requiredArgs":["input","to"],
+    "argTypes":{"input":{"kind":"dict","of":"json"},"to":"text"},"output":{"kind":"value","type":"number"}},
+  "luminance/untypedThenText":{"args":["input","to"],"priced":false,"effects":{},"pure":true,"requiredArgs":["input","to"],
+    "argTypes":{"to":"text"},"output":{"kind":"value","type":"number"}}
 }}"#;
+
+const IMPORTS: &str = "import { `luminance/currency` as convert, `luminance/rounded` as rounded, `luminance/send` as send, `luminance/post` as post, `luminance/oneRecord` as oneRecord, `luminance/kitRecord` as kitRecord, `luminance/untyped` as untyped, `luminance/shapedThenText` as shapedThenText, `luminance/kitThenText` as kitThenText, `luminance/untypedThenText` as untypedThenText } from plugins\nimport { shop } from adapters\nco = connect shop\nfunction f(o: <co-[:Order]->>) { return o.Note }\nlisten to co-[:Orders]-> fire f\n";
+
+/// The record a call is handed through a name.
+const RATE: &str = "r: <{ amount: number, base: text, target: text, date: date }>";
 
 type Said = Vec<(String, bool, String)>;
 
@@ -32,14 +54,15 @@ struct Checked {
     fixes: Vec<Option<serde_json::Value>>,
 }
 
-fn check(call: &str) -> Checked {
-    let source = format!(
-        "import {{ `luminance/currency` as convert, `luminance/rounded` as rounded, `luminance/send` as send, `luminance/post` as post, `luminance/oneRecord` as oneRecord }} from plugins\n\nfunction go(): <boolean> {{\n  usd = {call}\n  return usd >= 1000000\n}}\n"
-    );
+fn checked(source: &str) -> Checked {
     let catalog = CatalogSnapshot::load(FOUR_INPUTS).unwrap();
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    let found = check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    let found = check_source(source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
     Checked { fixes: found.iter().map(|d| d.fix.clone()).collect(), said: found.into_iter().map(|d| (d.code.clone(), d.is_error(), d.message)).collect() }
+}
+
+fn check(call: &str) -> Checked {
+    checked(&format!("{IMPORTS}\nfunction go({RATE}): <boolean> {{\n  usd = {call}\n  return usd >= 1000000\n}}\n"))
 }
 
 fn said(code: &str, message: &str) -> (String, bool, String) {
@@ -48,18 +71,140 @@ fn said(code: &str, message: &str) -> (String, bool, String) {
 
 const FOUR: &str = "'convert' takes 4 arguments by position (amount, base, target, date)";
 
+fn record_said(written: &str) -> (String, bool, String) {
+    said("MOV_THROUGH_ARG_MISSING", &format!("{FOUR}, got 1, a record — write it by position: {written}"))
+}
+
+const BY_NAME: &str = "convert(amount, base, target, date)";
+
+/// Each place a plugin's call is written: a statement, inside a larger
+/// expression, a `through [ … ]` stage, a listen's filter, a wait's WHERE.
+fn places(call: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("statement", format!("{IMPORTS}function go({RATE}): <boolean> {{\n  usd = {call}\n  return usd >= 5\n}}\n")),
+        ("expression", format!("{IMPORTS}function go({RATE}): <boolean> {{\n  return {call} >= 5\n}}\n")),
+        ("stage", format!("{IMPORTS}function go(u: <text>, {RATE}) {{\n  found = extract from [u] {{\n    name: \"the name\"\n  }} through [{call}] {{\n    detail: \"more\"\n  }}\n  return found\n}}\n")),
+        ("filter", format!("{IMPORTS}listen to co-[o:Orders WHERE {call} >= 5]-> fire f\n")),
+        ("where", format!("{IMPORTS}function go(p: <co-[:Order]->>) {{\n  x = await new p-[i:Items WHERE {call} >= 5]->\n  return x.Note\n}}\n")),
+    ]
+}
+
+/// What a place says of a plugin's count and of its arguments' types: what
+/// it says of anything else (a stage's keyword retired, a clock read in a
+/// WHERE, a call that reads nothing of the record it filters) is another
+/// rule's.
+fn about_the_call(source: &str) -> Said {
+    const ABOUT: [&str; 3] = ["MOV_THROUGH_ARG_MISSING", "MOV_THROUGH_BAD_ARG", "MOV_CALL_ARG_TYPE"];
+    checked(source).said.into_iter().filter(|(code, _, _)| ABOUT.contains(&code.as_str())).collect()
+}
+
+/// `call` written in every place says exactly `expected` of the call.
+fn said_everywhere(call: &str, expected: &Said) {
+    for (place, source) in places(call) {
+        assert_eq!(&about_the_call(&source), expected, "{place}:\n{source}");
+    }
+}
+
+const REPORT: &str = "convert({ amount: 100, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })";
+
 #[test]
 fn the_report_gives_one_diagnostic() {
-    let found = check("convert({ amount: 100, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })");
-    assert_eq!(found.said, vec![said("MOV_THROUGH_ARG_MISSING", &format!("{FOUR}, got 1, a record — write it by position: convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))"))]);
+    let found = check(REPORT);
+    assert_eq!(found.said, vec![record_said("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))")]);
     assert_eq!(found.fixes, vec![None], "the call is shown in the text, not offered as a rewrite");
+}
+
+#[test]
+fn the_report_reads_the_same_wherever_the_call_is_written() {
+    said_everywhere(REPORT, &vec![record_said("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))")]);
+}
+
+#[test]
+fn a_key_written_as_a_string_is_the_key_written_bare() {
+    let call = "convert({ \"amount\": 100, \"base\": \"PLN\", \"target\": \"USD\", \"date\": Date.today(\"UTC\") })";
+    assert_eq!(check(call).said, vec![record_said("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))")]);
+    said_everywhere(call, &vec![record_said("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))")]);
+}
+
+#[test]
+fn a_spread_shows_the_names() {
+    assert_eq!(check("convert({ ...r })").said, vec![record_said(BY_NAME)]);
+    said_everywhere("convert({ ...{ amount: 1 } })", &vec![record_said(BY_NAME)]);
+}
+
+/// A function handed a record value where it takes a number says the count,
+/// the parameters missing and the type (`'conv' takes 4 arguments, got 1`,
+/// `'conv' is missing arguments …`, `'conv' expects number for 'amount'`). A plugin says the one thing that is
+/// wrong, as for a record written in place: the record is its inputs.
+#[test]
+fn a_record_through_a_name_is_told_as_a_record() {
+    assert_eq!(check("convert(r)").said, vec![record_said(BY_NAME)]);
+    for (place, source) in places("convert(r)").into_iter().filter(|(place, _)| matches!(*place, "statement" | "expression" | "stage")) {
+        assert_eq!(about_the_call(&source), vec![record_said(BY_NAME)], "{place}");
+    }
+}
+
+#[test]
+fn a_function_handed_a_record_through_a_name_still_says_its_count_its_missing_and_the_type() {
+    let found = checked("function conv(amount: <number>, base: <text>, target: <text>, date: <date>): <number> {\n  return amount\n}\n\nfunction go(r: <{ amount: number }>): <number> {\n  return conv(r)\n}\n");
+    let codes: Vec<&str> = found.said.iter().map(|(code, _, _)| code.as_str()).collect();
+    assert_eq!(codes, ["MOV_CALL_ARITY", "MOV_CALL_ARG_MISSING", "MOV_CALL_ARG_TYPE"], "{:?}", found.said);
+    assert_eq!(found.said[0].2, "'conv' takes 4 arguments, got 1");
 }
 
 #[test]
 fn a_record_with_other_keys_shows_the_names() {
     let found = check("convert({ amount: 100, rate: 2 })");
-    assert_eq!(found.said, vec![said("MOV_THROUGH_ARG_MISSING", &format!("{FOUR}, got 1, a record — write it by position: convert(amount, base, target, date)"))]);
+    assert_eq!(found.said, vec![record_said(BY_NAME)]);
     assert_eq!(found.fixes, vec![None]);
+}
+
+#[test]
+fn a_record_missing_a_member_shows_the_names() {
+    assert_eq!(check("convert({ amount: 100, base: \"PLN\", target: \"USD\" })").said, vec![record_said(BY_NAME)]);
+}
+
+#[test]
+fn a_record_with_a_key_twice_shows_the_names() {
+    let found = check("convert({ amount: 100, amount: 5, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })");
+    assert!(found.said.contains(&record_said(BY_NAME)), "{:?}", found.said);
+    assert_eq!(found.said.iter().filter(|(code, _, _)| code.starts_with("MOV_THROUGH")).count(), 1, "{:?}", found.said);
+}
+
+#[test]
+fn the_call_by_position_takes_the_inputs_order_not_the_records() {
+    let found = check("convert({ date: Date.today(\"UTC\"), target: \"USD\", amount: 100, base: \"PLN\" })");
+    assert_eq!(found.said, vec![record_said("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"))")]);
+}
+
+#[test]
+fn each_member_is_shown_as_written() {
+    let comma = check("convert({ amount: 100, base: Text.concat(\"P\", \"LN\"), target: \"USD\", date: Date.today(\"UTC\") })");
+    assert_eq!(comma.said, vec![record_said("convert(100, Text.concat(\"P\", \"LN\"), \"USD\", Date.today(\"UTC\"))")]);
+    let nested = check("convert({ amount: { n: 1, m: 2 }, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })");
+    assert_eq!(nested.said, vec![record_said("convert({ n: 1, m: 2 }, \"PLN\", \"USD\", Date.today(\"UTC\"))")]);
+    let quote = check("convert({ amount: 100, base: \"P\\\"LN\", target: \"USD\", date: Date.today(\"UTC\") })");
+    assert_eq!(quote.said, vec![record_said("convert(100, \"P\\\"LN\", \"USD\", Date.today(\"UTC\"))")]);
+    let newline = check("convert({ amount: 100, base: \"P\\nLN\", target: \"USD\", date: Date.today(\"UTC\") })");
+    assert_eq!(newline.said, vec![record_said("convert(100, \"P\\nLN\", \"USD\", Date.today(\"UTC\"))")]);
+}
+
+#[test]
+fn a_member_written_over_several_lines_shows_the_names() {
+    let found = check("convert({ amount: 100, base: Text.concat(\n    \"P\",\n    \"LN\"), target: \"USD\", date: Date.today(\"UTC\") })");
+    assert_eq!(found.said, vec![record_said(BY_NAME)]);
+}
+
+/// The call by position is shown up to 200 characters; past that, with the
+/// inputs' names.
+#[test]
+fn a_long_call_by_position_shows_the_names() {
+    let shown = |base_len: usize| format!("convert(100, \"{}\", \"USD\", Date.today(\"UTC\"))", "P".repeat(base_len));
+    let at_most = 200 - shown(0).chars().count();
+    let call = |base_len: usize| format!("convert({{ amount: 100, base: \"{}\", target: \"USD\", date: Date.today(\"UTC\") }})", "P".repeat(base_len));
+    assert_eq!(shown(at_most).chars().count(), 200);
+    assert_eq!(check(&call(at_most)).said, vec![record_said(&shown(at_most))]);
+    assert_eq!(check(&call(at_most + 1)).said, vec![record_said(BY_NAME)]);
 }
 
 #[test]
@@ -79,10 +224,28 @@ fn too_many_is_one_diagnostic() {
 }
 
 #[test]
+fn a_through_stage_counts_in_the_same_words() {
+    let stage = |call: &str| about_the_call(&places(call).into_iter().find(|(place, _)| *place == "stage").unwrap().1);
+    assert_eq!(stage("convert(100, \"PLN\")"), vec![said("MOV_THROUGH_ARG_MISSING", &format!("{FOUR}, got 2. It is missing 'target', 'date'"))]);
+    assert_eq!(stage("convert(100, \"PLN\", \"USD\", Date.today(\"UTC\"), 5)"), vec![said("MOV_THROUGH_BAD_ARG", &format!("{FOUR}, got 5"))]);
+    assert_eq!(stage("rounded(1.5, { places: 1 }, 3)"), vec![said("MOV_THROUGH_BAD_ARG", "'rounded' takes 1 argument by position (amount), then its settings as one record, got 3")]);
+}
+
+#[test]
 fn a_plugin_with_settings_says_so_when_given_too_many() {
     let found = check("rounded(1.5, { places: 1 }, 3)");
     assert_eq!(found.said, vec![said("MOV_THROUGH_BAD_ARG", "'rounded' takes 1 argument by position (amount), then its settings as one record, got 3")]);
     assert_eq!(check("rounded(1.5, { places: 1 })").said, Said::new());
+}
+
+/// A call inside a listen's filter or a wait's WHERE takes no settings
+/// record, so its count says nothing of one.
+#[test]
+fn a_call_in_a_where_counts_no_settings_record() {
+    let expected = vec![said("MOV_THROUGH_BAD_ARG", "'rounded' takes 1 argument by position (amount), got 2")];
+    for (place, source) in places("rounded(1.5, { places: 1 })").into_iter().filter(|(place, _)| matches!(*place, "filter" | "where")) {
+        assert_eq!(about_the_call(&source), expected, "{place}");
+    }
 }
 
 #[test]
@@ -106,4 +269,18 @@ fn a_record_for_the_first_of_several_structured_inputs_is_that_argument() {
 #[test]
 fn a_record_for_the_owners_pattern_is_its_argument() {
     assert_eq!(check("oneRecord({ amount: 100, base: \"PLN\", target: \"USD\", date: Date.today(\"UTC\") })").said, Said::new());
+}
+
+/// An input declared as open data, as a record type, as the record a module
+/// built with the kit declares, or with no type: a record is its argument.
+#[test]
+fn a_record_is_the_argument_of_an_input_that_takes_one() {
+    for call in ["post({ a: 1 })", "oneRecord({ amount: 1, base: \"a\", target: \"b\", date: Date.today(\"UTC\") })", "kitRecord({ a: 1 })", "untyped({ a: 1 })"] {
+        assert_eq!(check(call).said, Said::new(), "{call}");
+    }
+    for (callee, call) in [("send", "send({ a: 1 })"), ("shapedThenText", "shapedThenText({ amount: 1 })"), ("kitThenText", "kitThenText({ a: 1 })"), ("untypedThenText", "untypedThenText({ a: 1 })")] {
+        let first = if callee == "send" { "payload" } else { "input" };
+        let expected = said("MOV_THROUGH_ARG_MISSING", &format!("'{callee}' takes 2 arguments by position ({first}, to), got 1. It is missing 'to'"));
+        assert_eq!(check(call).said, vec![expected], "{call}");
+    }
 }

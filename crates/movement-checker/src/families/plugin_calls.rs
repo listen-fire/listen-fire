@@ -136,13 +136,21 @@ fn answered_or_none(callee: &str, fields: &movement_parser::catalog::types::JsMa
 /// a plain call's argument meets, once the typing is done
 /// (`judge_plugin_args`); the call's value is the output the plugin declares.
 pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, (callee, spec): (&str, &PluginSpec), (args, operands): (&[Expression], &[Option<Ty>]), position: Option<&Position>) -> Option<Ty> {
-    let params = spec.positional_params(PluginCallSite::Plain);
-    if let Some(problem) = spec.count_problem(PluginCallSite::Plain, (operands.len(), false, &[])) {
+    let site = PluginCallSite::Expression;
+    let params = spec.positional_params(site);
+    if let ([written], [ty]) = (args, operands) {
+        let members = typing.lone_record_written(written);
+        if let Some(message) = record_for_positions(callee, (spec, site), &LoneArg { written, ty: ty.as_ref(), members: members.as_deref() }) {
+            typing.report(codes::THROUGH_ARG_MISSING, message);
+            return plugin_output_type(callee, spec);
+        }
+    }
+    if let Some(problem) = spec.count_problem(site, (operands.len(), false, &[])) {
         let code = match problem.count {
             PluginCount::TooFew { .. } => codes::THROUGH_ARG_MISSING,
             PluginCount::TooMany => codes::THROUGH_BAD_ARG,
         };
-        typing.report(code, spec.count_message(callee, PluginCallSite::Plain, &problem));
+        typing.report(code, spec.count_message(callee, site, &problem));
     }
     for ((param, value), arg) in params.iter().zip(operands).zip(args) {
         let pending = PendingPluginArg {
@@ -156,6 +164,11 @@ pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, (callee, spec)
         };
         typing.plugin_args.push(pending);
     }
+    plugin_output_type(callee, spec)
+}
+
+/// The value a plugin called inside an expression hands back: the output it declares.
+fn plugin_output_type(callee: &str, spec: &PluginSpec) -> Option<Ty> {
     match spec.output.as_ref()? {
         PluginOutput::Value { type_ } => Some(Ty::from_schema(type_)),
         PluginOutput::Record { fields, maybe_absent: false } => Some(Ty::record(Some(found(callee, fields)))),
@@ -229,7 +242,7 @@ impl Checker<'_> {
             let at = first.span().start;
             self.named_orders.insert((at.line, at.col), plugin_arg_order(&spec, PluginCallSite::Plain));
         }
-        if self.report_record_for_positions(call, &spec) {
+        if self.report_record_for_positions(call, &spec, scope) {
             return None;
         }
         let bound = spec.bind_args(PluginCallSite::Plain, &call.args);
@@ -256,22 +269,25 @@ impl Checker<'_> {
         self.report(code, spec.count_message(callee, site, problem), span);
     }
 
-    /// One record handed where a plugin takes several inputs by position and
-    /// the first takes no record: the call counted as a function's is, with
-    /// the call by position in the text and no rewrite offered (rewrite as
-    /// little as possible automatically). The only report for such a call.
-    /// Whether it fired.
-    fn report_record_for_positions(&mut self, call: &CallStatement, spec: &PluginSpec) -> bool {
-        let [only] = call.args.as_slice() else { return false };
-        let params = spec.positional_params(PluginCallSite::Plain);
-        let Some(first) = params.first().filter(|_| params.len() > 1) else { return false };
-        let declared = spec.arg_types.as_ref().and_then(|types| types.0.get(*first));
-        if only.name().is_some() || takes_a_record(declared) {
-            return false;
-        }
-        let Some(members) = movement_parser::catalog::plugin_args::record_members(only) else { return false };
-        let written = spec.written_by_position(&call.callee, PluginCallSite::Plain, &members);
-        self.report(codes::THROUGH_ARG_MISSING, format!("{}, a record — write it by position: {written}", spec.arity_message(&call.callee, PluginCallSite::Plain, 1)), call.span);
+    /// `record_for_positions` for a plain call: its one argument written by
+    /// position, read and typed where it is written. Whether it fired.
+    fn report_record_for_positions(&mut self, call: &CallStatement, spec: &PluginSpec, scope: crate::scope::ScopeId) -> bool {
+        let [CallArg::Expr { name: None, expr }] = call.args.as_slice() else { return false };
+        self.report_lone_record(&call.callee, (spec, PluginCallSite::Plain), (expr, scope), call.span)
+    }
+
+    /// `record_for_positions` for the one argument written in `slot`,
+    /// reported at `span`. Whether it fired.
+    pub(crate) fn report_lone_record(&mut self, callee: &str, (spec, site): (&PluginSpec, PluginCallSite), (slot, scope): (&movement_parser::ast::ExprSlot, crate::scope::ScopeId), span: Span) -> bool {
+        let Some(written) = self.slot_expression(slot, scope) else { return false };
+        let ty = {
+            let env = self.typing_env(scope);
+            crate::types::Typing::new(&env, slot.span).infer(&written)
+        };
+        let members = movement_parser::catalog::plugin_args::record_member_texts(&slot.raw);
+        let lone = LoneArg { written: &written, ty: ty.as_ref(), members: members.as_deref() };
+        let Some(message) = record_for_positions(callee, (spec, site), &lone) else { return false };
+        self.report(codes::THROUGH_ARG_MISSING, message, span);
         true
     }
 
@@ -623,6 +639,58 @@ fn file_below_whole(ty: Option<&Ty>) -> Option<HeldHandle> {
         Ty::File => None,
         _ => crate::types::field::handle_within(Some(ty), &HandleKinds { record: true, file: false }.walk()),
     }
+}
+
+/// The one argument of a plugin's call, written by position, as
+/// `record_for_positions` reads it: the expression, its type, and each
+/// member's text as written where it is a record literal with no spread.
+pub(crate) struct LoneArg<'a> {
+    pub written: &'a Expression,
+    pub ty: Option<&'a Ty>,
+    pub members: Option<&'a [(String, String)]>,
+}
+
+/// The longest call by position a message shows; a longer one is shown with
+/// the inputs' names.
+const CALL_SHOWN_AT_MOST: usize = 200;
+
+/// The one judgement, wherever a plugin is called (a statement, inside an
+/// expression, a `through [ … ]` stage), of one record handed where a
+/// plugin takes several inputs by position and the first takes no record:
+/// the call counted as a function's is, then the call by position (no
+/// rewrite is offered: an author or an agent writes it). A record written in
+/// place, or a value whose type is a record. The message, where it fires;
+/// the only one for that call.
+pub(crate) fn record_for_positions(callee: &str, (spec, site): (&PluginSpec, PluginCallSite), lone: &LoneArg) -> Option<String> {
+    let params = spec.positional_params(site);
+    let first = params.first().filter(|_| params.len() > 1)?;
+    if takes_a_record(spec.arg_types.as_ref().and_then(|types| types.0.get(*first))) {
+        return None;
+    }
+    let entries = match lone.written {
+        Expression::Object { entries } => Some(entries),
+        _ if lone.ty.is_some_and(is_a_record) => None,
+        _ => return None,
+    };
+    let by_position = entries.and_then(|entries| values_by_position(&params, entries, lone.members?)).map(|values| format!("{callee}({})", values.join(", ")));
+    let written = by_position.filter(|call| call.chars().count() <= CALL_SHOWN_AT_MOST && !call.contains('\n')).unwrap_or_else(|| format!("{callee}({})", params.join(", ")));
+    Some(format!("{}, a record — write it by position: {written}", spec.arity_message(callee, site, 1)))
+}
+
+/// Each positional input's value as written, in the inputs' order, where the
+/// record's keys are exactly those inputs, each once, and it has no spread.
+fn values_by_position<'m>(params: &[&str], entries: &[movement_parser::lowering::expression::ObjectMember], members: &'m [(String, String)]) -> Option<Vec<&'m str>> {
+    use movement_parser::lowering::expression::ObjectMember;
+    let keys: Option<Vec<&str>> = entries.iter().map(|entry| if let ObjectMember::Entry { key, .. } = entry { Some(key.as_str()) } else { None }).collect();
+    let keys = keys?;
+    let written: Vec<&str> = members.iter().map(|(key, _)| key.as_str()).collect();
+    let exact = keys == written && keys.len() == params.len() && params.iter().all(|param| keys.iter().filter(|key| *key == param).count() == 1);
+    exact.then(|| params.iter().filter_map(|param| members.iter().find(|(key, _)| key == param).map(|(_, text)| text.as_str())).collect())
+}
+
+/// A value whose type is a record: a record value (`{ … }`) or a record of a system.
+fn is_a_record(ty: &Ty) -> bool {
+    matches!(strip_absent(&unbranded(ty)), Ty::Dict { .. } | Ty::Record(_) | Ty::HeldRecord(_))
 }
 
 /// An input that takes a record as its whole argument: structured data, no

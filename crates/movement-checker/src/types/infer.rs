@@ -311,6 +311,10 @@ pub struct Typing<'a> {
     /// filter, a wait's WHERE), for the checker to hold to what the plugin
     /// declares by the routine a plain call's argument meets.
     pub(crate) plugin_args: Vec<crate::families::plugin_calls::PendingPluginArg>,
+    /// Each record literal the text typed hands a call as its only argument,
+    /// its members as written (`lone_record_arguments`): what a message
+    /// about a plugin's call shows of it. Empty where the text is not known.
+    pub(crate) lone_records: Vec<movement_parser::catalog::plugin_args::MemberTexts>,
     /// The record a seeded typing reads bare fields off (`TypingSeed`).
     seeded_position: Option<Position>,
 }
@@ -400,8 +404,23 @@ impl<'a> Typing<'a> {
             written: None,
             hoisted: HashMap::new(),
             plugin_args: Vec::new(),
+            lone_records: Vec::new(),
             seeded_position: None,
         }
+    }
+
+    /// The members as written of the record literal `written`, where the text
+    /// typed holds one record with its keys in that order, or several that
+    /// read the same.
+    pub(crate) fn lone_record_written(&self, written: &Expression) -> Option<movement_parser::catalog::plugin_args::MemberTexts> {
+        let Expression::Object { entries } = written else { return None };
+        let keys: Vec<&str> = entries.iter().map(|entry| match entry {
+            movement_parser::lowering::expression::ObjectMember::Entry { key, .. } => Some(key.as_str()),
+            movement_parser::lowering::expression::ObjectMember::Spread(_) => None,
+        }).collect::<Option<_>>()?;
+        let mut alike = self.lone_records.iter().filter(|members| members.iter().map(|(key, _)| key.as_str()).eq(keys.iter().copied()));
+        let first = alike.next()?;
+        alike.all(|other| other == first).then(|| first.clone())
     }
 
     /// What this typing knows at this point of the expression, read off
