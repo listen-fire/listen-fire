@@ -724,20 +724,20 @@ function writeSideBySideCalls(dir: string, arms: number, options: string, first 
     ...Array.from({ length: arms - 1 }, (_, arm) => ['  }, () => {', `    return greeter.greet("company ${arm + 2}")`]).flat(),
     `  }${options === '' ? '' : `, ${options}`})`,
   ]);
-  writeFileSync(
-    join(dir, 'externals/greeter/greeter.ts'),
-    readFileSync(join(dir, 'externals/greeter/greeter.ts'), 'utf8').replace(
-      /invokePlugin: async \(\{ config \}[^]*?\n    \},\n/,
-      `invokePlugin: async ({ config }: { config: Record<string, unknown> }) => {
-      if (config.name === 'fail') throw new Error('the first greeting failed');
-      if (config.name === 'quick') return { text: 'a quick greeting' };
-      await ctx.models.chat({ label: 'greeter.greet', system: 'You write welcome lines.', userMessage: 'Greet ' + String(config.name) });
-      await new Promise((later) => setTimeout(later, 300));
-      return { text: 'a late greeting' };
-    },
-`,
-    ),
-  );
+  answersWith(dir, [
+    "if (config.name === 'fail') throw new Error('the first greeting failed');",
+    "if (config.name === 'quick') return { text: 'a quick greeting' };",
+    "await ctx.models.chat({ label: 'greeter.greet', system: 'You write welcome lines.', userMessage: 'Greet ' + String(config.name) });",
+    'await new Promise((later) => setTimeout(later, 300));',
+    "return { text: 'a late greeting' };",
+  ]);
+}
+
+// The plugin `writeBillingThenFailingPlugin` wrote, its `invokePlugin` body replaced by `body`.
+function answersWith(dir: string, body: string[]): void {
+  const file = join(dir, 'externals/greeter/greeter.ts');
+  const invoke = `invokePlugin: async ({ config }: { config: Record<string, unknown> }) => {\n${body.map((line) => `      ${line}\n`).join('')}    },\n`;
+  writeFileSync(file, readFileSync(file, 'utf8').replace(/invokePlugin: async \(\{ config \}[^]*?\n    \},\n/, invoke));
 }
 
 for (const arms of [2, 3]) {
@@ -766,6 +766,26 @@ test('listen-fire run: a race won while a priced arm is in flight is charged tha
   const shown = await shownRun(dir, run.out, 'greeted:greet_it');
   assert.equal(shown.json.status, 'completed', run.out);
   assert.equal(shown.json.costMicrodollars, 2500);
+});
+
+// A plugin that answers its own cost and then something its host cannot keep: a file with no bytes, or files
+// beside a `data` that is no object. The call fails with why, and its cost reaches the engine's ledger with
+// that failure, so the run fails with it and is charged the cost, the two accounts in agreement.
+test('listen-fire run: a plugin whose answered files cannot be kept fails with why, and its own cost is charged', async () => {
+  const file = "{ name: 'a.txt', contentType: 'text/plain', base64: 'aGk=' }";
+  for (const [answer, why] of [
+    [`{ text: 't', costMicrodollars: 700, files: { doc: { name: 'a.txt' } } }`, /plugin "@acme\/greeter\/greet": `files\.doc` has no base64 bytes/],
+    [`{ text: 't', costMicrodollars: 700, data: 'no object', files: { doc: ${file} } }`, /plugin "@acme\/greeter\/greet": `data` is not an object, so it cannot carry the files it made/],
+  ] as const) {
+    const dir = project();
+    withModelsModule(dir);
+    writeBillingThenFailingPlugin(dir, ['  write crm-[:Company]-> { Name: greeter.greet(company.Name) }']);
+    answersWith(dir, [`return ${answer};`]);
+    const run = await lfAsync(dir, 'run', '--event', 'events/company_created.json');
+    assert.match(run.out, why, run.out);
+    assert.doesNotMatch(run.out, /the Rust engine reports spending/);
+    assert.deepEqual(runsOf(dir), [{ status: 'failed', spent: 700 }], run.out);
+  }
 });
 
 // `check` reads the project's externals before it looks at the models role, so an external entry that
