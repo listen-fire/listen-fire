@@ -1364,34 +1364,48 @@ impl<'a> Typing<'a> {
     /// through it with `?.`.
     fn read_dict_member(&mut self, held: &Ty, member: &Expression, subject: &str, read: DictRead) -> Option<Option<Ty>> {
         let DictRead { within, optional } = read;
-        let Ty::Dict { of, shape } = strip_absent(held) else { return None };
+        let dicts = dict_members(held)?;
         let (key, member_steps, member_expression, member_optional) = match member {
             Expression::Property { property_type_id, .. } => (property_type_id.clone(), None, None, false),
             Expression::Traverse { alias_root: Some(root), steps, expression, optional } => (root.clone(), Some(steps.as_slice()), Some(&**expression), *optional),
             _ => return None,
         };
-        if within && shape.as_ref().is_some_and(|s| !s.contains_key(&key)) {
+        let lacks = |shape: &DictShape| shape.as_ref().is_some_and(|s| !s.contains_key(&key));
+        if within && dicts.iter().all(|(_, shape)| lacks(shape)) {
             return None;
         }
         if is_maybe_absent(Some(held)) && !optional {
             crate::families::walks::report_read_through_absent(self, subject, &key);
         }
-        let known: Option<Ty> = match shape {
-            None => Some((**of).clone()),
-            Some(shape) => shape.get(&key).cloned().flatten(),
+        // Read off each member of a union of records, as TypeScript reads
+        // it: a member that lacks the key contributes absence, as a record
+        // whose keys are not known does.
+        let read_off = |(of, shape): &(Rc<Ty>, DictShape)| -> Option<Ty> {
+            match shape {
+                None => Some(maybe_absent((**of).clone())),
+                Some(shape) => match shape.get(&key) {
+                    None => Some(Ty::Absent),
+                    Some(slot) => slot.clone(),
+                },
+            }
         };
-        let nested = member_steps.is_some_and(|s| s.is_empty()) && known.as_ref().is_some_and(|k| is_dict(strip_absent(k)));
-        let ty = match shape {
-            None => Some(maybe_absent((**of).clone())),
-            Some(shape) => match shape.get(&key) {
-                None => {
-                    let keys: Vec<String> = shape.keys().cloned().collect();
-                    crate::families::values::unknown_dict_key(self, &key, &keys);
-                    None
+        let ty = if dicts.iter().all(|(_, shape)| lacks(shape)) {
+            let mut keys: Vec<String> = Vec::new();
+            for key in dicts.iter().filter_map(|(_, shape)| shape.as_ref()).flat_map(|shape| shape.keys()) {
+                if !keys.contains(key) {
+                    keys.push(key.clone());
                 }
-                Some(slot) => slot.clone(),
-            },
+            }
+            crate::families::values::unknown_dict_key(self, &key, &keys);
+            None
+        } else if let [one] = dicts.as_slice() {
+            read_off(one)
+        } else {
+            let read: Option<Vec<Ty>> = dicts.iter().map(read_off).collect();
+            read.and_then(|read| value_union(&read))
         };
+        let known: Option<Ty> = ty.as_ref().map(|ty| strip_absent(ty).clone());
+        let nested = member_steps.is_some_and(|s| s.is_empty()) && known.as_ref().is_some_and(|k| dict_members(k).is_some());
         let (Some(steps), Some(expression)) = (member_steps, member_expression) else { return Some(ty) };
         // Refused for what the member is, before whether it is there: `?.`
         // would not make the read one.

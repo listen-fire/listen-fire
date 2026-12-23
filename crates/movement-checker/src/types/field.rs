@@ -567,6 +567,22 @@ pub fn is_dict(ty: &Ty) -> bool {
     matches!(ty, Ty::Dict { .. })
 }
 
+/// A record value's keys and their types, as a literal wrote them.
+pub type DictShape = Option<Rc<JsMap<Option<Ty>>>>;
+
+/// What each record value of `ty` holds, absence peeled: the one record, or
+/// every member of a union of records. `None` for anything else.
+pub fn dict_members(ty: &Ty) -> Option<Vec<(Rc<Ty>, DictShape)>> {
+    let one = |ty: &Ty| match ty {
+        Ty::Dict { of, shape } => Some((of.clone(), shape.clone())),
+        _ => None,
+    };
+    match strip_absent(ty) {
+        Ty::Union(members) => members.iter().map(one).collect(),
+        present => one(present).map(|dict| vec![dict]),
+    }
+}
+
 pub fn is_tuple(ty: &Ty) -> bool {
     matches!(ty, Ty::Tuple { .. })
 }

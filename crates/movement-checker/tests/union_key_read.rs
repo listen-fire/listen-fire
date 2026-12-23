@@ -1,0 +1,70 @@
+//! A key read off a union of record values is read off each member, as
+//! TypeScript reads it: a key every member has is the union of its types; a
+//! key some member lacks may be absent (that member contributes absence), as
+//! a key read off a record whose keys are not all known may be; a key no
+//! member has is refused as it is for one record. Absence is narrowed the
+//! ordinary way (a check for it, `??`).
+
+#[path = "support/sides.rs"]
+mod sides;
+
+use movement_checker::CheckOptions;
+use movement_parser::catalog::types::CatalogSnapshot;
+
+fn errors(body: &str) -> Vec<String> {
+    let source = format!("function g(n: <number>): <number> {{\n{body}\n  return 1\n}}\n");
+    let catalog = CatalogSnapshot::load(r#"{"adapters":{},"credentials":{},"plugins":{}}"#).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    sides::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| format!("{} {}", d.code, d.message)).collect()
+}
+
+fn one(told: Vec<String>, code: &str) -> String {
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with(code), "{told:?}");
+    told.into_iter().next().unwrap_or_default()
+}
+
+const TWO: &str = "  x = n > 1 ? { a: 1 } : { a: 1, b: 2 }\n";
+const THREE: &str = "  x = n > 1 ? { a: 1 } : n > 2 ? { a: 1, b: 2 } : { a: 3, b: 4, c: \"t\" }\n";
+/// A list of records of differing keys, whose members' types share no one type, holds their union.
+const LISTED: &str = "  xs = [{ a: 1 }, { a: 1, b: 2 }, { a: 3, c: \"t\" }]\n";
+
+#[test]
+fn a_key_a_member_lacks_may_be_absent() {
+    for union in [TWO, THREE] {
+        let told = one(errors(&format!("{union}  y: <number> = x.b")), "MOV_BINDING_TYPE");
+        assert!(told.contains("may be absent"), "{told}");
+    }
+    let told = one(errors(&format!("{LISTED}  y: <number[]> = map(xs, (x) => x.b)")), "MOV_BINDING_TYPE");
+    assert!(told.contains("may be absent"), "{told}");
+}
+
+#[test]
+fn a_key_every_member_has_reads_as_the_union_of_its_types() {
+    for union in [TWO, THREE] {
+        assert_eq!(errors(&format!("{union}  y: <number> = x.a")), Vec::<String>::new(), "{union}");
+    }
+    assert_eq!(errors(&format!("{LISTED}  y: <number[]> = map(xs, (x) => x.a)")), Vec::<String>::new());
+    let told = one(errors("  x = n > 1 ? { a: 1 } : { a: \"t\" }\n  y: <number> = x.a"), "MOV_BINDING_TYPE");
+    assert!(told.ends_with("but this is number | text"), "{told}");
+}
+
+#[test]
+fn a_key_no_member_has_is_refused_as_for_one_record() {
+    let alone = one(errors("  x = { a: 1 }\n  y = x.z"), "MOV_");
+    let code = alone.split(' ').next().unwrap_or_default().to_string();
+    for union in [TWO, THREE] {
+        one(errors(&format!("{union}  y = x.z")), &code);
+    }
+    one(errors(&format!("{LISTED}  y = map(xs, (x) => x.z)")), &code);
+}
+
+#[test]
+fn absence_of_a_key_a_member_lacks_narrows_the_ordinary_way() {
+    for union in [TWO, THREE] {
+        assert_eq!(errors(&format!("{union}  y: <number> = x.b ?? 0")), Vec::<String>::new(), "{union}");
+        assert_eq!(errors(&format!("{LISTED}  y: <number[]> = map(xs, (x) => x.b ?? 0)")), Vec::<String>::new());
+        assert_eq!(errors(&format!("{union}  b = x.b\n  if (b == null) {{\n    return 0\n  }}\n  y: <number> = b")), Vec::<String>::new(), "{union}");
+    }
+}
+
