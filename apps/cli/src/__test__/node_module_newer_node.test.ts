@@ -69,3 +69,19 @@ test('a module whose range starts above node 26 is refused by name', { skip: SKI
   assert.match(refused.out, /@acme\/doc 1\.0\.0 runs on node >=27, and this machine has v26\.14\.0, older than that range admits\. Install a newer node, then run the command again\. Nothing was added\. \(NODE_MODULE_NODE_MISSING\)/);
   assert.equal(existsSync(join(at.dir, 'lf-modules', 'ocr=@acme')), false);
 });
+
+test('a start on a node below the module\'s floor is refused by name, as an add is', { skip: SKIP }, async () => {
+  const { at, env } = await onNode26('>=26');
+  const added = await run(at, ['add', 'ocr=@acme/doc', '--yes'], env);
+  assert.equal(added.code, 0, added.out);
+  writeFileSync(join(at.dir, 'lf.yaml'), `${readFileSync(join(at.dir, 'lf.yaml'), 'utf8')}\ncore:\n  ocr: "@acme/doc"\n`);
+  const older = join(at.scratch, 'node-25');
+  mkdirSync(older);
+  writeFileSync(join(older, 'node'), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo v25.0.0; exit 0; fi\nexec ${JSON.stringify(TOOLS?.node)} "$@"\n`);
+  chmodSync(join(older, 'node'), 0o755);
+  const refused = await run(at, ['connect', 'ocr=@acme/doc', '--yes', '--setting', 'watermark=W'], { ...env, PATH: `${older}:${env.PATH}` });
+  assert.notEqual(refused.code, 0, refused.out);
+  assert.match(refused.out, /@acme\/doc 1\.0\.0 runs on node >=26, and this machine has v25\.0\.0, older than that range admits\. It was not started\./);
+  assert.match(refused.out, /NODE_MODULE_NODE_MISSING/);
+  assert.equal(existsSync(join(at.scratch, 'started.txt')), false);
+});
