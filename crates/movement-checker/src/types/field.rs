@@ -1834,11 +1834,12 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     {
         return field_assignable(of, target_of);
     }
-    // A list of records of values fits member by member, as one record does
-    // (`{ sku: text }[]` into `{ sku: text, note?: text }[]`); a member that
-    // may be absent fits only where the declared member may be.
+    // A list of records of values, or of lists of them, fits member by
+    // member, as one record does (`{ sku: text }[]` into
+    // `{ sku: text, note?: text }[]`); a member that may be absent fits only
+    // where the declared member may be.
     if let (Ty::List { of, .. }, Ty::List { of: target_of, .. }) = (source, target)
-        && matches!(&**target_of, Ty::Dict { .. })
+        && records_of_values_within(target_of)
         && !may_be_absent(of)
     {
         return field_assignable(of, target_of);
@@ -1878,6 +1879,15 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
         (_, Ty::Branded { .. }) => return false,
         (Ty::Branded { of, .. }, _) => return field_assignable(of, target),
         _ => {}
+    }
+    // A list written in place, of records of values, fits a declared list of
+    // them member by member, as a list of them does: records of two shapes
+    // are not first joined into one whose keys are data.
+    if let (Ty::Tuple { of, rest }, Ty::List { of: target_of, .. }) = (source, target)
+        && records_of_values_within(strip_absent(target_of))
+        && let Some(members) = tuple_members(of, rest.as_ref()).into_iter().collect::<Option<Vec<Ty>>>()
+    {
+        return members.iter().all(|member| field_assignable(member, target_of));
     }
     // A tuple fits as the list an argument and a return see it as: members
     // that share no type are a list of their union, never a fit for anything.
@@ -1941,6 +1951,15 @@ fn record_of_values_fits((source_of, given): (&Ty, Option<&JsMap<Option<Ty>>>), 
         (None, None) => field_assignable(source_of, target_of),
         // Keys that are data say nothing of the keys a declared record names.
         (None, Some(_)) => false,
+    }
+}
+
+/// A record of values, or a list of them at any depth.
+fn records_of_values_within(ty: &Ty) -> bool {
+    match ty {
+        Ty::Dict { .. } => true,
+        Ty::List { of, .. } => records_of_values_within(strip_absent(of)),
+        _ => false,
     }
 }
 

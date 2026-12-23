@@ -6,6 +6,9 @@
 //! function parameter declared `<json>` takes the same. A file, or a record
 //! of a connection, handed where plain data is taken stays refused.
 
+#[path = "support/sides.rs"]
+mod sides;
+
 use movement_checker::{CheckOptions, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
@@ -34,7 +37,13 @@ fn catalog() -> CatalogSnapshot {
 
 fn errors(source: &str) -> Vec<String> {
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    check_source(source, &catalog(), options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| format!("{} {}", d.code, d.message)).collect()
+    check_source(source, &catalog(), options)
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .filter(|d| d.is_error())
+        .inspect(|d| sides::sides_differ(&d.code, &d.message))
+        .map(|d| format!("{} {}", d.code, d.message))
+        .collect()
 }
 
 const PRELUDE: &str = "import { `@acme/rules` as r } from plugins\nimport { chat } from adapters\nc = connect chat\nfunction f(m: <c-[:Message]->>) {\n  return m.Name\n}\nfunction j(input: <json>): <boolean> {\n  return true\n}\n";

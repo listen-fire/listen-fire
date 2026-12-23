@@ -4,6 +4,9 @@
 //! Before 0.18.1 a right one was refused in words that printed the same type
 //! on both sides.
 
+#[path = "support/sides.rs"]
+mod sides;
+
 use movement_checker::{CheckOptions, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde_json::json;
@@ -25,28 +28,13 @@ fn catalog() -> CatalogSnapshot {
 /// The errors `source` is told, each as its code and its words.
 fn errors(source: &str) -> Vec<String> {
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    let told: Vec<String> = check_source(source, &catalog(), options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| format!("{} {}", d.code, d.message)).collect();
-    told.iter().for_each(|said| sides_differ(said));
-    told
-}
-
-/// A refusal that prints the type asked for and the type given never prints
-/// the same type twice.
-fn sides_differ(said: &str) {
-    let sides = [
-        (" expects ", ", but this argument is "),
-        (" is declared ", ", but this is "),
-        (" takes ", ", but the value given for it is "),
-    ];
-    for (asked, given) in sides {
-        let (Some(at), Some(then)) = (said.rfind(asked), said.rfind(given)) else { continue };
-        if at > then {
-            continue;
-        }
-        let asked_ty = said[at + asked.len()..then].split(" for '").next().unwrap_or_default().trim();
-        let given_ty = said[then + given.len()..].split(" — ").next().unwrap_or_default().trim();
-        assert_ne!(asked_ty, given_ty, "the same type on both sides: {said}");
-    }
+    check_source(source, &catalog(), options)
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .filter(|d| d.is_error())
+        .inspect(|d| sides::sides_differ(&d.code, &d.message))
+        .map(|d| format!("{} {}", d.code, d.message))
+        .collect()
 }
 
 const PRELUDE: &str = "import { `@acme/rules` as r } from plugins\n";
@@ -117,12 +105,14 @@ fn a_member_missing_a_key_or_holding_one_the_record_lacks_is_refused() {
         assert_eq!(told.len(), 1, "{told:?}");
         assert!(told[0].ends_with("but a member of this argument is missing the key 'qty'"), "{told:?}");
     }
-    // TypeScript's excess property check reaches a record literal inside a list literal, not one bound to a name.
+    // A member is a record below the value handed over: written in place
+    // (TypeScript's excess property check) or bound to a name (as 0.18.0
+    // refused it), it is refused for a key the declared record lacks.
     let [in_place, named, typed] = three_ways(LINE, "[{ sku: \"a\", qty: 1, qtty: 2 }]");
-    assert_eq!(in_place.len(), 1, "{in_place:?}");
-    assert!(in_place[0].contains("(argument 1), whose members have no key 'qtty'"), "{in_place:?}");
-    assert!(in_place[0].contains("'qty'"), "a near name is offered: {in_place:?}");
-    assert_eq!(named, Vec::<String>::new());
+    for told in [&in_place, &named] {
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].ends_with("(argument 1), whose members have no key 'qtty' — did you mean 'qty'?"), "{told:?}");
+    }
     assert_eq!(typed.len(), 1, "{typed:?}");
 }
 
