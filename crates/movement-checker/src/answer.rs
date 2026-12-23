@@ -244,7 +244,7 @@ pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: 
     let walks = crate::walk_list::function_walks(program, checker.walks.as_deref().unwrap_or_default());
     let bindings = checker.bindings_json();
     let functions = asked.functions.then(|| {
-        let rows = checker.story.as_deref().map(|recording| crate::story::movement_rows(&checker, recording, crate::story::Reach::Imports)).unwrap_or_default();
+        let rows = checker.story.as_deref().map(|recording| crate::story::movement_rows(&checker, recording, crate::story::Rows::FunctionList)).unwrap_or_default();
         let has_errors = diagnostics.iter().any(crate::Diagnostic::is_error);
         crate::functions::function_list(&checker, program, &rows, has_errors)
     });

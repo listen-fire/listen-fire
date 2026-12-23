@@ -768,7 +768,7 @@ impl<'w, 'c> Writer<'w, 'c> {
         let bodies: Vec<Json> =
             self.recording.bodies.iter().map(|b| json!({ "span": b.span, "kind": b.kind, "terminates": b.terminates })).collect();
         let shapes = self.shapes();
-        let rows = movement_rows(self.checker, self.recording, Reach::OwnFile);
+        let rows = movement_rows(self.checker, self.recording, Rows::Story);
         // Every scope the analysis names, each with its last binding per name.
         let mut scopes = Vec::new();
         let mut index = 0;
@@ -961,15 +961,16 @@ impl<'w, 'c> Writer<'w, 'c> {
     }
 }
 
-/// Whose functions the rows close over. The story's rows are the
-/// program's own: a call into another file leaves a row partial there, as
-/// 0.18.0 answers it, since a reader of the story (a fragment's refusal)
-/// acts on `partial`. The function list follows calls into every library
-/// checked.
+/// Who the rows are for. The story's are 0.18.0's: a call into another
+/// file leaves a row partial there, since a reader of the story (a
+/// fragment's refusal) acts on `partial`, and `suspend` is the checker's own
+/// inference. The function list's follow calls into every library checked,
+/// and count a wait written anywhere in the function's text, a closure's
+/// included, whether or not the closure is called, as a write is counted.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Reach {
-    OwnFile,
-    Imports,
+pub(crate) enum Rows {
+    Story,
+    FunctionList,
 }
 
 /// A function whose body the walk noted: the file it is written in (none
@@ -986,10 +987,10 @@ struct Function<'r> {
 /// checker's own inference. A connection or a function another file
 /// declares is named `path:name`, the file's path as the import writes it:
 /// a library connects its own systems, under names of its own.
-pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording, reach: Reach) -> std::collections::HashMap<SymbolId, Row> {
+pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording, rows_for: Rows) -> std::collections::HashMap<SymbolId, Row> {
     let file = checker.scopes.scope(ScopeId(0));
     let mut files: Vec<(Option<&str>, Vec<SymbolId>, &Recording)> = vec![(None, file.symbols.values().copied().collect(), recording)];
-    if reach == Reach::Imports {
+    if rows_for == Rows::FunctionList {
         for (path, symbols) in checker.imports.checked() {
             if let Some(recorded) = recording.libraries.get(path) {
                 files.push((Some(path), symbols.values().copied().collect(), recorded));
@@ -1043,9 +1044,10 @@ pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording, reach:
                 What::Refresh { touches, .. } => row.touch(Touch::Read, &connections(std::slice::from_ref(touches))),
                 What::Traversal(walk) | What::ValuePath(walk) if !walk.reads.is_empty() && !walk.steps.is_empty() => row.touch(Touch::Read, &connections(&walk.reads)),
                 What::Extract { .. } => row.ai = true,
-                What::Fire { callee, .. } => match reach {
-                    Reach::OwnFile => add(&mut row.fires, callee),
-                    Reach::Imports => match fired_name(checker, callee, node.scope) {
+                What::Await { .. } | What::Combinator { .. } if rows_for == Rows::FunctionList => row.suspend = true,
+                What::Fire { callee, .. } => match rows_for {
+                    Rows::Story => add(&mut row.fires, callee),
+                    Rows::FunctionList => match fired_name(checker, callee, node.scope) {
                         Some(name) => add(&mut row.fires, &name),
                         None => {
                             add(&mut row.fires, callee);

@@ -488,3 +488,16 @@ fn an_import_written_inside_a_function_is_followed() {
     let source = "function go(t: <text>) {\n  import { note } from \"lib/a\"\n  f = note\n  f(t)\n}\n";
     assert_eq!(effects(source, &libraries(), "go"), row(&["lib/a:crm"], &[], true));
 }
+
+// From the second review of the rule that an entry is complete only when
+// every call has a known target.
+
+#[test]
+fn a_wait_in_a_closure_written_in_place_counts_through_an_alias() {
+    let called = "function go() {\n  h = () => {\n    await sleep(1d)\n  }\n  g = h\n  g()\n}\n";
+    assert_eq!(effects(called, CURRENCY_CATALOG, "go")["suspends"], json!(true), "called through another name");
+    let mapped = "function go(xs: <text[]>) {\n  h = (x: <text>) => {\n    await sleep(1d)\n    return x\n  }\n  s = map(xs, h)\n}\n";
+    assert_eq!(effects(mapped, CURRENCY_CATALOG, "go")["suspends"], json!(true), "handed to map");
+    let never = "function go() {\n  h = () => {\n    await sleep(1d)\n  }\n}\n";
+    assert_eq!(effects(never, CURRENCY_CATALOG, "go")["suspends"], json!(true), "written in place and never called, as a write is counted");
+}
