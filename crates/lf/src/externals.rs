@@ -228,13 +228,24 @@ pub struct External {
 impl External {
     /// An installed module no settings file points at.
     fn of_installed(installed: Installed) -> External {
-        External { dir: installed.dir.clone(), manifest: ExternalManifest::of_component(&installed.external_name, &installed.name), installed: Some(installed) }
+        let mut manifest = ExternalManifest::of_component(&installed.external_name, &installed.name);
+        // A Node adapter or plugin says in its install entry how the host calls it and what it declares, as a settings file does.
+        if let Some(entry) = crate::node_start::install_entry_of(&installed) {
+            if matches!(entry.kind.as_str(), "adapter" | "plugin") {
+                manifest.kind = entry.kind;
+            }
+            manifest.auth = entry.auth;
+            manifest.webhook = entry.webhook;
+            manifest.capabilities = entry.capabilities;
+        }
+        External { dir: installed.dir.clone(), manifest, installed: Some(installed) }
     }
 
     /// How it runs, as `listen-fire connect` lists it.
     pub fn how(&self) -> String {
         if let Some(installed) = &self.installed {
-            return format!("component {} {}, installed in lf-modules", installed.name, installed.locked.version);
+            let kind = if crate::node_start::module_start(installed).is_some() { "Node module" } else { "component" };
+            return format!("{kind} {} {}, installed in lf-modules", installed.name, installed.locked.version);
         }
         match (&self.manifest.module, &self.manifest.component, &self.manifest.url) {
             (Some(module), _, _) => format!("module {module}"),
@@ -1411,6 +1422,9 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
     if let Some(url) = &external.manifest.url {
         return Ok(Reach::Url(url.clone()));
     }
+    if let Some(start) = external.installed.as_ref().and_then(crate::node_start::module_start) {
+        return node_module_reach(project, name, start);
+    }
     let base_url_override = install_field(install_of(credentials, name), BASE_URL_OVERRIDE_FIELD);
     if let Some(component) = &external.manifest.component {
         #[cfg(feature = "wasm")]
@@ -1437,13 +1451,7 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
             && own_env.keys().all(|k| crate::module_hosts::PER_MODULE_ENV.contains(&k.as_str()))
     });
     let token_key = if shareable { "shared".to_string() } else { format!("own:{name}") };
-    let host_token = crate::host_tokens::token_for(&token_key, asker)?;
-    let host_env: Vec<(String, String)> = [("PATH".to_string(), std::env::var("PATH").unwrap_or_default())]
-        .into_iter()
-        .chain(crate::remote_slots::browser_env())
-        .chain(crate::serve::externals_host_url().map(|url| ("LF_HOST_URL".to_string(), url.to_string())))
-        .chain([("LF_HOST_TOKEN".to_string(), host_token)])
-        .collect();
+    let host_env = host_env(&token_key, asker)?;
     let launch = |command_line: &[String], dir: &Path, env: Vec<(String, String)>| -> Result<Launch, String> {
         let (program, args) = command_line.split_first().ok_or_else(|| format!("external \"{name}\" has no command"))?;
         Ok(Launch { program: program.clone(), args: args.to_vec(), dir: dir.to_path_buf(), env, start_timeout: project.start_timeout, node: None })
@@ -1461,6 +1469,26 @@ fn reach(project: &Project, external: &External, credentials: &Credentials) -> R
     }
     let served = [serve, vec![module]].concat();
     Ok(Reach::Process(ModuleProcess::isolated(name, launch(&served, &external.dir, [host_env, own_env.into_iter().collect()].concat())?)))
+}
+
+/// What every process listen-fire starts for an external is given: the path, the browser's variables, the address
+/// of its doors and the token of its own at them.
+fn host_env(token_key: &str, asker: crate::host_tokens::Asker) -> Result<Vec<(String, String)>, String> {
+    let host_token = crate::host_tokens::token_for(token_key, asker)?;
+    Ok([("PATH".to_string(), std::env::var("PATH").unwrap_or_default())]
+        .into_iter()
+        .chain(crate::remote_slots::browser_env())
+        .chain(crate::serve::externals_host_url().map(|url| ("LF_HOST_URL".to_string(), url.to_string())))
+        .chain([("LF_HOST_TOKEN".to_string(), host_token)])
+        .collect())
+}
+
+/// An adapter or a plugin installed as a Node module: a process of its own whose command is read from its package's
+/// install entry as it starts (`NodeStart::launch`), its `env` added to the host's.
+fn node_module_reach(project: &Project, name: &str, start: crate::node_start::NodeStart) -> Result<Reach, String> {
+    let asker = crate::host_tokens::Asker { name: name.to_string(), declares_models: start.declares_models(), role: None };
+    let launch = Launch { program: String::new(), args: Vec::new(), dir: project.root.clone(), env: host_env(&format!("own:{name}"), asker)?, start_timeout: project.start_timeout, node: Some(start) };
+    Ok(Reach::Process(ModuleProcess::isolated(name, launch)))
 }
 
 /// What a component is run with, from the module's install and credentials.
