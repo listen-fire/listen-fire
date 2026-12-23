@@ -14,6 +14,7 @@ import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:
 
 import type { ModuleDefinition, LentFiles, ModuleKv, ModuleLog, ModuleModels, ModuleOcr, ModulePluginAnswers, ModuleRecords, ModuleSpend } from './define';
 
+import type { ModelsFor } from './host_models';
 import { answerCheckedRequest } from './answer_envelope';
 import { kitCallLabel, labelledFetch, underKitCall } from './kit_call';
 import { fetchWithoutStreamedBodies } from './request_body';
@@ -34,7 +35,7 @@ export interface ModuleServerOptions {
   kvFor: (tenant: string) => ModuleKv;
   /** The models the serving host lends; default: refused by name. Given
    *  each request's spend, so a host door's cost is charged to the call. */
-  models?: ModuleModels | ((spend: ModuleSpend, call: { tenant: string }) => ModuleModels);
+  models?: ModuleModels | ModelsFor;
   /** The browser the serving host lends; default: the empty slot, refused
    *  by name. */
   browser?: BrowserSlot;

@@ -69,7 +69,7 @@ function modelsOf(definition: AnyModuleDefinition, options: ComponentAdapterOpti
   if (ask === undefined) {
     return refusingModels(`${definition.name} asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)`);
   }
-  return modelsAsking(async (request) => {
+  const asking = modelsAsking(async (request) => {
     try {
       return JSON.parse(await ask(JSON.stringify(request)));
     } catch (refused) {
@@ -77,6 +77,7 @@ function modelsOf(definition: AnyModuleDefinition, options: ComponentAdapterOpti
       throw refused instanceof Error ? refused : new Error(String(refused));
     }
   });
+  return (spend, call) => asking(spend, call.budget);
 }
 
 /** What a component lends a call besides the handle: every door but `kv`,

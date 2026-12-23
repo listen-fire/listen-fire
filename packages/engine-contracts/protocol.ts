@@ -188,6 +188,10 @@ export const WireHostLimitsDoor = z.object({
 });
 export type WireHostLimitsDoorShape = z.infer<typeof WireHostLimitsDoor>;
 
+/** What a run may still spend, as the host contract spells it: null, no cap. */
+export const WireBudget = z.object({ remainingMicrodollars: z.number().nullable() });
+export type WireBudgetShape = z.infer<typeof WireBudget>;
+
 export const RpcRequest = z.object({
   protocolVersion: z.string(),
   method: z.string(),
@@ -209,6 +213,10 @@ export const RpcRequest = z.object({
    *  that takes any (its webhook door), when the host serves one. A module
    *  hands out a link to itself with it. */
   inbound: z.object({ url: z.string() }).optional(),
+  /** Within version 2: on a call a step of a run makes, what that run may
+   *  still spend (null: no cap). Absent on a call made outside a step. A
+   *  module that asks the host's models passes it on with each ask. */
+  budget: WireBudget.optional(),
 });
 export type RpcRequestShape = z.infer<typeof RpcRequest>;
 
@@ -236,6 +244,9 @@ export const WRITE_NOT_APPLIED_CODE = 'write_not_applied';
  *  or it failed in a way that does not say): sending it again may apply it
  *  twice. */
 export const WRITE_MAY_HAVE_APPLIED_CODE = 'write_may_have_applied';
+
+/** The `code` of a call whose model ask was refused past the run's budget. */
+export const BUDGET_SPENT_CODE = 'budget_spent';
 
 /** A thrown value's message, read from any object that carries one. */
 export function thrownMessage(err: unknown): string {
@@ -1637,6 +1648,8 @@ export const HostModelRequest = z.object({
   toolDescription: z.string().optional(),
   /** The run the call is made for, when it is made inside one: a host's usage rows attribute the call to it. */
   runId: z.string().optional(),
+  /** What the run may still spend when the ask is made (the call's budget less what its earlier asks cost): the host refuses an ask past it. Absent: no budget to hold the ask to. */
+  budget: WireBudget.optional(),
 });
 export type HostModelRequestShape = z.infer<typeof HostModelRequest>;
 
@@ -1660,6 +1673,13 @@ export const HostModelAnswer = z.object({
   usage: WireModelUsage.optional(),
 });
 export type HostModelAnswerShape = z.infer<typeof HostModelAnswer>;
+
+/** The models door's refusal of an ask past its budget, in the host contract's priced shape. */
+export const HostModelBudgetRefusal = z.object({ error: z.object({ kind: z.literal('budget'), message: z.string() }), cost: z.array(WireCostLine) });
+export type HostModelBudgetRefusalShape = z.infer<typeof HostModelBudgetRefusal>;
+
+/** What the models door answers an ask that may carry a budget. */
+export const HostModelPricedAnswer = z.union([HostModelAnswer, HostModelBudgetRefusal]);
 
 /** The models door's answer to a component that fills the judge role (`lf:module/host-models`): no
  *  `cost`. The host charges each call it makes there to the run whose judgment asked it, so a judge
