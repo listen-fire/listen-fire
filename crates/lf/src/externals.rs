@@ -1516,7 +1516,11 @@ fn load_component(declaring: Declaring<'_>) -> Result<Reach, String> {
         cache_dir: config.cache_dir.map(|dir| dir.join("components")),
         contract: module_component::Contract::Adapter,
         connecting: module_component::Connecting::Refused(module_component::LENDS_ONLY_TO_A_ROLE.to_owned()),
-        models: module_component::AskingModels::Refused(module_component::MODELS_ONLY_TO_A_DECLARING_MODULE.to_owned()),
+        models: if capabilities.contains(&crate::capabilities::Capability::Models) {
+            module_component::AskingModels::To(crate::llm_calls::adapter_door())
+        } else {
+            module_component::AskingModels::Refused(module_component::MODELS_ONLY_TO_A_DECLARING_MODULE.to_owned())
+        },
         memory_limit: module_component::MEMORY_LIMIT,
         declared: crate::capabilities::declared_per_call(module_name, &capabilities),
         module: module_name.to_owned(),

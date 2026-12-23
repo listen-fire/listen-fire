@@ -7,7 +7,7 @@ use crate::json::Js;
 pub enum Capability {
     State,
     Connect,
-    /// It asks the host's models role (`lf:module/host-models`): lent only to a judge (crate::role_contract).
+    /// It asks the host's models role (`lf:module/host-models`): lent to an adapter, a plugin or a judge (crate::role_contract).
     Models,
     /// It moves files through the call's handle (`lf:module/call-files`).
     Files,

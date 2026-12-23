@@ -34,6 +34,10 @@ A patch of the 0.18 key. A text written between double quotes in a statement is 
   - An extract's tier: `extract "qu\ick" from [...]` is the tier `quick`. It was the text `qu\ick`, which no tier is, so the check refused it.
 - Messages that name a text choice, a listen's alias or an extract's tier print it as a string literal, so a value with a quote, a backslash or `${` is shown the way a program writes it. So does the alias in the `listens` command's lines. Other messages that quote a text, such as an import path or a dict key, still print it between plain quotes. Only the text of a message changes, never its code.
 
+### Added
+
+- **A module that declares `models` may ask the models role, not only a judge.** An adapter or plugin component that declares `"capabilities": ["models"]` asks through `lf:module/host-models`; each answer's cost goes on the run. A module that fills any role but the judge is still refused. The crate `listen-fire-module-component` (0.3.0) no longer refuses a models door to a component of the adapter contract, and its constant `MODELS_ONLY_TO_A_ROLE` is now `MODELS_ONLY_TO_A_DECLARING_MODULE` with the text `listen-fire lends the models role only to a module that declares the capability models`, because the host now decides who is lent a door by what it passes.
+
 ### Fixed
 
 - **`listen-fire connect <role>=<module> --base-url <url>` stores the address.** In 0.18.0 the flag was dropped without a word for a module that fills a role: `connect models=@lf/anthropic --base-url http://127.0.0.1:8080` answered as a success, the entry held no address, and the next run sent its request, with the stored key, to the vendor. Now `--base-url` sets the module's `base_url_override`, as it sets an adapter's address, and prints the same `may reach` line. A module of a role that reaches no vendor over the web (a judge, a limiter, a built in part) refuses the flag by name and writes nothing. So does `--base-url` beside a different `--setting base_url_override=`.

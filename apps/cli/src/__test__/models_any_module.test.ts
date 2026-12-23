@@ -1,0 +1,134 @@
+// A plugin component that asks the host's models role (model_asker/), through the real binary: models=@lf/anthropic
+// fills the role from a fake registry, pointed at a fake Messages API on loopback, and the plugin `@acme/asker` is added
+// from the same registry. A plugin that declares `models` is answered by the model and the run is charged the cost
+// the host's door answered; the same plugin built without the declaration is refused when it asks, by name, and the
+// fake is never reached; a component that imports the models role without declaring it is refused by `check`.
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { after, test } from 'node:test';
+import { z } from 'zod';
+
+import { companies, project } from './example';
+import { repositoryOf } from './fake_modules_list';
+import { withAnthropicModels, type RoleModuleProject } from './role_module';
+
+const FIXTURE = resolve(__dirname, 'model_asker');
+const ANSWER = 'Vireo, named';
+
+const closing: Array<() => Promise<void> | void> = [];
+after(async () => {
+  await Promise.all(closing.map((close) => close()));
+});
+
+/** A Messages API that streams `ANSWER` to every request, and keeps what it was asked. */
+async function fakeMessagesApi(): Promise<{ url: string; received: unknown[] }> {
+  const received: unknown[] = [];
+  const events: Array<[string, object]> = [
+    ['message_start', { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: 'fake', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 20, output_tokens: 0 } } }],
+    ['content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }],
+    ['content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: ANSWER } }],
+    ['content_block_stop', { type: 'content_block_stop', index: 0 }],
+    ['message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 8 } }],
+    ['message_stop', { type: 'message_stop' }],
+  ];
+  const server = createServer((request, response) => {
+    let raw = '';
+    request.on('data', (chunk: Buffer) => (raw += chunk.toString()));
+    request.on('end', () => {
+      received.push(JSON.parse(raw));
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.end(events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join(''));
+    });
+  });
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
+  closing.push(() => void server.close());
+  const address = server.address();
+  assert.ok(address !== null && typeof address === 'object', 'the fake listens on a port');
+  return { url: `http://127.0.0.1:${address.port}`, received };
+}
+
+let built = false;
+function askers(): { declared: string; undeclared: string } {
+  if (!built) {
+    execFileSync(process.execPath, [join(FIXTURE, 'build.mjs')], { encoding: 'utf8' });
+    built = true;
+  }
+  return { declared: join(FIXTURE, 'asker.wasm'), undeclared: join(FIXTURE, 'undeclared.wasm') };
+}
+
+const PROGRAM = `import { \`@acme/asker\` as asker } from plugins
+import { acme_crm } from adapters
+import { acme } from credentials
+
+crm = connect acme_crm using acme
+
+function name_it(company: <crm-[:Company]->>) {
+  write crm-[:Company]-> { Name: asker.nameIt(company.Name) }
+}
+
+listen to crm-[:Company]-> fire name_it
+`;
+
+/** The example project with models=@lf/anthropic, `@acme/asker` (built from `wasm`, listing `capabilities`) added when `added`, and the movement that asks it. */
+async function askerProject(options: { wasm: string; capabilities: string[]; added?: boolean }): Promise<{ at: RoleModuleProject; asked: unknown[] }> {
+  const fake = await fakeMessagesApi();
+  const at = await withAnthropicModels(project(), { baseUrl: fake.url });
+  closing.push(() => at.close());
+  const name = '@acme/asker';
+  at.registry.push(repositoryOf(name), '1.0.0', {
+    manifest: { version: '1.0.0', name, kind: 'plugin', protocol: 2, protocolMinor: 0, runs: 'component', reaches: [], capabilities: options.capabilities },
+    wasm: readFileSync(options.wasm),
+  });
+  at.list.follow(name, at.registry, []);
+  if (options.added !== false) {
+    const added = await at.run('add', name, '--yes');
+    assert.equal(added.code, 0, added.out);
+  }
+  writeFileSync(join(at.dir, 'movements/named.mvt'), PROGRAM);
+  return { at, asked: fake.received };
+}
+
+function spentByRuns(dir: string): number[] {
+  const db = new DatabaseSync(join(dir, '.lf', 'state.db'));
+  try {
+    return z.array(z.object({ spent: z.number() })).parse(db.prepare('select spent_microdollars as spent from run').all()).map((row) => row.spent).sort((a, b) => a - b);
+  } finally {
+    db.close();
+  }
+}
+
+test('listen-fire run: a plugin component that declares models asks the models role, and the run is charged', async () => {
+  const { declared } = askers();
+  const { at, asked } = await askerProject({ wasm: declared, capabilities: ['models'] });
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.equal(run.code, 0, run.out);
+  assert.equal(asked.length, 1, run.out);
+  assert.match(JSON.stringify(asked), /Vireo Robotics/, 'the module asked with the company name');
+  assert.ok(companies(at.dir).includes(ANSWER), `${companies(at.dir).join(', ')}\n${run.out}`);
+  const spent = spentByRuns(at.dir);
+  assert.ok(spent.some((microdollars) => microdollars > 0), `the cost of the module's call is on the run: ${spent.join(', ')}`);
+});
+
+test('listen-fire run: the same plugin built without the declaration is refused when it asks', async () => {
+  const { undeclared } = askers();
+  const { at, asked } = await askerProject({ wasm: undeclared, capabilities: [] });
+  const run = await at.run('run', '--event', 'events/company_created.json');
+  assert.notEqual(run.code, 0, run.out);
+  assert.match(run.out, /@acme\/asker asked for a model but does not declare models in lf\.capabilities\. \(MODULE_CAPABILITY_NOT_LENT\)/);
+  assert.equal(asked.length, 0, 'the model was never reached');
+  assert.ok(!spentByRuns(at.dir).some((microdollars) => microdollars > 0), 'nothing was charged');
+});
+
+test('listen-fire check: a component that imports the models role without declaring it is refused', async () => {
+  const { declared } = askers();
+  const { at } = await askerProject({ wasm: declared, capabilities: [], added: false });
+  const added = await at.run('add', '@acme/asker', '--yes');
+  const checked = added.code === 0 ? await at.run('check') : added;
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.match(checked.out, /\(MODULE_CAPABILITIES_MISMATCH\)/);
+});

@@ -44,7 +44,7 @@ This page carries no version number of its own. It describes `listen-fire` from 
   }
   ```
 
-- **`lf.capabilities`** lists what the module is lent: `connect`, and `state` for an adapter. A role module may declare `connect`, and a module that fills the judge role may declare `models` (below). A module that fills a role is lent no state in this release.
+- **`lf.capabilities`** lists what the module is lent: `connect`, and `state` for an adapter. A role module may declare `connect`, and an adapter, a plugin or a module that fills the judge role may declare `models` (below). A module that fills a role is lent no state in this release.
 - **A module offers one contract.** A file that exports the limiter's interface and the adapter's is refused.
 
 ## The three checks
@@ -59,7 +59,7 @@ Each check says what is wrong and which code names it. The command that meets it
    - `{written}'s file offers more than one contract ({exports, comma separated}); a module offers one.`
    - All five are `MODULE_CONTRACT_MISMATCH`.
 2. **The capabilities the package declares are the ones the file imports.** `module "{name}" declares capabilities [{declared}] in its package, but its component imports [{imported}]: rebuild it with the module kit, or correct lf.capabilities` (`MODULE_CAPABILITIES_MISMATCH`). A name that listen-fire does not lend is refused: `lf.capabilities names "{name}", which this listen-fire does not lend (it lends: state, connect, models)`.
-3. **`connect` is declared only by a module that fills a role, and `models` only by one that fills the judge role.** `{written} declares the capability connect, which listen-fire lends only to a module that fills a role.` A module that fills the models role and declares `models`: `{written} declares the capability models, which listen-fire does not lend to a module that fills the models role: it would ask itself.` Any other module that declares `models`: `{written} declares the capability models, which listen-fire lends only to a module that fills the judge role.` All three are `MODULE_CAPABILITY_NOT_LENT`.
+3. **`connect` is declared only by a module that fills a role, and `models` only by an adapter, a plugin or a module that fills the judge role.** `{written} declares the capability connect, which listen-fire lends only to a module that fills a role.` A module that fills the models role and declares `models`: `{written} declares the capability models, which listen-fire does not lend to a module that fills the models role: it would ask itself.` A module that fills any other role and declares `models`: `{written} declares the capability models, which listen-fire lends to an adapter, a plugin or a module that fills the judge role.` All three are `MODULE_CAPABILITY_NOT_LENT`.
 
 Where each runs:
 
@@ -69,7 +69,7 @@ Where each runs:
 | 2, the capabilities | yes | yes | for the module `core:` names | yes |
 | 3, `connect` for a role | yes | yes | for the module `core:` names | yes |
 
-- An adapter whose lock declares the `models` capability is refused when listen-fire loads it, with the text of check 3 (`MODULE_CAPABILITY_NOT_LENT`), as `check` refuses it.
+- An adapter or plugin component whose lock declares `models` is lent `lf:module/host-models@0.1.0`; the cost of each answer rides the module's own answer to the run. One that asks without declaring it is refused when it asks: `<module> asked for a model but does not declare models in lf.capabilities. (MODULE_CAPABILITY_NOT_LENT)`.
 - A file that does not read as a WebAssembly component is placed by `add` as it is. Loading it refuses it, and compares again.
 - `add` writes nothing when a check refuses the module.
 

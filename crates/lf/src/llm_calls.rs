@@ -332,6 +332,39 @@ pub fn module_judgments() -> Option<std::rc::Rc<Judgments>> {
     MODULE_ASKS.with(|asks| asks.borrow().as_ref().map(|served| served.judgments.clone()))
 }
 
+#[cfg(feature = "wasm")]
+thread_local! {
+    static ADAPTER_ASKS: RefCell<Option<module_component::ModelsDoor>> = const { RefCell::new(None) };
+}
+
+/// The door an adapter or a plugin component that declares `models` is lent, one per thread and opened on first use.
+/// Its asks belong to no judgment: each is made as `host_model_call` makes it, and the answer carries its `cost`,
+/// which the module's kit adds to its own answer so the run is charged as it is for a process module.
+#[cfg(feature = "wasm")]
+pub fn adapter_door() -> module_component::ModelsDoor {
+    ADAPTER_ASKS.with(|opened| {
+        opened
+            .borrow_mut()
+            .get_or_insert_with(|| {
+                let (door, mut asks) = module_component::ModelsDoor::open();
+                tokio::task::spawn_local(async move {
+                    while let Some(module_component::ModelAsk { request, answer, .. }) = asks.recv().await {
+                        tokio::task::spawn_local(async move {
+                            let body = Js::parse(request.as_bytes()).map_err(|_| "the model request is not JSON".to_owned());
+                            let answered = match body {
+                                Ok(body) => host_model_call(&body, crate::remote_slots::models().as_deref()).await.map(|answer| answer.to_json()),
+                                Err(refused) => Err(refused),
+                            };
+                            let _ = answer.send(answered);
+                        });
+                    }
+                });
+                door
+            })
+            .clone()
+    })
+}
+
 /// How a door serves its asks: at most `in_flight` calls at once, where a warning goes, and what
 /// answers them.
 #[cfg(feature = "wasm")]
