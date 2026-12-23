@@ -4234,8 +4234,8 @@ mod tests {
     /// A plugin call to the right of a test runs only when the test lets the
     /// engine reach it (`&&`, `||`, a conditional, an `if`'s condition), as
     /// the checker reads it: with the value absent, the plugin is never
-    /// asked; with it present, it is asked once. `?.` guards the read, not
-    /// the call: the plugin is asked with the absent value.
+    /// asked; with it present, it is asked once. With no test before it the
+    /// call runs whatever the payload holds, with the absent value filled first.
     #[test]
     fn a_plugin_call_right_of_a_test_runs_only_when_the_test_lets_it() {
         let run = |body: &str, payload: Json| {
