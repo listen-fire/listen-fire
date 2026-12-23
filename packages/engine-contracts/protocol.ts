@@ -766,8 +766,12 @@ export const WireDeleteInput = z.object({
   mutationContext: WireMutationContext,
 });
 
-/** Plain texts a write's answer may carry; each is a warning on the run. */
-const WireWriteWarnings = z.array(z.string()).optional();
+/** Plain texts a write's answer may carry; each is a warning on the run. The
+ *  member goes through unjudged: the write has landed, and the engine is the
+ *  one place that reads it (a `warnings` that is not a list of text is traced
+ *  as one warning), so the wire never turns a side note into a failed write.
+ *  Typed as what a module should send; a wrong answer is the module's. */
+const WireWriteWarnings = z.custom<readonly string[]>(() => true).optional();
 
 /** Write results are the flat `ExternalRecordRef` currency plus opaque
  *  mutation events. `UpdateResult` shares the shape. */

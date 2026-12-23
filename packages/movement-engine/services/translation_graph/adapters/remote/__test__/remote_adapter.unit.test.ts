@@ -250,6 +250,15 @@ describe('RemoteAdapter forwarding (natural names, untranslated)', () => {
     expect(calledMethods()).toEqual(['createRecord']);
   });
 
+  it('a write answering warnings that are not a list of text is still the answer of a write that landed', async () => {
+    const adapter = buildAdapter();
+    const input = { recordType: 'Contact', fields: {}, mutationContext } as never;
+    enqueue({ adapterType: 'remote-email', externalId: 'c9', data: {}, warnings: 5 });
+    await expect(adapter.createRecord(input)).resolves.toMatchObject({ externalId: 'c9', warnings: 5 });
+    enqueue({ adapterType: 'remote-email', externalId: 'c9', data: {}, warnings: [1, 'ok'] });
+    await expect(adapter.createRecord(input)).resolves.toMatchObject({ warnings: [1, 'ok'] });
+  });
+
   it('createRecord with no parents sends an empty parentLinks', async () => {
     enqueue({ adapterType: 'remote-email', externalId: 'c9', data: {} });
     const adapter = buildAdapter();
