@@ -1433,15 +1433,24 @@ impl<'a> Typing<'a> {
 
     fn read_dict_key(&mut self, held: &Ty, member: &Expression, subject: &str, read: DictRead) -> Option<Option<Ty>> {
         let DictRead { within, optional } = read;
-        let (records, no_fields) = records_among(held)?;
+        let RecordsAmong { records, lists, no_fields } = records_among(held)?;
         let dicts = dict_members(&records)?;
+        // Each list's members, whether they may be absent, and its order.
+        let listed: Vec<(Vec<(Rc<Ty>, DictShape)>, bool, CollectionOrder)> = lists
+            .iter()
+            .map(|list| {
+                let of = collection_element_of(list)?;
+                Some((dict_members(&of)?, is_maybe_absent(Some(&of)), collection_order_of(Some(list))))
+            })
+            .collect::<Option<_>>()?;
         let (key, member_steps, member_expression, member_optional) = match member {
             Expression::Property { property_type_id, .. } => (property_type_id.clone(), None, None, false),
             Expression::Traverse { alias_root: Some(root), steps, expression, optional } => (root.clone(), Some(steps.as_slice()), Some(&**expression), *optional),
             _ => return None,
         };
         let lacks = |shape: &DictShape| shape.as_ref().is_some_and(|s| !s.contains_key(&key));
-        if within && dicts.iter().all(|(_, shape)| lacks(shape)) {
+        let every_record = || dicts.iter().chain(listed.iter().flat_map(|(of, _, _)| of.iter()));
+        if within && every_record().all(|(_, shape)| lacks(shape)) {
             return None;
         }
         if is_maybe_absent(Some(held)) && !optional {
@@ -1464,20 +1473,31 @@ impl<'a> Typing<'a> {
                 },
             }
         };
-        let ty = if dicts.iter().all(|(_, shape)| lacks(shape)) {
+        let read_all = |dicts: &[(Rc<Ty>, DictShape)]| -> Option<Ty> {
+            match dicts {
+                [one] => read_off(one),
+                _ => value_union(&dicts.iter().map(read_off).collect::<Option<Vec<Ty>>>()?),
+            }
+        };
+        let ty = if every_record().all(|(_, shape)| lacks(shape)) {
             let mut keys: Vec<String> = Vec::new();
-            for key in dicts.iter().filter_map(|(_, shape)| shape.as_ref()).flat_map(|shape| shape.keys()) {
+            for key in every_record().filter_map(|(_, shape)| shape.as_ref()).flat_map(|shape| shape.keys()) {
                 if !keys.contains(key) {
                     keys.push(key.clone());
                 }
             }
             crate::families::values::unknown_dict_key(self, &key, &keys);
             None
-        } else if let [one] = dicts.as_slice() {
-            read_off(one)
+        } else if listed.is_empty() {
+            read_all(&dicts)
         } else {
-            let read: Option<Vec<Ty>> = dicts.iter().map(read_off).collect();
-            read.and_then(|read| value_union(&read))
+            // A list of records answers a key read with a list of the key's
+            // values, one for each member, as the run maps the read.
+            let mut reads = vec![read_all(&dicts)];
+            for (of, member_absent, order) in &listed {
+                reads.push(read_all(of).map(|read| list_of(if *member_absent { maybe_absent(read) } else { read }, *order)));
+            }
+            reads.into_iter().collect::<Option<Vec<Ty>>>().and_then(|reads| value_union(&reads))
         };
         let known: Option<Ty> = ty.as_ref().map(|ty| strip_absent(ty).clone());
         let nested = member_steps.is_some_and(|s| s.is_empty()) && known.as_ref().is_some_and(|k| records_among(k).is_some());
@@ -2467,21 +2487,33 @@ struct ScalarFieldRead {
     member: bool,
 }
 
-/// A union of record values and values with no fields (`{ a: 1 } | 5`):
-/// the records alone, absence kept, and the first member with no fields
-/// (`None` where every member is a record). `None` unless every member is
-/// one or the other and one is a record: a member whose type is not known
-/// keeps the read untyped.
-fn records_among(ty: &Ty) -> Option<(Ty, Option<(FieldlessScalar, usize)>)> {
+/// The members of a union a key is read off, by what each answers.
+struct RecordsAmong {
+    /// The record values alone, absence kept.
+    records: Ty,
+    /// Each list of record values among the members (`{ a: 1 } | [{ a: 1 }]`).
+    lists: Vec<Ty>,
+    /// The first member with no fields.
+    no_fields: Option<(FieldlessScalar, usize)>,
+}
+
+/// A union of record values, lists of record values and values with no
+/// fields (`{ a: 1 } | [{ a: 1 }] | 5`). `None` unless every member is one
+/// of these and one is a record: a member whose type is not known keeps the
+/// read untyped.
+fn records_among(ty: &Ty) -> Option<RecordsAmong> {
     if dict_members(ty).is_some() {
-        return Some((ty.clone(), None));
+        return Some(RecordsAmong { records: ty.clone(), lists: Vec::new(), no_fields: None });
     }
     let Ty::Union(members) = strip_absent(ty) else { return None };
     let mut records = Vec::new();
+    let mut lists = Vec::new();
     let mut no_fields = None;
     for member in members.iter() {
         if matches!(member, Ty::Dict { .. }) {
             records.push(member.clone());
+        } else if matches!(member, Ty::List { .. } | Ty::Tuple { .. }) && collection_element_of(member).is_some_and(|of| dict_members(&of).is_some()) {
+            lists.push(member.clone());
         } else {
             let none = fieldless(member)?;
             no_fields.get_or_insert(none);
@@ -2492,7 +2524,7 @@ fn records_among(ty: &Ty) -> Option<(Ty, Option<(FieldlessScalar, usize)>)> {
         1 => records.pop()?,
         _ => Ty::Union(Rc::new(records)),
     };
-    Some((if is_maybe_absent(Some(ty)) { maybe_absent(present) } else { present }, no_fields))
+    Some(RecordsAmong { records: if is_maybe_absent(Some(ty)) { maybe_absent(present) } else { present }, lists, no_fields })
 }
 
 /// What a name holding a held record (`r = c.Previous`) holds once `path`

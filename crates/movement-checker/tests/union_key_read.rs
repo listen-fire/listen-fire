@@ -248,3 +248,19 @@ fn declared(head: &str, body: &str) -> Vec<String> {
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
     sides::check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.is_error()).map(|d| format!("{} {}", d.code, d.message)).collect()
 }
+
+/// A key read off a union of a record and a list of records is read off
+/// each member: the list answers as a read off a list does, a list of the
+/// key's values, so the read is the union of the two.
+#[test]
+fn a_key_read_off_a_union_of_a_record_and_a_list_of_records_reads_each_member() {
+    let mixed = "  x = n > 1 ? { a: 1 } : [{ a: 1 }]\n";
+    for read in ["x.a", "(n > 1 ? { a: 1 } : [{ a: 1 }]).a"] {
+        let told = one(errors(&format!("{mixed}  y: <number> = {read}")), "MOV_BINDING_TYPE");
+        assert!(told.ends_with("but this is number | number[]"), "{read}: {told}");
+    }
+    let told = one(errors("  x = n > 1 ? { a: \"t\" } : [{ a: 1 }]\n  y: <text> = x.a"), "MOV_BINDING_TYPE");
+    assert!(told.ends_with("but this is number[] | text"), "{told}");
+    let told = one(errors(&format!("{mixed}  y = x.z")), "MOV_DICT_UNKNOWN_KEY");
+    assert!(told.contains("no key \"z\""), "{told}");
+}
