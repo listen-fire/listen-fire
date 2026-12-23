@@ -2323,6 +2323,19 @@ impl Checker<'_> {
         Some(closure)
     }
 
+    /// The function declared with a name whose value is written at `at`;
+    /// `None` for a closure written in place.
+    fn function_declared_at(&self, at: &crate::types::position::WrittenAt) -> Option<SymbolId> {
+        self.inference.declarations.keys().copied().find(|id| self.function_written_at(*id).as_ref() == Some(at))
+    }
+
+    /// What a closure written in place at `at` does, as the name it was first
+    /// bound to holds it; nothing where none holds it.
+    fn closure_row_written_at(&self, at: &crate::types::position::WrittenAt) -> crate::families::flow::EffectRow {
+        let written_there = |id: &SymbolId| matches!(&self.scopes.symbol(*id).types.pos, Some(Position::Closure(closure)) if closure.origin.written_at() == Some(at));
+        self.effects.closures.iter().find(|(id, _)| written_there(id)).map(|(_, row)| *row).unwrap_or_default()
+    }
+
     /// Where function `id` is written: at its declaration, in the file that
     /// declares it, which for an imported name is its library's. `None` for
     /// an imported name whose library declaration is not known.
@@ -2407,10 +2420,24 @@ impl Checker<'_> {
             let row = self.closure_row(id);
             self.absorb(row);
             let Some(closure) = self.called_closure(id) else { return (Takes::default(), ReturnShape::default()) };
-            // A plugin held in a name waits as its call does.
-            self.absorb_suspend(closure.candidates().iter().any(|candidate| {
-                matches!(&candidate.origin, crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } if effects.suspend == Some(true))
-            }));
+            // A function held in a name does what its own call does: a plugin
+            // what it declares, a function declared with a name what its body does.
+            for candidate in closure.candidates() {
+                match &candidate.origin {
+                    crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } => self.absorb_suspend(effects.suspend == Some(true)),
+                    crate::types::position::ClosureOrigin::Written(at) => match self.function_declared_at(at) {
+                        Some(function) => {
+                            let row = self.movement_row(function);
+                            self.absorb(row);
+                        }
+                        None => {
+                            let row = self.closure_row_written_at(at);
+                            self.absorb(row);
+                        }
+                    },
+                    crate::types::position::ClosureOrigin::Plugin { effects: None, .. } | crate::types::position::ClosureOrigin::Typed => {}
+                }
+            }
             let wire = closure.candidates().iter().any(|candidate| candidate.origin.crosses_to_a_module());
             let (params, by_position) = self.closure_call_params(call, &closure, scope);
             return (Takes { params: Some(params), wire, by_position }, closure.returns);

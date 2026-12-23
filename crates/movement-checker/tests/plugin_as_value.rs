@@ -214,3 +214,25 @@ fn a_call_through_a_value_typed_as_a_function_holds_each_argument_to_the_declare
         assert_eq!(through(functions, body), [("MOV_CALL_ARG_TYPE".to_string(), said.to_string())], "{body}");
     }
 }
+
+/// `slowFetch` written as a function that waits: what holding it in a name
+/// and calling it inside an expression is told, as the plugin is.
+const SLOW_TWIN: &str = "function slowTwin(url: <text>): <text> {\n  await sleep(1h)\n  return url\n}\n";
+
+/// A function that waits, reached through a name, is refused inside an
+/// expression as its direct call is, and as a plugin value that waits is:
+/// the call does what the function it reaches does.
+#[test]
+fn a_function_value_that_waits_is_not_called_inside_an_expression() {
+    let told = |body: &str| check(&format!("{SLOW_TWIN}{}", go(body))).into_iter().map(|d| (d.code, d.message)).collect::<Vec<_>>();
+    let through = told("  f = slowTwin\n  x = f(u) == \"!\"");
+    assert_eq!(through.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_NESTED_CALL_SUSPENDS"]);
+    let direct: Vec<_> = told("  x = slowTwin(u) == \"!\"").into_iter().map(|(code, message)| (code, message.replace("slowTwin", "f"))).collect();
+    assert_eq!(through, direct);
+    let plugin = told("  f = web.slowFetch\n  x = f(u) == \"!\"");
+    assert_eq!(through, plugin);
+    assert_eq!(told("  f = slowTwin\n  x = f(u)"), Vec::new());
+    // A closure that waits, bound to a name and then to another, as well.
+    let rebound = told("  h = (v: <text>) => {\n    await sleep(1h)\n    return v\n  }\n  f = h\n  x = f(u) == \"!\"");
+    assert_eq!(rebound, through);
+}
