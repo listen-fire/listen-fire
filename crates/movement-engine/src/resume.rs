@@ -1105,9 +1105,12 @@ impl Run<'_> {
                 // Code refs, re-resolved by name from the re-parsed program —
                 // in the library a shape or movement was declared in, which
                 // the root program need not import or may shadow.
-                Some("plugin") => self.held_plugin(text(at(descriptor, "plugin")).unwrap_or(""))?,
-                // 0.18.0 wrote a plugin as the import holding it, found again
-                // by that name in the re-parsed program.
+                // A plugin: the registered name when the park carries it, else
+                // (0.18.0's form) the import holding it, found again by that
+                // name in the re-parsed program.
+                Some("opaque") if text(at(descriptor, "what")) == Some("a plugin") && text(at(descriptor, "plugin")).is_some() => {
+                    self.held_plugin(text(at(descriptor, "plugin")).unwrap_or(""))?
+                }
                 Some("opaque") if text(at(descriptor, "what")) == Some("a plugin") => match self.code_ref(descriptor).await? {
                     Binding::Plugin(registered) => self.held_plugin(&registered)?,
                     other => {

@@ -20,6 +20,7 @@ const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{
   "@words/w/stamp": { "args": ["separator"], "argTypes": { "separator": "text" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "stamp" },
   "@words/w/join": { "args": ["acc", "name", "separator"], "requiredArgs": ["acc", "name"], "argTypes": { "acc": "text", "name": "text", "separator": "text" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "join" },
   "@words/w/size": { "args": ["name", "unit"], "requiredArgs": ["name"], "argTypes": { "name": "text", "unit": "text" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "number" }, "package": "@words/w", "name": "size" },
+  "@words/w/pricey": { "args": ["separator"], "argTypes": { "separator": "text" }, "priced": true, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "pricey" },
   "@words/w/say": { "args": ["v"], "requiredArgs": ["v"], "argTypes": { "v": "json" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "say" },
   "@words/w/fetch": { "args": ["url"], "requiredArgs": ["url"], "argTypes": { "url": "text" }, "priced": true, "effects": {}, "output": { "kind": "value", "type": "text" }, "package": "@words/w", "name": "fetch" },
   "initials": { "args": ["name", "separator"], "requiredArgs": ["name"], "argTypes": { "name": "text", "separator": "text" }, "priced": false, "effects": {}, "output": { "kind": "value", "type": "text" } }
@@ -33,6 +34,25 @@ const NOW: &str = "2026-12-23T12:00:00.000Z";
 #[derive(Default)]
 struct Words {
     asked: Vec<(String, Json)>,
+    /// The `url` whose `fetch` answers only after the others have: members
+    /// then finish out of the order they started in.
+    slow_url: Option<String>,
+    time: super::test_time::Time,
+}
+
+/// Pending for `polls` polls, then ready: an answer that arrives late.
+struct Late<T>(usize, Option<T>);
+
+impl<T: Unpin> std::future::Future for Late<T> {
+    type Output = T;
+    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<T> {
+        if self.0 == 0 {
+            return std::task::Poll::Ready(self.1.take().expect("polled once after ready"));
+        }
+        self.0 -= 1;
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    }
 }
 
 impl Words {
@@ -65,8 +85,16 @@ impl Modules for Words {
             "size" => value(Data::Number(text("name").len() as f64)),
             "say" => value(Data::text("said")),
             "fetch" => PluginReply { data: Some(Data::map([("value", Data::text(format!("page {}", text("url"))))])), cost: vec![Cost { source: "plugin:fetch".into(), microdollars: 600.0 }], ..PluginReply::default() },
+            "pricey" => PluginReply { data: Some(Data::map([("value", Data::text("p"))])), cost: vec![Cost { source: "plugin:pricey".into(), microdollars: 600.0 }], ..PluginReply::default() },
             other => panic!("no plugin {other}"),
         };
+        if self.slow_url.is_some() && self.slow_url.as_deref() == config.get("url").and_then(Json::as_str) {
+            let time = self.time.clone();
+            return Box::pin(async move {
+                time.sleep(5).await;
+                Ok(reply)
+            });
+        }
         ready(Ok(reply))
     }
 }
@@ -235,7 +263,7 @@ const HELD: &str = "  f = words.initials\n  await sleep(1h)\n  r = f(\"Vireo Rob
 fn a_plugin_held_across_a_wait_is_parked_by_its_registered_name_and_called_on_resume() {
     let source = program("", HELD);
     let state = parked(&source);
-    assert_eq!(held(&plain(&state), "f"), vec![json!({ "kind": "plugin", "plugin": "@words/w/initials", "declared": held(&plain(&state), "f")[0]["declared"] })]);
+    assert_eq!(held(&plain(&state), "f"), vec![json!({ "kind": "opaque", "what": "a plugin", "name": "f", "plugin": "@words/w/initials", "declared": held(&plain(&state), "f")[0]["declared"] })]);
     let (outcome, words) = resumed(&source, &state, catalog());
     assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
     assert_eq!(words.said(), vec![json!("VR")]);
@@ -275,7 +303,7 @@ fn parked_by_0_18_0() -> ParkedState {
 fn the_fixture_is_what_this_engine_parks_but_for_the_plugins_form() {
     let written = serde_json::to_string(&parked(TWICE).0).unwrap();
     let opaque = r#"["o",[["kind","opaque"],["what","a plugin"],["name","initials"]]]"#;
-    assert_eq!(written, PARKED_BY_0_18_0.replace(opaque, r#"["o",[["kind","plugin"],["plugin","initials"]]]"#));
+    assert_eq!(written, PARKED_BY_0_18_0.replace(opaque, r#"["o",[["kind","opaque"],["what","a plugin"],["name","initials"],["plugin","initials"]]]"#));
 }
 
 #[test]
@@ -343,14 +371,18 @@ const FETCHED: &str = "  r = map([\"a\", \"b\"], words.fetch)\n  out = words.say
 
 /// `source` run under a cap of 500 (each fetch costs 600), with `parks` if given.
 fn capped(source: &str, parks: Option<&mut Parks>) -> (Outcome, Words) {
+    capped_by(source, parks, Words::default())
+}
+
+fn capped_by(source: &str, parks: Option<&mut Parks>, mut words: Words) -> (Outcome, Words) {
     assert_eq!(errors(source), Vec::<String>::new(), "{source}");
-    let mut words = Words::default();
     let mut input = input(source);
     input.cost_cap_microdollars = Some(500.0);
+    let time = words.time.clone();
     let hosts = Hosts::new().modules(&mut words);
     let outcome = match parks {
-        Some(parks) => block_on(run(&mut hosts.store(parks), &input)),
-        None => block_on(run(&mut { hosts }, &input)),
+        Some(parks) => time.block_on(run(&mut hosts.store(parks), &input)),
+        None => time.block_on(run(&mut { hosts }, &input)),
     };
     (outcome.unwrap(), words)
 }
@@ -378,6 +410,38 @@ fn a_run_paused_at_its_cap_inside_map_resumes_without_asking_the_answered_member
     assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
     assert_eq!(words.configs("fetch"), vec![json!({ "url": "b" })], "the first member's answer is handed back");
     assert_eq!(words.said(), vec![json!(["page a", "page b"])]);
+}
+
+/// Three members, two in flight at once, the first answering last: the cap is
+/// met by the second while the first is in flight.
+const FETCHED_TWO_AT_ONCE: &str = "  r = map([\"a\", \"b\", \"c\"], words.fetch, { concurrency: 2 })\n  out = words.say(r)\n";
+
+#[test]
+fn members_in_flight_together_each_keep_their_own_answer_across_a_pause_at_the_cap() {
+    let source = program("", FETCHED_TWO_AT_ONCE);
+    let mut parks = Parks::default();
+    let time = super::test_time::Time::default();
+    let (outcome, words) = capped_by(&source, Some(&mut parks), Words { slow_url: Some("a".into()), time, ..Words::default() });
+    assert!(matches!(outcome, Outcome::Parked(_)), "{outcome:?}");
+    let first_run: Vec<Json> = words.configs("fetch");
+    assert!(first_run.contains(&json!({ "url": "a" })) && first_run.contains(&json!({ "url": "b" })) && !first_run.contains(&json!({ "url": "c" })), "{first_run:?}");
+    let (_, state) = parks.suspended.pop().expect("the run suspends");
+    let (mut words, mut parks) = (Words::default(), Parks::default());
+    let outcome = block_on(resume(&mut Hosts::new().modules(&mut words).store(&mut parks), &input(&source), &state, Wake::Arrival)).unwrap();
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    assert_eq!(words.configs("fetch"), vec![json!({ "url": "c" })], "an answered member is not asked again");
+    assert_eq!(words.said(), vec![json!(["page a", "page b", "page c"])], "each member has its own answer");
+}
+
+#[test]
+fn a_plugin_arm_of_a_combinator_under_the_cap_is_refused_as_a_closure_arms_call_is() {
+    // One arm at a time: the first arm's cost is charged before the second asks.
+    for arms in ["words.pricey, words.pricey", "() => { return words.pricey() }, () => { return words.pricey() }"] {
+        let (outcome, words) = capped(&program("", &format!("  r = all({arms}, {{ concurrency: 1 }})\n")), None);
+        let Outcome::Failed(failure) = outcome else { panic!("{outcome:?}: {arms}") };
+        assert!(failure.message.contains("RunCostCapExceeded") && failure.message.contains("\"spentMicrodollars\":600.0"), "{failure:?}: {arms}");
+        assert_eq!(words.configs("pricey").len(), 1, "the second arm's call is refused before the module is asked: {arms}");
+    }
 }
 
 /// The trace entries of every kind but a statement's, as plain JSON.

@@ -789,9 +789,10 @@ fn serialize_binding(run: &Run<'_>, name: &str, binding: &Binding, park: &mut Pa
             None => return Err(Failure::engine("MOVENG_RUNTIME", format!("park: the body-local node '{}' has no place in the program", shape.declared.declaration.name))),
         },
         Binding::Shape(shape) => object_of(with_file(vec![kind("shape"), ("name", Js::str(shape.declared.declaration.name.clone()))], &shape.declared.file)),
-        // A plugin has no place in the program's text: its registered name
-        // is its identity, whatever name holds it.
-        Binding::Plugin(registered) => object_of(vec![kind("plugin"), ("plugin", Js::str(registered.clone()))]),
+        // The form 0.18.0 wrote, so an older engine resumes the run: the
+        // import's name. `plugin` is one member more, which that reader
+        // ignores; it is the identity when the holding name is not an import.
+        Binding::Plugin(registered) => object_of(vec![kind("opaque"), ("what", Js::str("a plugin")), ("name", Js::str(name)), ("plugin", Js::str(registered.clone()))]),
         Binding::Handle(handle) => {
             // Reached again: a reference to the one handle, numbered now.
             if let Some(slot) = park.handles.iter().position(|(h, _)| Rc::ptr_eq(h, handle)) {
@@ -1169,7 +1170,7 @@ fn descriptor_refusal(cx: Cx, descriptor: &Js) -> Option<String> {
             (Some(checked), Some(path)) if checked.file(&crate::program::DeclaringFile::Library(path.to_string())).is_none() => Some(NOT_READ.into()),
             _ => None,
         },
-        "event" | "instance" | "handleRef" | "nodeRef" | "extractRoot" | "extractPosition" | "resource" | "value" | "shapePosition" | "opaque" | "plugin" => None,
+        "event" | "instance" | "handleRef" | "nodeRef" | "extractRoot" | "extractPosition" | "resource" | "value" | "shapePosition" | "opaque" => None,
         _ => Some("resume_state_does_not_read".into()),
     }
 }
@@ -1634,7 +1635,7 @@ fn index_descriptor(descriptor: &Js, park: &mut ParkReader) {
         // descriptor.
         Some(
             "event" | "instance" | "handleRef" | "nodeRef" | "extractRoot" | "extractPosition" | "sourcePosition" | "resource" | "value"
-            | "shape" | "localShape" | "movement" | "fileClosure" | "shapePosition" | "opaque" | "plugin",
+            | "shape" | "localShape" | "movement" | "fileClosure" | "shapePosition" | "opaque",
         ) => {}
         other => unreachable_kind("descriptor", other),
     }
