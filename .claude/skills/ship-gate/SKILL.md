@@ -10,20 +10,16 @@ Gates everything accumulated on local main since the last gate.
 
 ## Procedure
 
-0. First, one after the other, build the two WebAssembly modules the
-   `listen-fire` crate's tests and the `lf-cli` end to end tests load:
-   `corepack pnpm --filter @listen-fire/airtable build:component` (gives
-   `modules/airtable/dist/airtable.wasm`), then
-   `corepack pnpm --filter @listen-fire/pipedrive build:component` (gives
-   `test-modules/pipedrive/dist/pipedrive.wasm`). CI builds them too. Locally
-   nothing builds them before the gate, so the gate builds them first.
-1. Then, alone: `scripts/build-test-fixtures.sh`. It deletes every built test
-   fixture and builds it again from source (the three under `test-modules`
-   among them, so pipedrive is built twice; Airtable is a module, not a
-   fixture, and only step 0 builds it). The tests read whatever built file
-   lies on disk and never check it against its source, so a stale one passes
-   (the 0.18.0 gate ran its limiter tests on a probe whose source no longer
-   built; caught 2026-12-22). A failure here is a gate failure.
+1. First, alone: `scripts/build-test-fixtures.sh` (about a minute). It deletes
+   and builds again, from source, every built file the tests read: the
+   component of every package under `modules/`, `role-modules/` and
+   `test-modules/` that has a `build:component` script, and every test fixture
+   with a `build.mjs`. The tests read whatever built file lies on disk and
+   never check it against its source, so a stale one passes and a missing one
+   fails for no fault of the code. Both have happened: the 0.18.0 gate ran its
+   limiter tests on a probe whose source no longer built, and a later gate
+   failed 85 tool tests because seven module components had never been built
+   (2026-12-22 and 2026-12-23). A failure here is a gate failure.
 2. Then run these in parallel, in the background (independent processes):
    - Typecheck: `NODE_OPTIONS=--max-old-space-size=8192 pnpm -r code:type-check`.
      NEVER `pnpm -r tsc --noEmit` — no package defines a `tsc` script, so it
@@ -58,6 +54,9 @@ Gates everything accumulated on local main since the last gate.
      time): `cargo build --locked -p listen-fire --no-default-features --features cli`.
      The default build does not prove it: code behind a feature can fail to
      compile only without that feature.
+   - Three more that CI runs: `node scripts/release/sync-core-version.mjs --check`,
+     `corepack pnpm audit --prod --audit-level high`, and the other legs of
+     `movement-wasm.yml` (read the file for their commands; they change).
    - The export scripts' tests: `node --test scripts/module-export/move-module.test.mjs < /dev/null`
      (the whole set; it holds the copies of the Rust limiter equal to their
      originals and its toolchain pin equal to the repository's).
@@ -70,6 +69,11 @@ Gates everything accumulated on local main since the last gate.
 5. Two failed fix-up rounds → stop and escalate to the user with the evidence.
 
 ## Rules
+
+- A worker limit goes to a package's test script as `pnpm --filter <package> run test --maxWorkers=2`.
+  Written after a bare `test` it is refused by pnpm and the set does not run at all.
+- Give every leg a time limit. A test file that leaks a listening server never
+  exits, and the leg then waits for ever (the tool's set did, 2026-12-23).
 
 - Never run the gate mid-iteration; batch per shippable chunk.
 - Legs run as background tasks — don't block on one before starting the other.
