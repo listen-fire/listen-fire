@@ -253,12 +253,16 @@ pub async fn segment(host: Host, input: SegmentInput) -> Json {
     // host's account, which a refused result still owes.
     let mut bytes = done.to_string().len();
     // A run never fails by what it returned: past the limit with it, the
-    // value is left out and the result says why, measured again without it.
+    // value is left out and the result says why. It is measured again
+    // without the value and without the reason, which is not counted: a
+    // result that fits without the value completes, however long the reason.
     if bytes > input.limits.max_result_bytes {
         if let Some(result) = done.get_mut("result").and_then(Json::as_object_mut) {
             if result.remove("returned").is_some() {
-                result.insert("returnedUnwritable".into(), json!(too_large_message(input.limits.max_result_bytes)));
                 bytes = done.to_string().len();
+                if let Some(result) = done.get_mut("result").and_then(Json::as_object_mut) {
+                    result.insert("returnedUnwritable".into(), json!(too_large_message(input.limits.max_result_bytes)));
+                }
             }
         }
     }
@@ -3677,6 +3681,25 @@ mod tests {
         let alone = within(400);
         assert_eq!(alone["result"]["returnedUnwritable"], json!(too_large_message(400)), "{alone}");
         assert_eq!(alone["result"]["movementName"], json!("Go"));
+    }
+
+    /// The reason a value is not handed back is not counted against the
+    /// limit: a result that fits without the value completes with it, even
+    /// where the reason's own text is longer than the value it replaces.
+    #[test]
+    fn a_result_that_fits_without_the_returned_value_completes_whatever_the_reasons_length() {
+        let within = |bytes: usize| returning_within("  return 1", json!({ "maxResultBytes": bytes }));
+        let (mut low, mut high) = (1, 100_000);
+        while low < high {
+            let mid = (low + high) / 2;
+            if within(mid)["result"].get("returned").is_some() { high = mid } else { low = mid + 1 }
+        }
+        // One byte under the limit the value fits: the result without it is
+        // smaller than the reason is long.
+        let past = within(low - 1);
+        assert!(past.get("thrown").is_none(), "{past}");
+        assert!(past["result"].get("returned").is_none(), "{past}");
+        assert_eq!(past["result"]["returnedUnwritable"], json!(too_large_message(low - 1)), "{past}");
     }
 
     /// A value holding the same list twice at each of 40 levels is 2^40
