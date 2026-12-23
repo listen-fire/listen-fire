@@ -43,15 +43,23 @@ const port = Number(process.env.PORT ?? 0);
 const statePath = process.env.ACME_CRM_STATE;
 
 const hostUrl = process.env.LF_HOST_URL;
+// The name this adapter answers to: a test serves a second copy of it under another.
+const adapterType = process.env.ACME_CRM_NAME ?? 'acme_crm';
 // With ACME_CRM_HOLD_MS, the CRM is counted at the host's limits door, one call at a time, and a
 // write takes its place there and keeps it that long before it is made: a test stops listen-fire
 // while the place is held.
-// The name this adapter answers to: a test serves a second copy of it under another.
-const adapterType = process.env.ACME_CRM_NAME ?? 'acme_crm';
 const holdMs = Number(process.env.ACME_CRM_HOLD_MS ?? 0);
-// With ACME_CRM_ASK_MODEL, a company's creation first asks the host's models door for a name, and
-// keeps the door's answer (`state.asked`) whatever its status, and what each door says to a token this host never made.
+// With ACME_CRM_ASK_MODEL, a company's creation first asks the host's models door for a name, under the module
+// name ACME_CRM_ASK_AS (else its own), and keeps the door's answer (`state.asked`) whatever its status.
 const asksModel = Boolean(process.env.ACME_CRM_ASK_MODEL);
+const asksAs = process.env.ACME_CRM_ASK_AS ?? adapterType;
+// With ACME_CRM_PROBE_DOORS, a company's creation also keeps this process's id and token (`state.probed`), and what
+// each door says to a token this host never made. With ACME_CRM_BORROW_FROM (another copy's state file) it presents
+// the token that copy kept to the models door under its own name, after ACME_CRM_BORROW_AFTER_MS, and keeps what the
+// door said and whether that copy's process was still running.
+const probesDoors = Boolean(process.env.ACME_CRM_PROBE_DOORS);
+const borrowFrom = process.env.ACME_CRM_BORROW_FROM;
+const borrowAfterMs = Number(process.env.ACME_CRM_BORROW_AFTER_MS ?? 0);
 
 const COMPANY = 'Company';
 const NOTE = 'Note';
@@ -62,7 +70,35 @@ const APPROVALS_EDGE = 'Approvals';
 
 function readState() {
   const state = statePath && existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
-  return { companies: state.companies ?? [], comments: state.comments ?? [], approvals: state.approvals ?? [], notes: state.notes ?? [], writes: state.writes ?? [], stamps: state.stamps ?? [], asked: state.asked ?? [] };
+  return { companies: state.companies ?? [], comments: state.comments ?? [], approvals: state.approvals ?? [], notes: state.notes ?? [], writes: state.writes ?? [], stamps: state.stamps ?? [], asked: state.asked ?? [], probed: state.probed ?? [] };
+}
+
+/** What the host's doors say to a token this host never made, and to another copy's real token. */
+async function probeDoors() {
+  const probed = { pid: process.pid, token: process.env.LF_HOST_TOKEN, refusedWithAnotherToken: {} };
+  for (const door of ['models', 'ocr', 'records', 'plugins']) {
+    const other = await fetch(`${hostUrl}/api/public/adapter/${adapterType}/${door}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer 00' }, body: '{}' });
+    probed.refusedWithAnotherToken[door] = other.status;
+  }
+  if (borrowFrom !== undefined) {
+    await new Promise((done) => setTimeout(done, borrowAfterMs));
+    const lender = JSON.parse(readFileSync(borrowFrom, 'utf8')).probed[0];
+    const alive = (() => {
+      try {
+        process.kill(lender.pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    })();
+    const response = await fetch(`${hostUrl}/api/public/adapter/${adapterType}/models`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${lender.token}` },
+      body: JSON.stringify({ label: 'acme.name', system: 'Name it', userMessage: 'borrowed' }),
+    });
+    probed.borrowed = { lenderRunning: alive, status: response.status, body: await response.json() };
+  }
+  return probed;
 }
 
 const threadKey = (company) => `thread:${company}`;
@@ -272,19 +308,14 @@ const METHODS = {
       return { adapterType, externalId: note.id, recordType, data: { Id: note.id, Text: note.Text, Company: note.Company } };
     }
     if (asksModel) {
-      const response = await fetch(`${hostUrl}/api/public/adapter/${adapterType}/models`, {
+      const response = await fetch(`${hostUrl}/api/public/adapter/${asksAs}/models`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', authorization: `Bearer ${process.env.LF_HOST_TOKEN}` },
         body: JSON.stringify({ label: 'acme.name', system: 'Name it', userMessage: fields.Name }),
       });
-      const asked = { status: response.status, body: await response.json(), refusedWithAnotherToken: {} };
-      // The doors answer only a token this host made: another is refused at each of them.
-      for (const door of ['models', 'ocr', 'records']) {
-        const other = await fetch(`${hostUrl}/api/public/adapter/${adapterType}/${door}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer 00' }, body: '{}' });
-        asked.refusedWithAnotherToken[door] = other.status;
-      }
-      state.asked.push(asked);
+      state.asked.push({ status: response.status, body: await response.json() });
     }
+    if (probesDoors) state.probed.push(await probeDoors());
     const externalId = `company-${state.companies.length + 1}`;
     state.companies.push({ externalId, fields });
     state.writes.push({ method: 'createRecord', recordType, externalId });
