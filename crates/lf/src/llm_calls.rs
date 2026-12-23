@@ -92,9 +92,9 @@ pub(crate) const BUDGET_SPENT: &str = "this run's cost budget is spent: the pric
 pub enum Failed {
     /// The request itself is malformed: a fault in the caller, not the run's.
     Fault(String),
-    /// The call failed; the run fails with this message. `cost` is what the vendor billed before the call
-    /// failed, which the run is still charged.
-    Run { message: String, cost: Vec<(String, i64)> },
+    /// The call failed; the run fails with this message. `cost` is the cost lines of what the vendor
+    /// billed before the call failed: the host answers them with the error, and the engine charges them.
+    Run { message: String, cost: Js },
 }
 
 /// Serve one `llm` request of the engine.
@@ -117,7 +117,7 @@ async fn serve_by(models: Option<&ModelsModule>, label: &str, args: &Json, run_i
                     Ok(Js::Obj(answer))
                 }
                 Err(ChatError::BudgetSpent) => Ok(refused(&meter)),
-                Err(ChatError::Failed(message)) => Err(Failed::Run { message, cost: meter.charged() }),
+                Err(ChatError::Failed(message)) => Err(Failed::Run { message, cost: meter.lines() }),
             }
         }
         other => Err(Failed::Fault(format!("the host has no route for {other}"))),
@@ -1453,13 +1453,13 @@ pub(crate) mod tests {
                 let (module, _) = models_module(answered_with(r#""truncated":true,"continuations":1"#), None).await;
                 let Err(Failed::Run { message, cost }) = serve_by(Some(&module), "llm.extractCall.call", &args, None).await else { panic!("expected a failure") };
                 assert!(message.contains("still truncated"), "{message}");
-                assert_eq!(cost, [("acme/small".to_owned(), 10)]);
+                assert_eq!(cost.to_json(), r#"[{"source":"acme/small","microdollars":10}]"#);
                 let (module, _) = models_module(answered(10), None).await;
                 let Ok(answer) = serve_by(Some(&module), "llm.extractCall.call", &args, None).await else { panic!("expected an answer") };
                 assert_eq!(answer.get("cost").unwrap().to_json(), r#"[{"source":"acme/small","microdollars":10}]"#);
                 // A call the vendor never answered bills nothing.
                 let Err(Failed::Run { cost, .. }) = serve_by(None, "llm.extractCall.call", &args, None).await else { panic!("expected a failure") };
-                assert!(cost.is_empty());
+                assert_eq!(cost.to_json(), "[]");
             })
             .await;
     }

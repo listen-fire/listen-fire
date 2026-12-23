@@ -1607,12 +1607,7 @@ async fn route(host: &SegmentHost<'_>, label: &str, args: &Json) -> Result<Answe
                     Ok(Some(host.wire.borrow().write(&Hv::of_js(&answer))))
                 }
                 Err(crate::llm_calls::Failed::Fault(message)) => return Err(Fault(message)),
-                Err(crate::llm_calls::Failed::Run { message, cost }) => {
-                    // The vendor billed the call before it failed: no answer carries that to the engine's ledger.
-                    let billed: Vec<(String, f64)> = cost.into_iter().map(|(label, microdollars)| (label, microdollars as f64)).collect();
-                    charge_run(host, &billed).map_err(Fault)?;
-                    Err(failure(message))
-                }
+                Err(crate::llm_calls::Failed::Run { message, cost }) => Ok(Some(failed_model_call(host, message, cost))),
             }
         }
         // The engine asks with its values on the wire and reads the answer as
@@ -1942,6 +1937,17 @@ async fn adapters_call(host: &SegmentHost<'_>, args: &Json) -> Result<Answer, Fa
     }))))
 }
 
+/// A model call that failed after its vendor billed it: answered as an adapter call's failure is,
+/// the error by its `ref` and the cost lines beside it, so the engine's ledger charges them as the
+/// host's account does, and the cap counts them before the segment's next priced call.
+fn failed_model_call(host: &SegmentHost<'_>, message: String, cost: Js) -> Json {
+    host.charge(Some(&cost));
+    let mut errors = host.host_errors.borrow_mut();
+    errors.push(failure(message.clone()));
+    let error = Js::Obj(obj! { "message" => Js::Str(message), "ref" => Js::Num((errors.len() - 1).into()) });
+    host.wire.borrow().write(&Hv::of_js(&Js::Obj(obj! { "error" => error, "cost" => cost })))
+}
+
 /// What a module's answers said they spent on paid services, as the
 /// engine's cost lines (`adapter:<label>`), each rounded as its ledger
 /// rounds it so the two accounts agree.
@@ -1955,8 +1961,8 @@ fn cost_lines(spent: &[(String, f64)]) -> Vec<Js> {
         .collect()
 }
 
-/// What a failed call's vendor billed (a plugin's module, a model call): no answer carries it
-/// to the engine's ledger, so it goes to the run's account directly.
+/// What a failed plugin call's module billed: no answer carries it to the engine's ledger, so it
+/// goes to the run's account directly.
 fn charge_run(host: &SegmentHost<'_>, spent: &[(String, f64)]) -> Result<(), String> {
     let total: f64 = spent.iter().map(|(_, micro)| micro).sum();
     if total > 0.0 {
@@ -2378,6 +2384,42 @@ mod tests {
         let refused = fire_route_answer(tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(fire_answered(&refusing, &asked(&held), failing, &|| true, &|| false)), "run-7", wall_clock_fault(std::time::Duration::from_secs(5))).unwrap_err();
         assert_eq!((refused.message.as_str(), refused.lease_lost), ("fire cannot pass the file \"b.txt\": gone", false));
         assert!(refusing.started_with.borrow().is_none(), "nothing was fired");
+    }
+
+    /// A model call that failed after its vendor billed it is answered with its error, by the `ref` of the host's
+    /// own failure, and the cost lines beside it; the segment's account is charged them, so it agrees with the
+    /// engine's ledger, and nothing goes to the run's total past the two.
+    #[test]
+    fn a_failed_model_call_is_answered_with_its_error_and_cost_and_charged_to_the_segments_account() {
+        use crate::doors::tests::{InboxProject, NOTED, SECRET};
+        let project = InboxProject::with(NOTED, &format!("inbox:\n  external: inbox\n  webhook_secret: {SECRET}\n"), "");
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        tokio::task::LocalSet::new().block_on(&runtime, async {
+            let session = project.session().await;
+            let (set, secrets) = (session.file_set(), session.secrets());
+            let externals = session.externals_in(&set, &secrets);
+            let host = SegmentHost::new(SegmentHostParts {
+                segment_id: "seg-1".into(),
+                run_id: "run-7".into(),
+                fence: None,
+                store: &*session.store,
+                adapters: SegmentAdapters::new("seg-1", &externals, crate::credential_calls::CallOrigin::Arrival),
+                documents: &session.documents,
+                resumed_leaf: None,
+                resumed_state: None,
+                settling_race: None,
+                keeps_trace: true,
+                fires: None,
+            });
+            let cost = Js::parse(br#"[{"source":"acme/small","microdollars":10}]"#).unwrap();
+            let answer = failed_model_call(&host, "cut short".into(), cost);
+            assert_eq!(
+                answer,
+                json!(["o", [["error", ["o", [["message", "cut short"], ["ref", 0]]]], ["cost", ["l", [["o", [["source", "acme/small"], ["microdollars", 10]]]]]]]])
+            );
+            assert_eq!(*host.spent.borrow(), BTreeMap::from([("acme/small".to_owned(), 10.0)]));
+            assert_eq!(host.host_errors.borrow().iter().map(|e| e.message.as_str()).collect::<Vec<_>>(), ["cut short"]);
+        });
     }
 
     /// A write that needs a vendor file, through the whole wiring: `drive` sets when the segment's reads end,

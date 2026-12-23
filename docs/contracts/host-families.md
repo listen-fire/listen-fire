@@ -64,7 +64,8 @@ interface CostLine { source: string; microdollars: number } // source is `kind:n
 type Priced<I> = I & { budget: Budget };
 type Costed<O> = O & { cost?: CostLine[] };                  // absent: spent nothing
 type BudgetRefusal = Costed<{ error: HostCallError & { kind: 'budget' } }>;
-type PricedAnswer<O> = Costed<O> | BudgetRefusal;
+type FailedPricedCall = Costed<{ error: HostCallError }>;         // a call that failed after it was billed
+type PricedAnswer<O> = Costed<O> | BudgetRefusal | FailedPricedCall;
 
 // Failures as data
 interface HostCallError {
@@ -404,6 +405,7 @@ answer: PricedAnswer<{
 ```
 
 - The engine checks `control.cancel.cancelled` before each call; a cancel stops the run there.
+- **A call that failed after its vendor billed it** (an answer cut short, for one) may be answered `{ error: { message, … }, cost }`, of any `kind` but `budget`, rather than thrown. The engine charges `cost` to its ledger as the answer arrives, so the segment's next priced call already meets the cap the call took the run to, and then fails the call with the host's error, as it fails a failed `adapters.call`. A host that throws instead charges nothing through the engine. `listen-fire`'s host answers this way; the Node host does not yet. The same holds for every priced answer (`llm.transforms.invoke`, `files.resolveFileText`).
 - **Persist:** usage rows against the run (production bills each call to the run it names).
 - **Retry:** the host's own. The engine asks once more for an extraction reply it cannot read, naming the issues, and retries nothing else. Transient provider errors are retried inside the host.
 
@@ -846,7 +848,7 @@ answer:  { run: string } | { refused: 'cap' | 'missing' | 'misfit'; message: str
 
 ## Spend
 
-The engine keeps the run's ledger (`movement_engine/run_context.ts`). The budget it sends with each priced call is the run's cap less what it has spent against it (`null` with no cap), and every answer's `cost` is charged. An `adapters.call` carries the same budget, for a module that asks the host for a model. A host refuses priced work past the budget by answering a `BudgetRefusal` carrying what the call spent first; the engine charges that, raises the run's cap (`RunCostCapExceeded`) from its own figures, and suspends the run there (`park.sink.commitLimitPause`, then `commitSuspension`).
+The engine keeps the run's ledger (`movement_engine/run_context.ts`). The budget it sends with each priced call is the run's cap less what it has spent against it (`null` with no cap), and every answer's `cost` is charged. An `adapters.call` carries the same budget, for a module that asks the host for a model. A host refuses priced work past the budget by answering a `BudgetRefusal` carrying what the call spent first; the engine charges that, raises the run's cap (`RunCostCapExceeded`) from its own figures, and suspends the run there (`park.sink.commitLimitPause`, then `commitSuspension`). A priced call that fails after it was billed is answered as a `FailedPricedCall`: the engine charges its cost and fails the call with the error.
 
 ## The Rust engine's requests
 
