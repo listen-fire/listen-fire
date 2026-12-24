@@ -19,19 +19,18 @@
 //     through them; target-capable adapters override.
 //
 // ── THE ONE RULE every adapter follows (name ↔ structured-identifier) ──
-// A position's `recordType` is the pretty TYPE NAME (the `displayName`) — the
-// only type currency the framework, the engine, and other adapters ever see.
-// Your own routing identifier (an object slug, a `{ baseId, tableId }`, a kind
-// enum, a node-type UUID — whatever your API actually needs) is PRIVATE: it
-// lives only in a per-adapter `name → identifier` cache (built from your own
-// introspection, or read off the event/record when only the payload exposes
-// it), and you resolve the name → identifier on the first line of each method.
-// NEVER stamp your identifier onto a position you emit, and never encode it into
-// a magic string. A position that carries a raw identifier is a leak — it drifts
-// loudly at the resolver boundary, by design, so the bug is caught immediately
-// rather than silently tolerated. (See `airtable/` for the introspected-id
-// reference, `native_valuations.ts` for the fixed-set variant, and
-// `plans/2026-06-29-typeid-displayname-duality/1_name_to_identifier_cache.md`.)
+// A position's `recordType` is the TYPE ID: the `typeId` your own
+// `listEntryPoints()` and `describe()` give the type. It is the one identity of
+// a type, and it is what travels: in the catalog, in each call's `recordType`
+// and in the stamp on every position you emit. The `displayName` is only what
+// is shown; two types may share one, and a name that two entries hold resolves
+// to neither (`resolveTypeRef` refuses it by naming both).
+// Whatever else your API needs to route a call (a `{ baseId, tableId }`, a kind
+// enum, a node-type UUID) stays PRIVATE: keep it in a per-adapter
+// `typeId → routing` cache built from your own introspection, and resolve it on
+// the first line of each method. Never encode it into a magic string. (See
+// `airtable/` for the introspected-id reference and `native_valuations.ts` for
+// the fixed-set variant.)
 //
 // The KG adapter is intentionally NOT built on this base — its source
 // positions are `kg-node`/`kg-edge` rather than `external-record`, and
@@ -86,46 +85,63 @@ export abstract class BaseAdapter implements Adapter {
   abstract describe(typeId: string): Promise<SchemaTypeDescriptor | null>;
 
   /**
-   * Natural-name ⇄ internal-id resolver for THIS instance, memoized from the
+   * Name ⇄ internal-id resolver for THIS instance, memoized from the
    * instance's OWN `listEntryPoints()` / `describe()` (instances are
-   * per-credential). The interface methods below trade in the program's
-   * NATURAL names; each resolves them to the adapter's own internal currency
-   * on its first line through this — the engine/host does NO id-translation.
+   * per-credential). A call names its type by `typeId`; field and edge names
+   * resolve against that type through this, on each method's first line.
    *
-   * `describe()` itself takes an internal `typeId` (its result FEEDS the
-   * resolver, so it cannot depend on it) — callers translate the natural type
-   * name to an id with `resolver().typeId(...)` before calling `describe`.
-   *
+   * `describe()` itself takes a `typeId` (its result FEEDS the resolver, so it
+   * cannot depend on it): a caller holding a display name goes through
+   * `resolveTypeRef` before calling `describe`.
    */
   protected readonly resolver: ScopedResolver = memoizedResolver(this);
 
   /**
-   * Resolve a `describe(ref)` argument to this adapter's INTERNAL typeId.
-   * `describe` keeps its internal-typeId contract for the legacy callers that
-   * feed it (the resolver build, the TG editor's stored `targetTypeRef`s), but
-   * the movement engine and checker reach it by the program's NATURAL type
-   * name — so each adapter accepts BOTH: a `ref` that matches an entry's
-   * `displayName` resolves to that entry's typeId; otherwise `ref` is already
-   * the internal typeId (or an unknown one — the adapter's own `describe`
-   * returns null for it). Entries-only, memoized — never calls `describe`, so
-   * there's no recursion.
+   * Resolve a `describe(ref)` argument to this adapter's typeId. The typeId is
+   * the one identity of a type; the display name is only what is shown. A
+   * `ref` that is an entry's typeId resolves to itself. A `ref` that is the
+   * display name of exactly one entry resolves to that entry's typeId, for a
+   * caller (or a module's older stamp) that still names a type by its name. A
+   * name two entries hold resolves to neither: it throws, naming both. Any
+   * other `ref` is returned as it is (the adapter's own `describe` returns
+   * null for an unknown one). Entries-only, memoized — never calls
+   * `describe`, so there's no recursion.
    */
   protected async resolveTypeRef(ref: string): Promise<string> {
-    if (this.typeIdByDisplayName === undefined) {
-      this.typeIdByDisplayName = (async () => {
-        const map = new Map<string, string>();
+    if (this.entryIdentities === undefined) {
+      this.entryIdentities = (async () => {
+        const typeIds = new Set<string>();
+        const typeIdsByDisplayName = new Map<string, string[]>();
         for (const entry of await this.listEntryPoints()) {
-          map.set(entry.displayName, entry.typeId);
+          typeIds.add(entry.typeId);
+          const held = typeIdsByDisplayName.get(entry.displayName) ?? [];
+          if (!held.includes(entry.typeId)) held.push(entry.typeId);
+          typeIdsByDisplayName.set(entry.displayName, held);
         }
-        return map;
+        return { typeIds, typeIdsByDisplayName };
       })();
-      this.typeIdByDisplayName.catch(() => {
-        this.typeIdByDisplayName = undefined;
+      this.entryIdentities.catch(() => {
+        this.entryIdentities = undefined;
       });
     }
-    return (await this.typeIdByDisplayName).get(ref) ?? ref;
+    const { typeIds, typeIdsByDisplayName } = await this.entryIdentities;
+    // An id is the identity, so a string that is one wins over a name another
+    // entry happens to spell the same.
+    if (typeIds.has(ref)) return ref;
+    const held = typeIdsByDisplayName.get(ref);
+    if (held === undefined) return ref;
+    const [only, ...others] = held;
+    if (only !== undefined && others.length === 0) return only;
+    // Choosing one of several would route a read or a write to another
+    // table, base or kind than the caller meant.
+    throw new Error(
+      `${this.adapterType}: the name '${ref}' is held by ${held.length} types (${held.map((id) => `'${id}'`).join(', ')}); name one by its type id.`,
+    );
   }
-  private typeIdByDisplayName?: Promise<Map<string, string>>;
+  private entryIdentities?: Promise<{
+    typeIds: ReadonlySet<string>;
+    typeIdsByDisplayName: ReadonlyMap<string, readonly string[]>;
+  }>;
 
   /**
    * Default identity resolution: match an inbound record against the
@@ -149,8 +165,8 @@ export abstract class BaseAdapter implements Adapter {
    * Default field read: scalar lookup on the position's data payload, keyed by
    * the adapter's OWN internal field id. The interface hands `fieldId` as the
    * program's NATURAL name (the field `displayName`) and the position carries
-   * the NATURAL type name as its `recordType` (the source-read wrapper stamps
-   * it); we translate the natural field to the internal id this instance's
+   * its type's `recordType` (a type id; the source-read wrapper stamps it, and
+   * a module not yet restamped still stamps the display name); we translate the natural field to the internal id this instance's
    * data is keyed by, against that type, through THIS instance's own resolver.
    * Works for any position that carries its record inline. Adapters whose
    * records carry nested envelopes (Attio's `values` arrays, …) or
@@ -172,9 +188,9 @@ export abstract class BaseAdapter implements Adapter {
   /**
    * Translate a NATURAL field name to this adapter's internal field id against
    * a position's type — the per-method first-line translation the interface
-   * requires. The position's `recordType` IS the natural type name (the
-   * source-read wrapper stamps it), so the field resolves directly through this
-   * instance's own resolver; a miss throws drift (Decision #4). When the
+   * requires. The position's `recordType` is a type id (the source-read
+   * wrapper stamps it; a module not yet restamped still stamps the display
+   * name), so the field resolves directly through this instance's own resolver; a miss throws drift (Decision #4). When the
    * position has no type to resolve against (a typeless inbound node) there is
    * nothing to translate — the natural name is used as-is.
    */

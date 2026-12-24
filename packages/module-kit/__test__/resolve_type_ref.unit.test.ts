@@ -2,7 +2,12 @@ import { BaseAdapter } from '../adapter/base';
 
 import type { SchemaEntryPoint, SchemaTypeDescriptor, TriggerType } from 'engine-contracts';
 
-const entry = (typeId: string, displayName: string): SchemaEntryPoint => ({ typeId, displayName });
+const entry = (typeId: string, displayName: string): SchemaEntryPoint => ({
+  typeId,
+  displayName,
+  writable: true,
+  readable: true,
+});
 
 class Demo extends BaseAdapter {
   readonly adapterType = 'demo';
