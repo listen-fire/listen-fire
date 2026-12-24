@@ -152,8 +152,13 @@ pub(super) fn run_given(catalog: &Json, stamp: &str, body: &str, given: Given) -
                 "createRecord" => json!({ "adapterType": "crm", "externalId": "made-1", "recordType": args["recordType"], "data": {} }),
                 "updateRecord" => json!({ "adapterType": "crm", "externalId": args["externalId"], "recordType": args["recordType"], "data": {} }),
                 "linkRecords" => json!({ "created": true }),
-                // A cell the module leaves out, as Airtable leaves out an empty one.
-                "getFieldValue" => Json::Null,
+                // The arrival's own cells; any other the module leaves out,
+                // as Airtable leaves out an empty one.
+                "getFieldValue" => match args["fieldId"].as_str() {
+                    Some("id") => json!("deal-1"),
+                    Some("Name") => json!("Osprey"),
+                    _ => Json::Null,
+                },
                 other => panic!("unexpected adapter method {other}"),
             };
             json!({ "value": { "result": crate::env::encode_plain(&crate::env::js_of_json(&result)) } })
