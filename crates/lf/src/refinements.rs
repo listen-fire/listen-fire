@@ -1633,4 +1633,21 @@ mod tests {
             assert_eq!(codes(&checked_lines(&lines)), ["MOV_UNKNOWN_PROPERTY"], "the pipeline sheet's Board has no Size: {lines:?}");
         }
     }
+
+    /// What a narrowing of the second hop must leave as it was: one sheet's
+    /// Board read by a field it has; a hop to a sheet's tables that no WHERE
+    /// narrows, which reads any field as before; and a WHERE on the tables
+    /// with none on the sheets, whose landing has no `Tables` edge.
+    #[test]
+    fn a_second_hop_no_where_narrows_and_a_single_sheet_check_as_before() {
+        let pipeline = "  p = s-[x:Spreadsheet WHERE x.Title == \"Pipeline Sheet\"]->-[t:Tables WHERE t.Name == \"Board\"]-> { return t.Owner }";
+        assert_eq!(checked_lines(&[pipeline]), Vec::<(String, String)>::new(), "one sheet's Board, by its own field");
+        let unnarrowed = "  p = s-[x:Spreadsheet WHERE x.Title == \"Pipeline Sheet\"]->-[t:Tables]-> { return t.Size }";
+        let other = "  o = s-[y:Spreadsheet WHERE y.Title == \"Other Sheet\"]->-[u:Tables]-> { return u.Owner }";
+        for lines in [[unnarrowed, other], [other, unnarrowed]] {
+            assert_eq!(checked_lines(&lines), Vec::<(String, String)>::new(), "a hop no WHERE narrows lands as before: {lines:?}");
+        }
+        let unnarrowed_sheets = "  p = s-[x:Spreadsheet]->-[t:Tables WHERE t.Name == \"Board\"]-> { return t.Size }";
+        assert_eq!(codes(&checked_lines(&[unnarrowed_sheets])), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "the unnarrowed sheet has no Tables edge");
+    }
 }
