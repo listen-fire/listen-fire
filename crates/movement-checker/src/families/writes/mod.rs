@@ -1151,7 +1151,8 @@ impl Checker<'_> {
             parent_type == from || schema.as_ref().and_then(|s| s.unions.as_ref()).and_then(|u| u.get(from)).is_some_and(|members| members.iter().any(|m| m == parent_type))
         };
         let from_display = |from: &str| {
-            schema.as_ref().and_then(|s| s.union_display_names.as_ref()).and_then(|n| n.get(from).cloned()).unwrap_or_else(|| from.to_string())
+            let union_shown = schema.as_ref().and_then(|s| s.union_display_names.as_ref()).and_then(|n| n.get(from).cloned());
+            union_shown.unwrap_or_else(|| schema.as_ref().map_or(from, |s| crate::types::position::shown_name(s, from)).to_string())
         };
         let missing: Vec<_> = required
             .iter()
