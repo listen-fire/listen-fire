@@ -27,7 +27,7 @@ pub(crate) use refusals::WriteLanded;
 use movement_parser::ast::{
     FieldEntry, FieldWriteMode, MatchExpression, PathHead, PathRoot, Span, UniqueClause, WriteExpression, WriteSpread, WriteTarget,
 };
-use movement_parser::catalog::types::{EdgeSchema, JsMap, PositionSchema, SchemaFieldType, WritableRootSchema};
+use movement_parser::catalog::types::{EdgeSchema, InstanceSchema, JsMap, PositionSchema, SchemaFieldType, WritableRootSchema};
 use movement_parser::lowering::expression::{Expression, StaticValue, TraversalStep};
 
 use crate::checker::Checker;
@@ -278,7 +278,8 @@ impl Checker<'_> {
         let mut omittable = 0;
         for field in &fields {
             let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(Ty::from_schema);
-            let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(one_record_held);
+            let schema = crate::types::position::instance_of_ref(handle.as_ref()).map(|instance| &*instance.schema);
+            let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(|held| one_record_held(schema, held));
             if let Some(root) = &root
                 && target_type.is_none()
             {
@@ -1479,7 +1480,8 @@ impl Checker<'_> {
         self.check_identity(unique_by, root.as_ref(), &root_description, scope, local);
         for field in &fields {
             let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(Ty::from_schema);
-            let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(one_record_held);
+            let schema = crate::types::position::instance_of_ref(handle.as_ref()).map(|instance| &*instance.schema);
+            let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(|held| one_record_held(schema, held));
             if let Some(root) = &root
                 && target_type.is_none()
             {
@@ -1602,12 +1604,18 @@ struct FieldFit<'h> {
 
 /// The record a field of a writable root holds, where the catalog says it
 /// holds one: a `record` field, absent or not. A list of records is a `list`
-/// of it, which this is not.
-fn one_record_held(field: &SchemaFieldType) -> Option<String> {
-    use movement_parser::catalog::types::Composite;
+/// of it, which this is not. A position is said by the name it shows in
+/// `schema`, the write's own.
+fn one_record_held(schema: Option<&InstanceSchema>, field: &SchemaFieldType) -> Option<String> {
+    use movement_parser::catalog::types::{Composite, PositionRef};
     match field {
+        SchemaFieldType::Composite(Composite::Record { position: Some(PositionRef::Position { position }) }) => {
+            let shown = schema.map_or(position.as_str(), |schema| crate::types::position::shown_name(schema, position));
+            let record = Composite::Record { position: Some(PositionRef::Position { position: shown.to_string() }) };
+            Some(movement_parser::catalog::written_type::spell_field_type(&SchemaFieldType::Composite(record)))
+        }
         SchemaFieldType::Composite(Composite::Record { .. }) => Some(movement_parser::catalog::written_type::spell_field_type(field)),
-        SchemaFieldType::Composite(Composite::MaybeAbsent { of }) => one_record_held(of),
+        SchemaFieldType::Composite(Composite::MaybeAbsent { of }) => one_record_held(schema, of),
         _ => None,
     }
 }
