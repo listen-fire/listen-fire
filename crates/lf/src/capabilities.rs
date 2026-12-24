@@ -32,15 +32,29 @@ impl Capability {
         Self::LENT.into_iter().find(|capability| capability.name() == name)
     }
 
-    /// What a person is told, before a module is added or installed, that a module declaring this may do.
-    pub fn line(self) -> &'static str {
-        match self {
-            Capability::State => "It may keep data of its own between calls (module state).",
-            Capability::Connect => "It may open connections, only to addresses you give it in its settings.",
-            Capability::Models => MODELS_LINE,
-            Capability::Files => "It may read the files a step hands it, and store files it fetches.",
+    /// What a person is told, before a module of `form` is added or installed, that declaring this gets it. A
+    /// component is lent each capability its kind may have, and limited as the lending says; a Node process is lent
+    /// the models door alone (crate::externals::host_env), and no call carries it state or files (crate::protocol).
+    pub fn line(self, form: Form) -> &'static str {
+        match (form, self) {
+            (_, Capability::Models) => MODELS_LINE,
+            (Form::Component, Capability::State) => "It may keep data of its own between calls (module state).",
+            (Form::Component, Capability::Connect) => "It may open connections, only to addresses you give it in its settings.",
+            (Form::Component, Capability::Files) => "It may read the files a step hands it, and store files it fetches.",
+            (Form::Node, Capability::State) => "It declares module state. listen-fire lends a Node module no state.",
+            (Form::Node, Capability::Connect) => "It declares that it opens connections. listen-fire does not hold a Node module to the addresses in its settings.",
+            (Form::Node, Capability::Files) => "It declares files. listen-fire lends a Node module no files.",
         }
     }
+}
+
+/// How a module runs, which decides what a capability it declares gets it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Form {
+    /// A WebAssembly component, run inside listen-fire.
+    Component,
+    /// A Node program, started as a process of its own.
+    Node,
 }
 
 fn lent_names() -> String {
@@ -138,10 +152,15 @@ mod tests {
     }
 
     #[test]
-    fn every_capability_has_its_own_line_and_models_says_what_a_component_says() {
-        let lines: Vec<&str> = Capability::LENT.into_iter().map(Capability::line).collect();
-        assert!(lines.iter().enumerate().all(|(at, line)| !line.is_empty() && !lines[..at].contains(line)), "{lines:?}");
-        assert_eq!(Capability::Models.line(), MODELS_LINE);
+    fn every_capability_has_its_own_line_per_form_and_models_says_the_same_in_both() {
+        for form in [Form::Component, Form::Node] {
+            let lines: Vec<&str> = Capability::LENT.into_iter().map(|capability| capability.line(form)).collect();
+            assert!(lines.iter().enumerate().all(|(at, line)| !line.is_empty() && !lines[..at].contains(line)), "{lines:?}");
+            assert_eq!(Capability::Models.line(form), MODELS_LINE);
+        }
+        for capability in [Capability::State, Capability::Connect, Capability::Files] {
+            assert_ne!(capability.line(Form::Component), capability.line(Form::Node), "{capability:?}");
+        }
     }
 
     #[test]

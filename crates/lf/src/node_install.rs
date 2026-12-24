@@ -15,7 +15,7 @@ use semver::Version;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha512};
 
-use crate::capabilities::Capability;
+use crate::capabilities::{Capability, Form};
 use crate::installed::{folder_chain, quoted, refuse_links, remove_partials, shown, Refusal, MODULES_DIR};
 use crate::module_name::ModuleName;
 use crate::modules_list::{Listing, NodeVersion};
@@ -166,7 +166,7 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
     if let Some(sentence) = &listing.holds_key {
         lines.push(format!("  Its author says it holds a key: {}", quoted(sentence)));
     }
-    lines.extend(Capability::LENT.into_iter().filter(|capability| node.capabilities.contains(capability)).map(|capability| format!("  {}", capability.line())));
+    lines.extend(Capability::LENT.into_iter().filter(|capability| node.capabilities.contains(capability)).map(|capability| format!("  {}", capability.line(Form::Node))));
     lines.push(format!("  The entry says it is built from {} at {} (npm's provenance statement).", quoted(&node.source), shown(&node.revision)));
     lines.push(match node.install_scripts.as_slice() {
         [] => "  npm runs none of the packages' install scripts. The modules list says: none declares one.".to_string(),
@@ -1518,7 +1518,7 @@ mod tests {
         let declaring = NodeVersion { capabilities: vec![Capability::Files, Capability::Models], ..node.clone() };
         let lines = warning_lines(&Warning { name: &named.name, listing: &named, node: &declaring }, &machine);
         let at = lines.iter().position(|line| line == "  Its author says it reaches these hosts: doc.example. listen-fire does not hold it to that.").unwrap();
-        assert_eq!(lines[at + 1..at + 3], [format!("  {}", crate::capabilities::MODELS_LINE), format!("  {}", Capability::Files.line())], "{lines:?}");
+        assert_eq!(lines[at + 1..at + 3], [format!("  {}", crate::capabilities::MODELS_LINE), format!("  {}", Capability::Files.line(Form::Node))], "{lines:?}");
         assert!(!warning_lines(&Warning { name: &named.name, listing: &named, node: &node }, &machine).iter().any(|line| line.contains(crate::capabilities::MODELS_LINE)));
     }
 

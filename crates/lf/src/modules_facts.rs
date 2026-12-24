@@ -6,7 +6,7 @@
 //! A fact is printed only from the place it is read from: a folder that is not the one `lf.lock` pins shows no fact
 //! read from it, and the list's source, revision and key sentence, which `lf.lock` does not record, are not guessed.
 
-use crate::capabilities::Capability;
+use crate::capabilities::{Capability, Form};
 use crate::installed::{component_sentence, installed_modules, shown, Reaching, MODULES_DIR};
 use crate::json::Js;
 use crate::module_name::ModuleName;
@@ -199,7 +199,7 @@ impl View {
                         Declared::Named(hosts) if hosts.is_empty() => "  Its package says it reaches no host. listen-fire does not hold it to that.".to_string(),
                         Declared::Named(hosts) => format!("  Its package says it reaches these hosts: {}. listen-fire does not hold it to that.", hosts.iter().map(|host| shown(host)).collect::<Vec<_>>().join(", ")),
                     });
-                    lines.extend(Capability::LENT.into_iter().filter(|capability| placed.capabilities.contains(capability)).map(|capability| format!("  Its install entry says: {}", capability.line())));
+                    lines.extend(Capability::LENT.into_iter().filter(|capability| placed.capabilities.contains(capability)).map(|capability| format!("  Its install entry says: {}", capability.line(Form::Node))));
                     lines.push(match placed.install_scripts.as_slice() {
                         [] => "  npm ran none of the packages' install scripts. Its shrinkwrap says: none declares one.".to_string(),
                         scripts => format!(

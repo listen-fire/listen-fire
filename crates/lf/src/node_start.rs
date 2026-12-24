@@ -817,6 +817,14 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_adapter_that_declares_state_or_files_is_started_and_not_refused() {
+        for declared in ["[state]", "[files]", "[state, files]"] {
+            let at = placed_named("@acme/doc", &ADAPTER.replace("[models]", declared), ">=24");
+            assert!(module_of(&at).entry(at.records.path()).is_ok(), "{declared}");
+        }
+    }
+
+    #[test]
     fn an_adapter_entry_that_names_a_role_is_refused() {
         let at = placed_named("@acme/doc", &ADAPTER.replace("kind: adapter", "kind: core\nslot: ocr"), ">=24");
         let refusal = module_of(&at).entry(at.records.path()).err().expect("refused");

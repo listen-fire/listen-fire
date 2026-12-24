@@ -126,6 +126,21 @@ test('add fetches the newest version and pins it', async () => {
   assert.match(readFileSync(join(at.dir, '.gitignore'), 'utf8'), /^lf-modules\/$/m);
 });
 
+test('add prints a line for every capability the manifest declares, before anything is fetched', async () => {
+  const fake = await registry();
+  fake.push(REPOSITORY, '0.14.1', component('0.14.1', { capabilities: ['state', 'files'] }));
+  const at = setup(fake);
+  const run = await add(at, '@lf/airtable');
+  const lines = [
+    'It may send requests to: api.airtable.com',
+    'It may also send requests to an address you give at listen-fire connect --base-url.',
+    'It may keep data of its own between calls (module state).',
+    'It may read the files a step hands it, and store files it fetches.',
+  ];
+  assert.ok(run.out.includes(lines.join('\n')), run.out);
+  assert.ok(run.out.indexOf(lines[2]) < Math.max(run.out.indexOf('added @lf/airtable'), run.out.indexOf('(MODULE')), run.out);
+});
+
 test('two adds of two modules at the same moment keep both pins', async () => {
   const fake = await registry();
   fake.push(REPOSITORY, '0.14.1', component('0.14.1'));

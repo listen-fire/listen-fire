@@ -102,6 +102,32 @@ test('neither naming a capability installs, and nothing says it may ask for a mo
   assert.ok(!shown.out.includes(MODELS_LINE), shown.out);
 });
 
+/** What a Node module is told of each capability other than models: what the tool does for a Node process. */
+const NODE_LINES = [
+  'It declares module state. listen-fire lends a Node module no state.',
+  'It declares that it opens connections. listen-fire does not hold a Node module to the addresses in its settings.',
+  'It declares files. listen-fire lends a Node module no files.',
+];
+
+test('state, connect and files on a Node entry are printed with what listen-fire does for a Node process, before and after install', { skip: SKIP }, async () => {
+  const at = await world();
+  publishedAndListed(at, { declared: '[state, connect, files]', listed: ['state', 'connect', 'files'] });
+  const before = await run(at, ['modules', 'show', NAME]);
+  assert.equal(before.code, 0, before.out);
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  const after = await run(at, ['modules', 'show', NAME]);
+  assert.equal(after.code, 0, after.out);
+  for (const line of NODE_LINES) {
+    assert.equal(lines(before.stdout, line), 1, before.out);
+    assert.equal(lines(added.stderr, line), 1, added.out);
+    assert.equal(lines(after.stdout, `Its install entry says: ${line}`), 1, after.out);
+  }
+  const positions = (out: string) => NODE_LINES.map((line) => out.indexOf(line));
+  assert.deepEqual([...positions(added.stderr)].sort((a, b) => a - b), positions(added.stderr), 'in the order state, connect, files');
+  for (const promise of ['only to addresses you give it', 'keep data of its own between calls', 'the files a step hands it']) assert.ok(!added.out.includes(promise), added.out);
+});
+
 test('an entry that names a capability this listen-fire does not lend, or whose capabilities are not names, is refused when the list is read', { skip: SKIP }, async () => {
   const at = await world();
   const npm = loggingNpm(at);

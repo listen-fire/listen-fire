@@ -8,7 +8,7 @@ use std::io::{IsTerminal, Write};
 
 use semver::Version;
 
-use crate::capabilities::Capability;
+use crate::capabilities::{Capability, Form};
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
 use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, Pin, RegistryPin, Replacing, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
@@ -1070,13 +1070,9 @@ fn reach_lines(entry: &Entry, found: &Found, at: &Address) -> Vec<String> {
         Found::Given(_) => "You gave its address, so it is not from the modules list.".to_string(),
     };
     let fills = manifest.role.map(|role| format!("It fills the {} role.", role.name()));
-    let connects = match &manifest.runs {
-        Runs::Component { capabilities, .. } => capabilities.contains(&Capability::Connect),
-        Runs::Remote { .. } | Runs::Mcp { .. } => false,
-    };
-    let asks_models = match &manifest.runs {
-        Runs::Component { capabilities, .. } => capabilities.contains(&Capability::Models),
-        Runs::Remote { .. } | Runs::Mcp { .. } => false,
+    let declared: &[Capability] = match &manifest.runs {
+        Runs::Component { capabilities, .. } => capabilities,
+        Runs::Remote { .. } | Runs::Mcp { .. } => &[],
     };
     let mut lines = vec![format!("{} {}, from {at}", manifest.written(), manifest.version)];
     lines.extend(fills);
@@ -1086,12 +1082,7 @@ fn reach_lines(entry: &Entry, found: &Found, at: &Address) -> Vec<String> {
     ]);
     lines.extend(hosts);
     lines.push(installed::address_line(address_field_of(&manifest.runs)));
-    if connects {
-        lines.push(Capability::Connect.line().to_string());
-    }
-    if asks_models {
-        lines.push(Capability::Models.line().to_string());
-    }
+    lines.extend(Capability::LENT.into_iter().filter(|capability| declared.contains(capability)).map(|capability| capability.line(Form::Component).to_string()));
     lines
 }
 
