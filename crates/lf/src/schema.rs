@@ -1045,11 +1045,9 @@ pub fn one_type_per_id(entries: &[Js]) -> Option<String> {
     entries.iter().enumerate().find_map(|(at, entry)| {
         let type_id = entry.get("typeId").and_then(Js::as_str)?;
         let other = entries[..at].iter().find(|earlier| earlier.get("typeId").and_then(Js::as_str) == Some(type_id) && *earlier != entry)?;
-        Some(format!(
-            "lists two different types under the id '{type_id}' ('{}' and '{}'): give each type its own id",
-            key(other.get("displayName")),
-            key(entry.get("displayName"))
-        ))
+        let (first, second) = (key(other.get("displayName")), key(entry.get("displayName")));
+        let shown = if first == second { format!(", both shown '{first}'") } else { format!(" ('{first}' and '{second}')") };
+        Some(format!("lists two different types under the id '{type_id}'{shown}: give each type its own id"))
     })
 }
 
