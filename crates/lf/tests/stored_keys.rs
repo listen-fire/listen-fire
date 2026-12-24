@@ -80,6 +80,43 @@ fn a_tick_0_18_1_ran_is_not_run_again_after_an_upgrade() {
     let kept: Vec<String> = db.prepare("select listen from event_receipt where key = ?1").unwrap().query_map([TICK], |row| row.get(0)).unwrap().map(Result::unwrap).collect();
     assert_eq!(kept, [LISTEN_0_18_1], "the tick is received once, under the name 0.18.1 gave the listen: {polled}");}
 
+/// The poll 0.18.1 kept for the 11:00 tick, as it wrote it (`listen-fire
+/// run --poll t` on this file's project, its cursor set before 11:00).
+const TICK_POLLED: &str = r#"{"adapter":"cron","arrivals":[{"edge":"Ticks","identity":"tick:0 11 24 12 *:UTC:2026-12-24T11:00:00.000Z","landing":{"recordType":"Tick","fields":{"Fired at":"2026-12-24T11:00:00.000Z","Schedule":"0 11 24 12 *","Zone":"UTC"}},"takenApplied":true,"occurredAt":"2026-12-24T11:00:00.000Z"}]}"#;
+
+/// 0.18.1 could not judge the 11:00 tick (a function its filter calls had no
+/// answer), so it kept the arrival waiting under the listen's name and queued
+/// the listen's `judge_waiting` row. After an upgrade in place that row finds
+/// the listen by the same name and judges the tick: it runs once. (This
+/// listen's filter asks no host, so its fact is cleared by no answer: the
+/// rows stand for those of a listen whose filter does.)
+#[test]
+fn a_listen_0_18_1_left_judging_again_is_found_and_judges_after_an_upgrade() {
+    let project = Project::new();
+    project.listens();
+    let db = project.db();
+    db.execute(
+        "insert into delivery (id, subscription_id, external_id, received_at, source, inline, replay_of, events, event_count, request) values ('d-1', 'edge-poll:6f8e5b1458a5becd', null, '2026-12-24T11:00:01.000Z', 'poll', 0, null, '[]', 0, ?1)",
+        [TICK_POLLED],
+    )
+    .unwrap();
+    db.execute(
+        "insert into arrival_unjudged (pipeline, arrival, file, movement, delivery_id, edge, adapter, record_id, landing, reason, cause, noted_at, attempt, waiting, kept_order) values (?1, ?2, 'm', 't', 'd-1', 'Ticks', 'cron', null, ?3, 'a function its filter calls had no answer', null, '2026-12-24T11:00:01.000Z', 1, 1, 1)",
+        rusqlite::params![LISTEN_0_18_1, TICK, r#"{"recordType":"Tick","fields":{"Fired at":"2026-12-24T11:00:00.000Z","Schedule":"0 11 24 12 *","Zone":"UTC"}}"#],
+    )
+    .unwrap();
+    db.execute(
+        "insert into work (kind, key, payload, due_at) values ('judge_waiting', ?1, ?2, '2000-01-01T00:00:00.000Z')",
+        [format!("judge_waiting:{LISTEN_0_18_1}"), format!(r#"{{"pipeline":"{LISTEN_0_18_1}"}}"#)],
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(["drain", "--until-idle", "--kinds", "judge_waiting"]).current_dir(&project.0).env_remove(RETIRED_CEILING).output().unwrap();
+    let drained = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert_eq!(project.rows("select status from run"), ["completed"], "the tick is judged and runs: {drained}");
+    assert_eq!(project.rows("select listen from event_receipt"), [LISTEN_0_18_1], "{drained}");
+    assert_eq!(project.rows("select key from work where kind = 'judge_waiting'"), Vec::<String>::new(), "{drained}");
+}
+
 /// A listen the loop guard paused on 0.18.1 is still paused after the upgrade.
 #[test]
 fn a_listen_0_18_1_paused_stays_paused_after_an_upgrade() {
