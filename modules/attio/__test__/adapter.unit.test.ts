@@ -599,7 +599,7 @@ describe('AttioAdapter record-reference write promises (layer 13)', () => {
     expect(companyEdges.People).toMatchObject({ target: 'Person', writable: true });
     expect(companyEdges.Team!.writable).toBeUndefined();
     // The edge-anchored creates keep their promises through the same path.
-    expect(companyEdges.Notes).toMatchObject({ target: 'Note', writable: true });
+    expect(companyEdges.Notes).toMatchObject({ target: 'attio:note', writable: true });
     expect(companyEdges.Lists!.writable).toBe(true);
   });
 
