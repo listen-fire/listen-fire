@@ -473,3 +473,18 @@ fn a_call_of_a_plugin_that_hands_nothing_back_is_told_what_a_functions_is() {
         assert_eq!(plugin, twin, "{place}");
     }
 }
+
+/// A callee that hands nothing back, handed to a list operation, is told
+/// what its twin function is told.
+#[test]
+fn a_plugin_that_hands_nothing_back_handed_to_a_list_operation_is_told_what_its_twin_is() {
+    let mut differ = Vec::new();
+    for body in ["  x = map([\"a\"], logit)", "  x = filter([\"a\"], logit)", "  map([\"a\"], logit)"] {
+        let source = format!("{}\nfunction go(): <number> {{\n{body}\n  return 1\n}}\n", "");
+        let (plugin, twin) = both_of(LOGIT, &source);
+        if plugin != twin {
+            differ.push(format!("{body}:\n  plugin {plugin:?}\n  twin {twin:?}"));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
