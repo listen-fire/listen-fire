@@ -370,8 +370,8 @@ const unquoted = (text) => {
 
 /**
  * An install entry (lf-external*.yaml) read for the fields a start of the module checks: `name`, `kind`, `slot`, `command`, `url`, `module`,
- * `component`, the names `env` sets and the `capabilities` it declares (each once, as written). Returns the fields, or { problem } when the text gives one of them in a form this check does not read
- * (a block list or a multi-line value); listen-fire's YAML reader reads more forms, so such an entry is refused here, not judged.
+ * `component`, the names `env` sets and the `capabilities` it declares (each once, as written; a flow list or a block list). Returns the fields, or { problem } when the text gives one of
+ * them in a form this check does not read (a block list for `command`, or a multi-line value); listen-fire's YAML reader reads more forms, so such an entry is refused here, not judged.
  */
 export function installEntryFields(text) {
   const fields = { env: [], capabilities: [] };
@@ -394,9 +394,24 @@ export function installEntryFields(text) {
       continue;
     }
     if (name === 'capabilities') {
+      const notAList = { problem: '`capabilities` is not a list of names such as [models]' };
       const flow = /^\[(.*)\]$/.exec(unquoted(value));
-      if (flow === null) return { problem: '`capabilities` is not one flow list such as [models]' };
-      fields.capabilities = [...new Set(flow[1].split(',').map(unquoted).filter((part) => part !== ''))];
+      let names;
+      if (flow !== null) names = flow[1].split(',').map(unquoted).filter((part) => part !== '');
+      else if (unquoted(value) !== '') return notAList;
+      else {
+        // A block list, one `- name` line each, as listen-fire's YAML reader reads it too.
+        names = [];
+        for (let inner = index + 1; inner < lines.length && /^([ \t]+|$)/.test(lines[inner]); inner++) {
+          if (/^[ \t]*(#.*)?$/.test(lines[inner])) continue;
+          const item = /^[ \t]+-[ \t]+(.*?)[ \t]*$/.exec(lines[inner]);
+          if (item === null) return notAList;
+          names.push(unquoted(item[1]));
+        }
+        // Nothing after the key is YAML's null, which listen-fire refuses as no list.
+        if (names.length === 0) return notAList;
+      }
+      fields.capabilities = [...new Set(names)];
       continue;
     }
     if (!['name', 'kind', 'slot', 'command', 'url', 'module', 'component'].includes(name)) continue;

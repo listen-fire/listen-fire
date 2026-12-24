@@ -16,7 +16,7 @@ import { brokenText, checkInstalled as auditCheck, checkShrinkwrapPackages, chec
 import { packedManifestOf, problemsWith } from './judge-packed.mjs';
 import { parseWorkflow } from './workflow-yaml.mjs';
 import { entriesOfFolder, rawTarball } from './fixtures/npm-form-tar.mjs';
-import { bareInstallBeside, differences, filesIn, hiddenInstallScripts, placedManifest, isEngines, isHostName, isRegistryRange, lfNodeOf, listedCounts, listedEntries, maySet, optionalLeftOut, startProblems, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
+import { bareInstallBeside, differences, filesIn, hiddenInstallScripts, installEntryFields, LENT_CAPABILITIES, placedManifest, isEngines, isHostName, isRegistryRange, lfNodeOf, listedCounts, listedEntries, maySet, optionalLeftOut, startProblems, outsideRangeCause, packFileName, packagesOnDisk, pinnedTree, placedFilesDiffer, stagingFiles } from './install-matches-shrinkwrap.mjs';
 import { checkShrinkwrap, makeShrinkwrap, readFullLock } from './make-shrinkwrap.mjs';
 import { checkInstalled, checkPacked, decide, loadSemver, overrideKeys, parseMissing, pinSaid, readLock, Refusal as PinRefusal } from './offline-pins.mjs';
 import { closureOf, overriddenName, overridesInClosure, parseLock } from './closure-overrides.mjs';
@@ -3265,6 +3265,11 @@ test('gate: an install entry is held to what a start of the module checks (node_
   assert.deepEqual(problems(entry(['# a comment', 'settings:', '  - { name: a, label: "b: c" }', 'env:', '  GOOGLE_CLOUD_QUIET: "1"'])), []);
   assert.deepEqual(problems(entry(['env: { LANG: C }']), 'lf-external.ocr.yaml'), []);
   assert.deepEqual(problems(entry(['capabilities: [models]'])), []);
+  // The capabilities are read in every form listen-fire's YAML reader reads them here: a flow list and a block list.
+  assert.deepEqual(installEntryFields(entry(['capabilities: [models, files]'])).capabilities, ['models', 'files']);
+  assert.deepEqual(installEntryFields(entry(['capabilities:', '  - models', '  - "files"  # a comment'])).capabilities, ['models', 'files']);
+  assert.deepEqual(installEntryFields(entry(['capabilities: []'])).capabilities, []);
+  assert.deepEqual(problems(entry(['capabilities:', '  - models'])), []);
   for (const [text, pattern] of [
     [entry([]).replace('kind: core', 'kind: adapter'), /says it is a "adapter", not a module that fills a role.*NODE_MODULE_ROLE_DIFFERS/],
     [entry([]).replace('slot: ocr\n', ''), /says it is a core module with no slot.*NODE_MODULE_ROLE_DIFFERS/],
@@ -3281,7 +3286,10 @@ test('gate: an install entry is held to what a start of the module checks (node_
     [entry(['url: http://127.0.0.1:1/']), /needs exactly one of `command`, `url`, `module` or `component`/],
     [entry([]).replace('name: mod\n', ''), /gives no `name`/],
     [entry(['capabilities: [models, bogus]']), /lf\.capabilities names "bogus", which this listen-fire does not lend \(it lends: state, connect, models, files\).*MODULE_CAPABILITY_NOT_LENT/],
-    [entry(['capabilities:', '  - models']), /cannot be read by this check: `capabilities` is not one flow list/],
+    [entry(['capabilities:', '  - models', '  - bogus']), /lf\.capabilities names "bogus".*MODULE_CAPABILITY_NOT_LENT/],
+    [entry(['capabilities:', '  models: true']), /cannot be read by this check: `capabilities` is not a list of names such as \[models\]/],
+    [entry(['capabilities: models']), /cannot be read by this check: `capabilities` is not a list of names such as \[models\]/],
+    [entry(['capabilities:']), /cannot be read by this check: `capabilities` is not a list of names such as \[models\]/],
     // Rust's Path::join replaces the folder with an absolute path, so listen-fire reads the path from the root of the machine.
     [entry([]).replace('[node, node_modules/', '[node, /node_modules/'), /starts "\/node_modules\/@listen-fire\/mod\/dist\/serve\.js", which is not there when read as listen-fire reads an absolute path, from the root of this machine.*NODE_MODULE_START_UNREADABLE/],
   ]) {
@@ -3293,6 +3301,15 @@ test('gate: an install entry is held to what a start of the module checks (node_
   assert.match(startProblems({ folder, name: '@listen-fire/mod' }).join('\n'), /holds no install entry \(lf-external\.yaml\) at its top/);
   for (const name of ['NODE_OPTIONS', 'ld_preload', 'Path', 'LF_HOST_TOKEN']) assert.equal(maySet(name), false, name);
   for (const name of ['LANG', 'LF_OTHER', 'NODEX']) assert.equal(maySet(name), true, name);
+});
+
+test("gate: the script's capabilities are listen-fire's own, in Capability::LENT's order (capabilities.rs)", () => {
+  const rust = fs.readFileSync(path.join(here, '../../crates/lf/src/capabilities.rs'), 'utf8');
+  const lent = /pub const LENT: \[Capability; \d+\] = \[([^\]]*)\];/.exec(rust);
+  assert.ok(lent !== null, 'capabilities.rs holds Capability::LENT');
+  const named = Object.fromEntries([...rust.matchAll(/Capability::(\w+) => "([a-z]+)",/g)].map(([, variant, name]) => [variant, name]));
+  const names = lent[1].split(',').map((item) => item.trim().replace(/^Capability::/, '')).filter((variant) => variant !== '').map((variant) => named[variant]);
+  assert.deepEqual(LENT_CAPABILITIES, names);
 });
 
 test('gate: the packed file is read the way listen-fire add reads it (files_in at f63fae2122); a name twice but for case, a node_modules folder, a link, a `..` part, a pax size that differs and a file past the limit are each refused by name', () => {
