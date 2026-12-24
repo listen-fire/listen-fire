@@ -124,7 +124,13 @@ impl crate::store::Store {
                     armed.push((id, carried));
                 }
             }
+            // With nothing to carry, each name keeps the state it starts
+            // with, so the next open finds state of its own and reads no
+            // old name again.
             if !keeps(from)? && armed.is_empty() {
+                for taker in &takers {
+                    db.execute("insert into listen_state (pipeline, state) values (?1, ?2) on conflict do nothing", params![taker, crate::resolve::ListenState::default().to_js().to_json()])?;
+                }
                 return Ok(Vec::new());
             }
             for taker in &takers {

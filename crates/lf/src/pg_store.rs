@@ -1653,7 +1653,17 @@ impl RunHostStore for PgStore {
                     armed.push((id, carried));
                 }
             }
+            // With nothing to carry, each name keeps the state it starts
+            // with, so the next open finds state of its own and reads no
+            // old name again.
             if !keeps(from)? && armed.is_empty() {
+                let fresh = crate::resolve::ListenState::default().to_js().to_json();
+                for taker in &takers {
+                    self.execute(
+                        "insert into lf.listen_state (team_id, pipeline, state) values ($1::text::uuid, $2::text, $3::text::jsonb) on conflict do nothing",
+                        &[&self.tenant, taker, &fresh],
+                    )?;
+                }
                 return Ok(Vec::new());
             }
             for taker in &takers {
