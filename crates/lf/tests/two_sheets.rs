@@ -147,3 +147,18 @@ fn a_field_only_the_other_sheets_board_has_is_refused() {
     assert_ne!(code, 0, "{checked}");
     assert!(checked.contains("MOV_UNKNOWN_PROPERTY") && checked.contains("no field 'Size'"), "{checked}");
 }
+
+/// Each sheet's Board read by its own field checks clean, and the run lands
+/// each hop on its own sheet's Board.
+#[test]
+fn each_sheets_board_read_by_its_own_field_checks_and_runs_on_its_own_records() {
+    let project = Project::new("runs", serve(), &format!("  p = {PIPELINE} {{ return t.Owner }}\n  o = {OTHER} {{ return u.Size }}\n  return [p, o]"));
+    let (code, checked) = project.lf(&["check"]);
+    assert_eq!(code, 0, "{checked}");
+    let (code, ran) = project.lf(&["run", "m", "--json"]);
+    assert_eq!(code, 0, "{ran}");
+    let ran: Value = serde_json::from_str(&ran).unwrap_or_else(|e| panic!("not JSON ({e}): {ran}"));
+    let run = &ran["runs"][0];
+    assert_eq!(run["status"], "completed", "{ran}");
+    assert_eq!(run["returned"]["value"], json!([["ops"], ["large"]]), "{ran}");
+}
