@@ -269,3 +269,59 @@ fn the_missing_listen_hint_walks_to_the_type_a_parameter_names() {
     assert_eq!(hints.len(), 1, "{found:#?}");
     assert!(hints[0].ends_with("listen to pipeline-[:Bases]->-[:Deals]-> fire f"), "{}", hints[0]);
 }
+
+/// A connection that holds one type, `Deals`, filed under its table id.
+fn only_deals() -> CatalogSnapshot {
+    CatalogSnapshot::load(
+        r#"{"adapters":{"pipeline":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+          "tblA":{"properties":{"Stage":"text"},"edges":{},"displayName":"Deals"}},
+          "collections":{},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#,
+    )
+    .unwrap()
+}
+
+fn apply(source: &str, fix: &serde_json::Value) -> String {
+    let mut lines: Vec<String> = source.split('\n').map(String::from).collect();
+    let mut edits: Vec<&serde_json::Value> = fix["edits"].as_array().unwrap().iter().collect();
+    edits.sort_by_key(|e| std::cmp::Reverse((e["span"]["start"]["line"].as_u64().unwrap(), e["span"]["start"]["col"].as_u64().unwrap())));
+    for edit in edits {
+        let at = |side: &str| (edit["span"][side]["line"].as_u64().unwrap() as usize - 1, edit["span"][side]["col"].as_u64().unwrap() as usize - 1);
+        let ((sl, sc), (el, ec)) = (at("start"), at("end"));
+        let tail = lines[el][ec..].to_string();
+        let head = lines[sl][..sc].to_string();
+        let joined = format!("{head}{}{tail}", edit["text"].as_str().unwrap());
+        lines.splice(sl..=el, joined.split('\n').map(String::from));
+    }
+    lines.join("\n")
+}
+
+/// What the checker shows an author, or offers to write, names a type by
+/// the name it shows: an offered fix, applied, checks clean, and no text
+/// holds a key.
+#[test]
+fn what_the_checker_offers_to_write_names_a_type_by_the_name_it_shows() {
+    let body = "function score(d: <pipeline-[:Nope]->>) {\n  return d.Stage\n}\n";
+    let found = checked_against(&only_deals(), body);
+    assert_eq!(codes(&found), ["MOV_UNKNOWN_POSITION"], "{found:#?}");
+    assert!(!found[0].message.contains("tblA"), "{}", found[0].message);
+    let fixed = apply(&format!("{PRELUDE}{body}"), found[0].fix.as_ref().expect("a fix"));
+    let again = checked_against(&only_deals(), fixed.strip_prefix(PRELUDE).unwrap());
+    assert_eq!(codes(&again), CLEAN, "{fixed}: {again:#?}");
+
+    // The lists of what a connection has.
+    for body in [
+        "function score(d: <pipeline-[:Deals]->>) {\n  if (d is <pipeline-[:Nope]->>) {\n    return 1\n  }\n  return 0\n}\n",
+        "function score() {\n  s: <pipeline-[:Nope]->.Stage> = \"Seed\"\n  return s\n}\n",
+    ] {
+        let found = checked_against(&only_deals(), body);
+        assert!(!found.is_empty(), "{body}");
+        for d in &found {
+            assert!(d.message.contains("Deals") && !d.message.contains("tblA"), "{body}: {}", d.message);
+        }
+    }
+
+    // A union's types, where a write names none of them.
+    let none = checked_against(&ops_tables(), "function add(ops: <pipeline-[:Ops]->>) {\n  write ops-[:Tables]-><Leads> { Amount: \"1\" }\n  return 1\n}\n");
+    assert_eq!(codes(&none), ["MOV_LINKED_TYPE_MISMATCH"], "{none:#?}");
+    assert!(none[0].message.contains("(Deals | Contacts)"), "{}", none[0].message);
+}
