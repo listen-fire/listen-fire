@@ -607,7 +607,7 @@ pub(crate) mod tests {
     }
 
     /// The listen `judged_by_name` judges by.
-    fn deals_listen(other: &str) -> Listen {
+    pub(crate) fn deals_listen(other: &str) -> Listen {
         let catalog = format!(
             r#"{{"adapters":{{"acme_crm":{{"canFire":true,"constructionArgs":[],"schemas":{{"":{{"positions":{{
       "tblA":{{"displayName":"Deals","properties":{{"id":"text","Name":"text","Tags":{{"kind":"list","of":"text"}}}},"edges":{{}}}},

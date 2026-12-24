@@ -1367,7 +1367,7 @@ impl Session {
         let landings: Vec<String> = listen.plan.member_plans().iter().filter_map(|plan| plan.hops.last().map(|hop| hop.to.clone())).collect();
         let stated = arrival.landing.as_ref().and_then(|landing| landing.get("recordType")).and_then(Js::as_str);
         let landing_type = stated.filter(|stated| landings.iter().any(|to| to == stated)).or(landings.first().map(String::as_str)).unwrap_or_default();
-        let records = crate::loop_breaker::records_of(adapter, arrival, landing_type);
+        let records = crate::loop_breaker::records_of(arrival, crate::loop_breaker::Matching { adapter, landing_type, schema: listen.schema.as_ref() });
         if records.is_empty() {
             return Ok(Vec::new());
         }

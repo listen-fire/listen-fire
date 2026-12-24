@@ -105,12 +105,22 @@ pub fn chain_in(facts: &Js) -> Vec<String> {
     }
 }
 
+/// What an arrival's records are matched to writes against: its module, the
+/// type the listened edge lands on, and the schema of its connection.
+#[derive(Clone, Copy)]
+pub struct Matching<'a> {
+    pub adapter: &'a str,
+    pub landing_type: &'a str,
+    pub schema: Option<&'a movement_parser::catalog::types::InstanceSchema>,
+}
+
 /// The records an arrival is matched to writes by: the record it is about,
 /// where its edge declares `attributes`, and its landing (by the landing's
 /// `recordType`, else `landing_type`, the type the listened edge lands on).
 /// An arrival about a `Run` is matched to the host's own facts about that
 /// run too (crate::records_door): a fact about a run is that run's write.
-pub fn records_of<'a>(adapter: &'a str, arrival: &'a ArrivalIn, landing_type: &'a str) -> Vec<LedgerRecord<'a>> {
+pub fn records_of<'a>(arrival: &'a ArrivalIn, matching: Matching<'a>) -> Vec<LedgerRecord<'a>> {
+    let Matching { adapter, landing_type, .. } = matching;
     let about = arrival.about.as_ref().and_then(|about| Some((about.get("recordType")?.as_str()?, about.get("externalId")?.as_str()?)));
     let landing = arrival.landing.as_ref().and_then(|landing| {
         let record_type = landing.get("recordType").and_then(Js::as_str).unwrap_or(landing_type);
@@ -264,7 +274,13 @@ mod tests {
     /// `now_offset_ms` after T0.
     fn chain_for(store: &dyn RunHostStore, arrival: &ArrivalIn, window_ms: i64, now_offset_ms: i64) -> Vec<String> {
         let since = iso_at(since_of(arrival, window_ms, ms(T0) + now_offset_ms));
-        chain_of(store, &records_of("acme_crm", arrival, "Company"), &since).unwrap()
+        chain_of(store, &records_of(arrival, crm("Company")), &since).unwrap()
+    }
+
+    /// An arrival of the CRM whose listened edge lands on `landing_type`,
+    /// against no schema.
+    fn crm(landing_type: &str) -> Matching<'_> {
+        Matching { adapter: "acme_crm", landing_type, schema: None }
     }
 
     #[test]
@@ -330,7 +346,7 @@ mod tests {
         note.edge = "Note".into();
         note.landing = Some(Js::parse(br#"{"recordId":"note-2","recordType":"Note","fields":{"Id":"note-2"}}"#).unwrap());
         note.about = Some(Js::parse(br#"{"recordType":"Company","externalId":"company-1"}"#).unwrap());
-        let records = records_of("acme_crm", &note, "Note");
+        let records = records_of(&note, crm("Note"));
         assert_eq!(records.iter().map(|r| (r.record_type, r.external_id)).collect::<Vec<_>>(), [("Company", "company-1"), ("Note", "note-2")]);
         assert_eq!(chain_for(&store, &note, 20_000, 1_000), [a1.clone(), b1.clone(), a2.clone()]);
         std::fs::remove_dir_all(dir).unwrap();
@@ -341,10 +357,39 @@ mod tests {
     fn a_landing_naming_no_type_is_the_edges() {
         let mut arrival = company_arrival("company-1", None);
         arrival.landing = Some(Js::parse(br#"{"recordId":"company-1","fields":{}}"#).unwrap());
-        let records = records_of("acme_crm", &arrival, "Company");
+        let records = records_of(&arrival, crm("Company"));
         assert_eq!(records, [LedgerRecord { adapter: "acme_crm", record_type: "Company", external_id: "company-1" }]);
         arrival.landing = Some(Js::parse(br#"{"fields":{}}"#).unwrap());
-        assert_eq!(records_of("acme_crm", &arrival, "Company"), Vec::new(), "no record: nothing to match");
+        assert_eq!(records_of(&arrival, crm("Company")), Vec::new(), "no record: nothing to match");
+    }
+
+    /// 0.18.2: a create is sent, and so kept, under the key of the type it
+    /// makes (`tblA`, shown `Deals`), and an update under the stamp the
+    /// record came with. An echo a module not yet released again stamped
+    /// `Deals` is the write's either way. Where two types show `Deals`, the
+    /// echo is matched to a write of either: the ledger errs toward a longer
+    /// chain, never toward a loop that runs on.
+    #[test]
+    fn an_echo_stamped_with_the_name_its_written_type_shows_is_the_writes() {
+        let echo = |id: &str| {
+            let mut echo = company_arrival(id, None);
+            echo.edge = "Deals".into();
+            echo.landing = Some(Js::parse(format!(r#"{{"recordId":"{id}","recordType":"Deals","fields":{{}}}}"#).as_bytes()).unwrap());
+            echo
+        };
+        let chain = |store: &Store, echo: &ArrivalIn, shown: &str| {
+            let schema = crate::routing::tests::deals_listen(shown).schema.unwrap();
+            let since = iso_at(since_of(echo, 20_000, ms(T0) + 1_000));
+            chain_of(store, &records_of(echo, Matching { adapter: "acme_crm", landing_type: "tblA", schema: Some(&schema) }), &since).unwrap()
+        };
+        let (dir, store) = state_file();
+        let a = run(&store, &[]);
+        write(&store, &a, 0, ("tblA", "deal-1"), 0);
+        assert_eq!(chain(&store, &echo("deal-1"), "Stages"), [a.clone()], "a create, kept under its key");
+        write(&store, &a, 0, ("Deals", "deal-2"), 0);
+        assert_eq!(chain(&store, &echo("deal-2"), "Stages"), [a.clone()], "an update, kept under the stamp it came with");
+        assert_eq!(chain(&store, &echo("deal-1"), "Deals"), [a.clone()], "two types show the name");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -659,7 +659,7 @@ mod tests {
             occurred_at: Some(iso_at(failed_at)),
         };
         let since = iso_at(crate::loop_breaker::since_of(&arrival, 20_000, crate::limiter::now_ms()));
-        let chain = crate::loop_breaker::chain_of(&*store, &crate::loop_breaker::records_of("system", &arrival, "Event"), &since).unwrap();
+        let chain = crate::loop_breaker::chain_of(&*store, &crate::loop_breaker::records_of(&arrival, crate::loop_breaker::Matching { adapter: "system", landing_type: "Event", schema: None }), &since).unwrap();
         assert_eq!(chain, ["run-0".to_string(), id], "a failure ten minutes old, read now, is attributed: the chain continues and the cap applies");
     }
 
