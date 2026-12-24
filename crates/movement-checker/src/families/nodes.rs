@@ -985,7 +985,7 @@ pub fn structural_misfit(supplied: &Position, required: &Position) -> Option<Str
             let mut misfits = Vec::new();
             for variant in &u.variants {
                 let misfit = node_misfit_against(supplied, &u.instance.schema, variant)?;
-                misfits.push(format!("{variant} ({misfit})"));
+                misfits.push(format!("{} ({misfit})", crate::types::position::shown_name(&u.instance.schema, variant)));
             }
             (!misfits.is_empty()).then(|| format!("it fits none of {}", or_list(&misfits)))
         }
