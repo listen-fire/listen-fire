@@ -409,6 +409,34 @@ const INTROSPECTIONS: Record<string, unknown> = {
       ['log', { typeId: 'log', displayName: 'Log', fields: [field('line', 'string', { displayName: 'Line', writable: true })], references: [] }],
     ],
   },
+  // A record field's type is described though marked not readable, as is a
+  // type that type holds, so a written value is held to it.
+  'record fields that hold types marked not readable, and a union with a member marked not readable': {
+    adapterType: 'holding',
+    supportsInPlaceUpdate: false,
+    entries: [
+      entry('deal', 'Deal'),
+      entry('money', 'money', { readable: false, writable: false }),
+      entry('fx', 'fx', { readable: false, writable: false }),
+      entry('note', 'Note', { readable: false, writable: false }),
+      entry('task', 'Task', { writable: false }),
+    ],
+    descriptors: [
+      [
+        'deal',
+        {
+          typeId: 'deal',
+          displayName: 'Deal',
+          fields: [field('name', 'string', { displayName: 'Name', writable: true }), field('value', 'record', { displayName: 'Value', writable: true, record: { typeId: 'money' } })],
+          references: [{ fieldId: 'about', name: 'About', targetTypeId: 'note', targetTypeIds: ['note', 'task'], cardinality: 'many', direction: 'outgoing' }],
+        },
+      ],
+      ['money', { typeId: 'money', displayName: 'money', fields: [field('amount', 'number'), field('rate', 'record', { record: { typeId: 'fx' } })], references: [] }],
+      ['fx', { typeId: 'fx', displayName: 'fx', fields: [field('to', 'string')], references: [] }],
+      ['note', { typeId: 'note', displayName: 'Note', fields: [field('text', 'string', { displayName: 'Text' })], references: [] }],
+      ['task', { typeId: 'task', displayName: 'Task', fields: [field('title', 'string', { displayName: 'Title' })], references: [] }],
+    ],
+  },
   'a type that declares refusals, written only and written and read': {
     adapterType: 'refusing',
     supportsInPlaceUpdate: true,
@@ -445,6 +473,7 @@ const EXERCISES: Record<string, { members: string[]; notes: number }> = {
   },
   'a walked instance: a root descriptor, reached types, a scoped describe': { members: ['capability', 'edgesCarryProperties', 'undescribed'], notes: 1 },
   'a type that declares refusals, written only and written and read': { members: ['refusals'], notes: 0 },
+  'record fields that hold types marked not readable, and a union with a member marked not readable': { members: ['money', 'fx', 'unions'], notes: 0 },
   'a listening adapter: a listenable root, what edges say of their arrivals, owned scalars': {
     members: ['readable', 'listenable', 'capability', 'identity', 'cursor', 'bounded', 'boundedBy', 'delivery', 'pollEverySeconds', 'carries', 'attributes', 'addressed', 'membersChange', 'owner', 'allowPattern', 'format'],
     notes: 0,
