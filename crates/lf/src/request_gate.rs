@@ -496,22 +496,58 @@ pub(crate) mod tests {
         (address, seen)
     }
 
+    /// What [`serve_until_closed`] holds: the requests held now, the most held at once, and a signal on
+    /// each change of the count.
+    struct Held {
+        now: Cell<usize>,
+        most: Cell<usize>,
+        changed: tokio::sync::Notify,
+    }
+
+    impl Held {
+        fn by(&self, change: impl Fn(usize) -> usize) {
+            self.now.set(change(self.now.get()));
+            self.most.set(self.most.get().max(self.now.get()));
+            self.changed.notify_waiters();
+        }
+
+        /// Whether the count was back to 0 within `within`.
+        async fn none_within(&self, within: Duration) -> bool {
+            tokio::time::timeout(within, async {
+                loop {
+                    let changed = self.changed.notified();
+                    if self.now.get() == 0 {
+                        return;
+                    }
+                    changed.await;
+                }
+            })
+            .await
+            .is_ok()
+        }
+    }
+
     /// A server on 127.0.0.1 answering `hi` after `delay`, or sooner dropping a request whose sender closed
-    /// its connection; the most requests it held at once.
-    async fn serve_until_closed(delay: Duration) -> (SocketAddr, Rc<Cell<usize>>) {
+    /// its connection. It counts only requests to one of `paths`, so a connection another test opens to its
+    /// port is not counted.
+    async fn serve_until_closed(delay: Duration, paths: &'static [&'static str]) -> (SocketAddr, Rc<Held>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (now, most) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
-        let seen = most.clone();
+        let held = Rc::new(Held { now: Cell::new(0), most: Cell::new(0), changed: tokio::sync::Notify::new() });
+        let seen = held.clone();
         tokio::task::spawn_local(async move {
             loop {
                 let (mut socket, _) = listener.accept().await.unwrap();
-                let (now, most) = (now.clone(), most.clone());
+                let held = held.clone();
                 tokio::task::spawn_local(async move {
-                    now.set(now.get() + 1);
-                    most.set(most.get().max(now.get()));
-                    let _ = socket.read(&mut [0u8; 4096]).await;
+                    let mut head = [0u8; 4096];
+                    let read = socket.read(&mut head).await.unwrap_or(0);
+                    let path = std::str::from_utf8(&head[..read]).ok().and_then(|text| text.split_whitespace().nth(1)).unwrap_or("");
+                    if !paths.contains(&path) {
+                        return;
+                    }
+                    held.by(|now| now + 1);
                     let mut rest = [0u8; 64];
                     tokio::select! {
                         () = tokio::time::sleep(delay) => {
@@ -519,7 +555,7 @@ pub(crate) mod tests {
                         }
                         _ = socket.read(&mut rest) => {}
                     }
-                    now.set(now.get() - 1);
+                    held.by(|now| now - 1);
                 });
             }
         });
@@ -595,11 +631,12 @@ pub(crate) mod tests {
 
     /// An unnamed request asks under the newest call in flight; when that call answers first, the request is
     /// cut with it, so the place its call's ticket gave back is not still in use at the vendor.
-    /// Every step is at least 300 ms from the next, so a loaded machine does not reorder them.
+    /// The third request is placed only once the vendor has seen the cut request close, so a loaded machine
+    /// does not reorder the two.
     #[test]
     fn an_unnamed_request_ends_with_the_call_it_was_placed_under() {
         on_one_thread(async {
-            let (address, most) = serve_until_closed(Duration::from_millis(5_000)).await;
+            let (address, held) = serve_until_closed(Duration::from_millis(5_000), &["/slow", "/third"]).await;
             let limiter: Arc<dyn Limiter> = Arc::new(MemoryLimiter::with_random(|| 0.0));
             let module = hello_component();
             let (older_gate, _older_ticket) = gate_over(&concurrent(1), limiter.clone());
@@ -616,15 +653,14 @@ pub(crate) mod tests {
             assert!(newer.contains("error"), "{newer}");
             // As listen-fire does when a call answers: its ticket ends, giving back the places on it.
             drop(newer_ticket);
-            // The cut request's connection is closed by now; the vendor is given time to see it close, so the
-            // third request cannot reach it first. Uncut, the request would still be held until 5 s.
-            tokio::time::sleep(Duration::from_millis(300)).await;
+            // Uncut, the request would still be held until 5 s, so the vendor would not be back to none by 2 s.
+            assert!(held.none_within(Duration::from_secs(2)).await, "the unnamed request was not cut with the call it was placed under");
             let (third_gate, _third_ticket) = gate_over(&concurrent(1), limiter.clone());
             let third = call(&module, &format!(r#"{{"url":"http://{address}/third"}}"#), RequestLimits::Counted(Arc::new(third_gate))).await;
             assert_eq!(third, "hi");
             let older = older.await.unwrap();
             assert!(older.contains("error"), "the unnamed request was not cut with the call it was placed under: {older}");
-            assert_eq!(most.get(), 1, "the vendor held two requests at once under concurrent: 1");
+            assert_eq!(held.most.get(), 1, "the vendor held two requests at once under concurrent: 1");
         });
     }
 
