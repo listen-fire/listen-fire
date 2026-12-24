@@ -226,3 +226,19 @@ fn the_refusal_names_types_and_their_holders_by_the_names_they_show() {
         assert!(!unshown_holder.contains(key), "{key}: {unshown_holder}");
     }
 }
+
+/// One way to spell a type: by the name it shows. Its key is a module's id
+/// and no program writes it, wherever program text names a type.
+#[test]
+fn a_type_is_written_by_the_name_it_shows_never_by_its_key() {
+    let refused = |body: &str, code: &str| {
+        let found = checked(ONE_BASE, body);
+        assert_eq!(codes(&found), [code], "{body}: {found:#?}");
+    };
+    refused("function score(d: <pipeline-[:tblA]->>) {\n  return 1\n}\n", "MOV_UNKNOWN_POSITION");
+    refused("function score(d: <pipeline-[:tblA WHERE Stage == \"Won\"]->>) {\n  return 1\n}\n", "MOV_UNKNOWN_POSITION");
+    refused("function score(r: <pipeline-[:Base]->>) {\n  if (r is <pipeline-[:tblA]->>) {\n    return 1\n  }\n  return 0\n}\n", "MOV_UNKNOWN_POSITION");
+    refused("function score() {\n  s: <pipeline-[:tblA]->.Stage> = \"Seed\"\n  return s\n}\n", "MOV_BORROW_UNKNOWN_ROOT");
+    let written = checked_against(&ops_tables(), "function add(ops: <pipeline-[:Ops]->>) {\n  write ops-[:Tables]-><tblB> { Amount: \"1\" }\n  return 1\n}\n");
+    assert_eq!(codes(&written), ["MOV_LINKED_TYPE_MISMATCH"], "{written:#?}");
+}
