@@ -6,6 +6,7 @@
 // carrying the server's structured error. Both `ok:true` and `ok:false` arrive
 // as HTTP 200 — see `3_model.md` "Envelope".
 
+import { Agent } from 'undici';
 import { z } from 'zod';
 import { ADAPTER_TEAM_HEADER, PROTOCOL_VERSION, RpcResponse, writeRefusalOf } from 'engine-contracts';
 import { stepCallBudget } from 'module-runtime/step_call';
@@ -110,6 +111,34 @@ export function authHeader(strategy: AuthStrategy, secret: string): Record<strin
   }
 }
 
+/** How long one call to a module may take when its adapter names no `callDeadlineMs`: listen-fire's own
+ *  (`crates/lf/src/module_hosts.rs` `DEFAULT_CALL_TIMEOUT`), high, since a call may wait on a slow provider or a model. */
+export const DEFAULT_CALL_DEADLINE_MS = 600_000;
+/** The longest a Node timer waits. */
+const MAX_CALL_DEADLINE_MS = 2_147_483_647;
+
+/** The call deadline an adapter's config names, or the default; anything but a whole number of milliseconds a timer can wait is refused by name. */
+export function callDeadlineOf(callDeadlineMs: number | undefined): number {
+  if (callDeadlineMs === undefined) return DEFAULT_CALL_DEADLINE_MS;
+  if (!(Number.isInteger(callDeadlineMs) && callDeadlineMs >= 1 && callDeadlineMs <= MAX_CALL_DEADLINE_MS)) {
+    throw new Error(`callDeadlineMs must be a whole number of milliseconds from 1 to ${MAX_CALL_DEADLINE_MS}; this is ${String(callDeadlineMs)}`);
+  }
+  return callDeadlineMs;
+}
+
+// fetch's own dispatcher ends a call whose headers or body have not come in 300 seconds, whatever the caller
+// allows; with those limits off, the call's signal is its one limit.
+let wireAgent: Agent | undefined;
+function wireDispatcher(): Agent {
+  wireAgent ??= new Agent({ headersTimeout: 0, bodyTimeout: 0 });
+  return wireAgent;
+}
+
+/** A call past its deadline fails as one that could not be reached does, in listen-fire's words (`crates/lf/src/protocol.rs` `not_answered_within`). */
+function notAnsweredWithin(call: { baseUrl: string; method: string; deadlineMs: number }, cause: unknown): TypeError {
+  return new TypeError(`Remote adapter at ${call.baseUrl} did not answer "${call.method}" within ${call.deadlineMs / 1000}s (callDeadlineMs allows longer)`, { cause });
+}
+
 export async function postRpc(opts: {
   baseUrl: string;
   auth: Record<string, string>;
@@ -129,10 +158,16 @@ export async function postRpc(opts: {
    *  (`namedWaitOrLeastMs`), on a failed response too: the provider asked for
    *  no call for that long. */
   onThrottle?: (waitMs: number) => Promise<void>;
+  /** How long the call, its answer read whole, may take (`callDeadlineOf`). Default `DEFAULT_CALL_DEADLINE_MS`. */
+  deadlineMs?: number;
 }): Promise<unknown> {
   // A step's call carries what the run may still spend, as listen-fire's host sends it: the module hands it on with its model asks.
   const budget = stepCallBudget();
-  const res = await fetch(opts.baseUrl, {
+  const deadlineMs = opts.deadlineMs ?? DEFAULT_CALL_DEADLINE_MS;
+  const signal = AbortSignal.timeout(deadlineMs);
+  const pastDeadline = (cause: unknown): unknown => (signal.aborted ? notAnsweredWithin({ baseUrl: opts.baseUrl, method: opts.method, deadlineMs }, cause) : cause);
+  // Node's fetch reads `dispatcher`, which the standard RequestInit type does not name: so the init is a value of its own.
+  const init = {
     method: 'POST',
     headers: { 'content-type': 'application/json', [ADAPTER_TEAM_HEADER]: opts.teamId, ...opts.auth },
     body: JSON.stringify({
@@ -143,15 +178,23 @@ export async function postRpc(opts: {
       ...(opts.credential !== undefined ? { credential: opts.credential } : {}),
       ...(budget !== undefined ? { budget } : {}),
     }),
-  });
-
-  if (!res.ok) throw new RemoteTransportError(res.status, opts.method);
+    signal,
+    dispatcher: wireDispatcher(),
+  };
+  let text: string;
+  try {
+    const res = await fetch(opts.baseUrl, init);
+    if (!res.ok) throw new RemoteTransportError(res.status, opts.method);
+    text = await res.text();
+  } catch (failed) {
+    throw failed instanceof RemoteTransportError ? failed : pastDeadline(failed);
+  }
 
   // Parsed here rather than by `res.json()`: its objects are made by fetch's
   // own realm, and a caller that tells a file descriptor by its prototype
   // (`fileDescriptorOf`) must see this realm's plain objects (a jest VM is
   // another realm than Node's fetch).
-  const body = parseWireResult(RpcResponse, JSON.parse(await res.text()), {
+  const body = parseWireResult(RpcResponse, JSON.parse(text), {
     method: opts.method,
     adapter: opts.baseUrl,
   });

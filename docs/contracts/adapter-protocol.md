@@ -2696,9 +2696,13 @@ A core slot may let listen-fire hear of a change instead of asking on a timer. T
   of its values, in order). Slack posts a press on a message's control that
   way, as `payload=<json>`; the module parses the field.
 - **Watch**: a `<slot>.watch` request is held up to 30 s ([Watching for changes](#watching-for-changes-slotwatch)); listen-fire gives up on it after 40 s.
-- **Calls to your server**: `listen-fire` sets no timeout of its own; Node's
-  `fetch` defaults apply (about 5 minutes for the response headers, and 5
-  minutes between body chunks). A call is never retried in place, and the
+- **Calls to your server**: one call, its answer read whole, may take
+  `callTimeout` in `listen-fire` (`lf.yaml`, default 600 s) and
+  `callDeadlineMs` on a Node product's `createRemoteAdapter` config (default
+  600000 ms). Past it the call fails as a server that could not be reached
+  does: `Remote adapter at <url> did not answer "<method>" within 600s`,
+  followed by the setting that allows longer. A Node product sets fetch's own
+  limits on headers and body aside, so the deadline is the one limit. A call is never retried in place, and the
   `retryable` flag is not yet acted on: a failed call fails the automation
   run that made it (an install's `manifest` call fails the install). The
   hosted platform does set timeouts: it gives up on a `manifest` read after

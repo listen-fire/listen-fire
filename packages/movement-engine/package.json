@@ -29,6 +29,7 @@
     "@listen-fire/movement-lang": "workspace:^",
     "jsonrepair": "3.8.0",
     "safe-stable-stringify": "2.5.0",
+    "undici": "7.30.2",
     "zod": "4.6.7"
   },
   "peerDependencies": {

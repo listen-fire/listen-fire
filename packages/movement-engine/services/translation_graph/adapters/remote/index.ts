@@ -85,7 +85,7 @@ import type { Expression } from 'movement-lang/expression/types';
 import type { AuthStrategy } from '../../protocol/client';
 import type { MethodName, WireCredentialDeclarationShape, WireCredentialShape, WireCredentialUpdateShape, WireDeclaredLimitShape, WirePluginResultShape, WirePollEdgeInputShape, WirePollEdgeResultShape } from 'engine-contracts';
 
-import { authHeader, postRpc, parseWireResult, RemoteProtocolError } from '../../protocol/client';
+import { authHeader, callDeadlineOf, postRpc, parseWireResult, RemoteProtocolError } from '../../protocol/client';
 import { limited, limiterSlot, limitRequest, type Limiter } from '../../../limiter/limiter';
 import { SecretVersionConflict, withSecret, type Refresher, type SecretsFamily } from 'module-runtime/secrets/family';
 import { holdsNoToken, isLoopbackHost, refuseDeclarations, refuseTokenUpdate, sentFields, TOKEN_KEY_FIELD_FIELD, tokenSettingsOf, type TokenSettings } from 'module-runtime/secrets/jwt_bearer';
@@ -128,6 +128,9 @@ export interface RemoteAdapterConfig {
   baseUrl: string;
   authStrategy: AuthStrategy;
   credentialsId: string;
+  /** How long one call to the module may take, its answer read whole: a whole number of milliseconds from 1 to
+   *  2147483647, else refused when the adapter is made. Default 600000, listen-fire's `callTimeout`. */
+  callDeadlineMs?: number;
 }
 
 export interface RemoteManifest {
@@ -226,7 +229,7 @@ export const OPTIONAL_REMOTE_METHODS = [
  * crossing back into branded types).
  */
 export async function fetchRemoteManifest(
-  config: Pick<RemoteAdapterConfig, 'adapterType' | 'teamId' | 'baseUrl' | 'authStrategy'>,
+  config: Pick<RemoteAdapterConfig, 'adapterType' | 'teamId' | 'baseUrl' | 'authStrategy' | 'callDeadlineMs'>,
   secret: string,
 ): Promise<RemoteManifest> {
   const raw = await postRpc({
@@ -236,6 +239,7 @@ export async function fetchRemoteManifest(
     method: 'manifest',
     cacheScopeId: '<none>',
     params: {},
+    deadlineMs: callDeadlineOf(config.callDeadlineMs),
   });
   // Checked ahead of the full parse so a server outside the range this engine
   // speaks is refused for what it is, not for whichever other field happens
@@ -331,8 +335,10 @@ export class RemoteAdapter implements Adapter {
   private readonly manifestCredentials: readonly WireCredentialDeclarationShape[];
   private readonly limiter: Limiter;
   private readonly limits: readonly WireDeclaredLimitShape[];
+  private readonly deadlineMs: number;
 
   constructor(input: RemoteAdapterInput) {
+    this.deadlineMs = callDeadlineOf(input.config.callDeadlineMs);
     this.limiter = input.limiter ?? limiterSlot();
     this.limits = input.manifest.limits ?? [];
     this.config = input.config;
@@ -405,6 +411,7 @@ export class RemoteAdapter implements Adapter {
           onCredentialUpdate: async (answered) => {
             update = answered;
           },
+          deadlineMs: this.deadlineMs,
         }),
       );
       const { fields } = parseWireResult(METHODS.refreshCredential.result, raw, { method: 'refreshCredential', adapter: this.config.adapterType });
@@ -507,6 +514,7 @@ export class RemoteAdapter implements Adapter {
           ...(credential !== undefined ? { credential } : {}),
           ...(onCredentialUpdate !== undefined ? { onCredentialUpdate } : {}),
           onThrottle,
+          deadlineMs: this.deadlineMs,
         })),
       ),
     );
