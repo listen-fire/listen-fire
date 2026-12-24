@@ -18,12 +18,17 @@ use serde_json::Value;
 /// `money_unlisted`, a module that never lists the `money` its deal's
 /// `Value` holds, so the tool cannot describe it; `value_names_no_type`, one
 /// whose `Value` holds a record of no type, a fault the tool refused before.
+/// `money_writable`, a `money` a program may write as well (still not
+/// readable); `discriminated`, a deal written by its `Kind`, whose variant
+/// `money` is the type `Value` holds.
 #[derive(Clone, Default)]
 struct Deals {
     money_readable: bool,
     value_is_text: bool,
     money_unlisted: bool,
     value_names_no_type: bool,
+    money_writable: bool,
+    discriminated: bool,
 }
 
 impl Deals {
@@ -40,7 +45,7 @@ impl Adapter for Deals {
     }
 
     async fn list_entry_points(&self, _: &Ctx) -> Answer<Vec<EntryPoint>> {
-        let money = EntryPoint { type_id: self.money_id().into(), display_name: "money".into(), writable: false, readable: self.money_readable, description: None, rest: Obj::new() };
+        let money = EntryPoint { type_id: self.money_id().into(), display_name: "money".into(), writable: self.money_writable, readable: self.money_readable, description: None, rest: Obj::new() };
         let deal = EntryPoint { type_id: "Deal".into(), display_name: "Deal".into(), writable: true, readable: true, description: None, rest: Obj::new() };
         Ok(if self.money_unlisted { vec![deal] } else { vec![deal, money] })
     }
@@ -55,15 +60,25 @@ impl Adapter for Deals {
             rest: Obj::new(),
         };
         let money_id = self.money_id();
+        let deal = |value: Field| {
+            let mut fields = vec![Field::new("Name", "string", true, true), Field::new("Flag", "boolean", true, false), value];
+            let mut deal = descriptor("Deal", "Deal", Vec::new());
+            if self.discriminated {
+                fields.push(Field::new("Kind", "string", true, false));
+                deal.rest = obj! { "discriminatedWrite" => Js::from(obj! { "discriminant" => Js::str("Kind"), "variantTypes" => Js::from(obj! { "money" => Js::str("money") }) }) };
+            }
+            deal.fields = fields;
+            Some(deal)
+        };
         Ok(match request.type_id.as_str() {
-            "Deal" if self.value_is_text => Some(descriptor("Deal", "Deal", vec![Field::new("Name", "string", true, true), Field::new("Flag", "boolean", true, false), Field::new("Value", "string", true, false)])),
+            "Deal" if self.value_is_text => deal(Field::new("Value", "string", true, false)),
             "Deal" => {
                 let mut value = Field::new("Value", "record", true, false);
                 let held = if self.value_names_no_type { "" } else { money_id };
                 value.rest = obj! { "record" => Js::from(obj! { "typeId" => Js::str(held) }) };
-                Some(descriptor("Deal", "Deal", vec![Field::new("Name", "string", true, true), Field::new("Flag", "boolean", true, false), value]))
+                deal(value)
             }
-            id if id == money_id => Some(descriptor(money_id, "money", vec![Field::new("amount", "number", false, true), Field::new("currency", "string", false, true)])),
+            id if id == money_id => Some(descriptor(money_id, "money", vec![Field::new("amount", "number", self.money_writable, true), Field::new("currency", "string", self.money_writable, true)])),
             _ => None,
         })
     }
@@ -190,36 +205,73 @@ fn a_record_field_of_a_type_no_program_reads_is_held_to_that_type() {
 fn a_type_held_only_by_a_record_field_is_named_and_listed_as_on_0_18_1() {
     let held = Project::new(serve(Deals::default()));
     let released = Project::new(serve(Deals { value_is_text: true, ..Deals::default() }));
-    let programs = [
-        // a type test, by the walk and by the type
-        "function m(x: <d-[:Deal]->>) {\n  if (x is <d-[:money]->>) {\n    y = 1\n  }\n}",
-        "function m(x: <d-[:Deal]->>) {\n  if (x is <d.money>) {\n    y = 1\n  }\n}",
-        // a declared parameter
-        "function m(x: <d-[:money]->>) {\n  y = 1\n}",
-        // a borrowed field type
-        "function m() {\n  v: <d-[:money]->.amount> = 7\n}",
-        // a node's landing
-        "function m() {\n  n = node { m: <d-[:money]->> }\n}",
-        // a walk off the connection, and off a deal
-        "function m() {\n  x = d-[:money]->\n}",
-        "function m(x: <d-[:Deal]->>) {\n  y = x-[:money]->\n}",
-        // a write to it
-        "function m() {\n  write d-[:money]-> { amount: 7 }\n}",
-        // the \"it has:\" lists of an unknown type, each place that lists them
-        "function m(x: <d-[:Deal]->>) {\n  if (x is <d.Dael>) {\n    y = 1\n  }\n}",
-        "function m(x: <d-[:Dael]->>) {\n  y = 1\n}",
-        "function m() {\n  v: <d-[:Dael]->.amount> = 7\n}",
-    ];
     assert_eq!(held.shown(), released.shown());
+    let differ = answers_that_differ(&held, &released, &HIDDEN_TYPE_PROGRAMS, true);
+    assert!(differ.is_empty(), "{}\n{}", differ.join("\n"), held.catalog());
+}
+
+/// What a program says of a type nothing may name, each place a program
+/// can reach one.
+const HIDDEN_TYPE_PROGRAMS: [&str; 11] = [
+    // a type test, by the walk and by the type
+    "function m(x: <d-[:Deal]->>) {\n  if (x is <d-[:money]->>) {\n    y = 1\n  }\n}",
+    "function m(x: <d-[:Deal]->>) {\n  if (x is <d.money>) {\n    y = 1\n  }\n}",
+    // a declared parameter
+    "function m(x: <d-[:money]->>) {\n  y = 1\n}",
+    // a borrowed field type
+    "function m() {\n  v: <d-[:money]->.amount> = 7\n}",
+    // a node's landing
+    "function m() {\n  n = node { m: <d-[:money]->> }\n}",
+    // a walk off the connection, and off a deal
+    "function m() {\n  x = d-[:money]->\n}",
+    "function m(x: <d-[:Deal]->>) {\n  y = x-[:money]->\n}",
+    // a write to it
+    "function m() {\n  write d-[:money]-> { amount: 7 }\n}",
+    // the \"it has:\" lists of an unknown type, each place that lists them
+    "function m(x: <d-[:Deal]->>) {\n  if (x is <d.Dael>) {\n    y = 1\n  }\n}",
+    "function m(x: <d-[:Dael]->>) {\n  y = 1\n}",
+    "function m() {\n  v: <d-[:Dael]->.amount> = 7\n}",
+];
+
+/// Each program `held` answers otherwise than `released` does, with both
+/// answers; `released_refuses`, whether the released side must refuse each.
+fn answers_that_differ(held: &Project, released: &Project, programs: &[&str], released_refuses: bool) -> Vec<String> {
     let mut differ: Vec<String> = Vec::new();
     for program in programs {
         let then = released.said(program);
-        assert!(!then.is_empty(), "0.18.1 refused it: {program}");
+        assert!(!released_refuses || !then.is_empty(), "0.18.1 refused it: {program}");
         let now = held.said(program);
         if now != then {
             differ.push(format!("{program}\n  now:  {now:?}\n  then: {then:?}"));
         }
     }
+    differ
+}
+
+/// A hidden type that is also a variant of a write: a discriminated write
+/// whose variant `money` is the type `Value` holds. The handle a write of the
+/// variant gives back stood on the written type on 0.18.1, whose catalog
+/// held no position for `money`; holding `Value` to it must not move it.
+#[test]
+#[ignore = "finding A: a write of a hidden variant gives a money handle where 0.18.1 gave a Deal handle"]
+fn a_hidden_type_that_is_a_write_variant_gives_back_the_handle_it_gave_on_0_18_1() {
+    let held = Project::new(serve(Deals { discriminated: true, ..Deals::default() }));
+    let released = Project::new(serve(Deals { discriminated: true, value_is_text: true, ..Deals::default() }));
+    let write = "r = write d-[:Deal]-> { Name: \"a\", Kind: \"money\", amount: 7, currency: \"USD\" }";
+    let programs: Vec<String> = [
+        "",
+        "x = r.amount",
+        "x = r.Name",
+        "x = r.nonexistent",
+        "v: <text> = r.amount",
+        "x = r-[:money]->",
+        "x = r.Value",
+    ]
+    .iter()
+    .map(|read| format!("function m() {{\n  {write}\n  {read}\n}}"))
+    .collect();
+    let programs: Vec<&str> = programs.iter().map(String::as_str).collect();
+    let differ = answers_that_differ(&held, &released, &programs, false);
     assert!(differ.is_empty(), "{}\n{}", differ.join("\n"), held.catalog());
 }
 
