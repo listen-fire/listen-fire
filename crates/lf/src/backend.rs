@@ -373,14 +373,6 @@ pub trait RunHostStore {
     /// that adds to the count whatever other processes add (`listens.hold`).
     /// A listen that is not paused counts none: it was resumed meanwhile.
     fn hold_listen_arrival(&self, pipeline: &str) -> Result<()>;
-    /// Carry what a listen kept under the name 0.18.1 gave it, `from`, to
-    /// its names now, `to` (crate::carried_names), as one write: to each
-    /// that keeps nothing of its own, a copy of its state, its receipts and
-    /// the arrivals it could not judge, and its place among the listens each
-    /// poll armed; then nothing is kept under `from`. The names that took a
-    /// copy: none when every name in `to` keeps something, `from` unread,
-    /// or when `from` keeps nothing.
-    fn carry_listen(&self, from: &str, to: &[String]) -> Result<Vec<String>>;
 
     // ── The write ledger (crate::loop_breaker) ──────────────────────────────
     /// Keep a run's record write (`writes.record`), and forget every write
@@ -685,9 +677,6 @@ impl RunHostStore for Store {
     }
     fn hold_listen_arrival(&self, pipeline: &str) -> Result<()> {
         Store::hold_listen_arrival(self, pipeline)
-    }
-    fn carry_listen(&self, from: &str, to: &[String]) -> Result<Vec<String>> {
-        Store::carry_listen(self, from, to)
     }
     fn ledger_write(&self, write: &LedgerWrite, forget_before: &str) -> Result<()> {
         Store::ledger_write(self, write, forget_before)

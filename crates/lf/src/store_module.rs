@@ -472,22 +472,6 @@ impl RunHostStore for ProcessStore {
     fn hold_listen_arrival(&self, pipeline: &str) -> Result<()> {
         self.unit("listens.hold", obj! { "pipeline" => s(pipeline) })
     }
-    fn carry_listen(&self, from: &str, to: &[String]) -> Result<Vec<String>> {
-        const METHOD: &str = "listens.carry";
-        // Asked only for a listen whose name changed in 0.18.2, so a module
-        // released before it still opens every other project.
-        let answer = match self.client.call(METHOD, obj! { "from" => s(from), "to" => Js::strings(to.to_vec()) }) {
-            Ok(answer) => answer,
-            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => {
-                return Err(StoreError::Backend(format!(
-                    "{} does not answer {METHOD}, which listen-fire 0.18.2 needs to move what a listen kept on 0.18.1 to the name the listen has now: update the store module",
-                    self.client.label
-                )));
-            }
-            Err(error) => return Err(self.refused(METHOD, error)),
-        };
-        answer.as_array().and_then(|names| names.iter().map(|name| name.as_str().map(str::to_string)).collect()).ok_or_else(|| self.malformed(METHOD, &answer))
-    }
     fn ledger_write(&self, write: &crate::loop_breaker::LedgerWrite, forget_before: &str) -> Result<()> {
         self.unit(
             "writes.record",
@@ -744,26 +728,5 @@ mod tests {
         let Err(StoreError::Unsupported(error)) = store.open_fired_runs() else { panic!("the count is not refused as unsupported") };
         assert!(error.contains("runs.openFired"), "the count names the missing method: {error}");
         assert!(store.runs_fired_by("run-1").unwrap().is_empty(), "no fire can start a run against it, so it has no children");
-    }
-
-    /// A listen whose name 0.18.1 gave it is the one it has now: nothing
-    /// could need carrying, so a store module released before 0.18.2 opens
-    /// the project as before.
-    #[cfg(feature = "serve")]
-    #[test]
-    fn a_store_module_without_the_carry_opens_a_project_none_of_whose_listens_changed_name() {
-        let mut listen = crate::routing::tests::deals_listen("tblB");
-        listen.plan.hops[0].to = "tblB".into();
-        assert_eq!(crate::carried_names::carry(&store_module_that_predates_fire(), &[listen]), Ok(Vec::new()));
-    }
-
-    /// A listen whose name changed could hold what 0.18.1 kept: a store
-    /// module that cannot carry it fails the open, naming the method and the
-    /// release that needs it.
-    #[cfg(feature = "serve")]
-    #[test]
-    fn a_store_module_without_the_carry_fails_the_open_of_a_listen_whose_name_changed_naming_the_method_and_the_release() {
-        let Err(error) = crate::carried_names::carry(&store_module_that_predates_fire(), &[crate::routing::tests::deals_listen("Stages")]) else { panic!("the open is not refused") };
-        assert!(error.contains("listens.carry") && error.contains("listen-fire 0.18.2"), "{error}");
     }
 }

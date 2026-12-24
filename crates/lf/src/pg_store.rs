@@ -1631,66 +1631,6 @@ impl RunHostStore for PgStore {
         )?;
         Ok(())
     }
-    fn carry_listen(&self, from: &str, to: &[String]) -> Result<Vec<String>> {
-        const KEEPS: &str = "select exists(select 1 from lf.listen_state where team_id = $1::text::uuid and pipeline = $2::text)
-            or exists(select 1 from lf.event_receipt where team_id = $1::text::uuid and listen = $2::text)
-            or exists(select 1 from lf.arrival_unjudged where team_id = $1::text::uuid and pipeline = $2::text)";
-        self.transaction(|| {
-            let keeps = |name: &str| -> Result<bool> { Ok(self.query_opt(KEEPS, &[&self.tenant, &name])?.is_some_and(|row| row.get(0))) };
-            let mut takers = Vec::new();
-            for name in to {
-                if !keeps(name)? {
-                    takers.push(name.clone());
-                }
-            }
-            if takers.is_empty() {
-                return Ok(takers);
-            }
-            let mut armed = Vec::new();
-            for row in self.query("select subscription_id, checkpoint::text from lf.inbound_checkpoint where team_id = $1::text::uuid and strpos(checkpoint::text, $2::text) > 0", &[&self.tenant, &from])? {
-                let (id, text): (String, String) = (row.get(0), row.get(1));
-                if let Some(carried) = crate::carried_names::armed_for_carried(&parse_text(&text)?, from, &takers) {
-                    armed.push((id, carried));
-                }
-            }
-            // With nothing to carry, each name keeps the state it starts
-            // with, so the next open finds state of its own and reads no
-            // old name again.
-            if !keeps(from)? && armed.is_empty() {
-                let fresh = crate::resolve::ListenState::default().to_js().to_json();
-                for taker in &takers {
-                    self.execute(
-                        "insert into lf.listen_state (team_id, pipeline, state) values ($1::text::uuid, $2::text, $3::text::jsonb) on conflict do nothing",
-                        &[&self.tenant, taker, &fresh],
-                    )?;
-                }
-                return Ok(Vec::new());
-            }
-            for taker in &takers {
-                self.execute(
-                    "insert into lf.listen_state (team_id, pipeline, state) select team_id, $3::text, state from lf.listen_state where team_id = $1::text::uuid and pipeline = $2::text",
-                    &[&self.tenant, &from, taker],
-                )?;
-                self.execute(
-                    "insert into lf.event_receipt (team_id, listen, key, received_at) select team_id, $3::text, key, received_at from lf.event_receipt where team_id = $1::text::uuid and listen = $2::text on conflict do nothing",
-                    &[&self.tenant, &from, taker],
-                )?;
-                self.execute(
-                    "insert into lf.arrival_unjudged (team_id, pipeline, arrival, file, movement, delivery_id, edge, record_id, reason, cause, noted_at, attempt, adapter, landing, waiting)
-                     select team_id, $3::text, arrival, file, movement, delivery_id, edge, record_id, reason, cause, noted_at, attempt, adapter, landing, waiting from lf.arrival_unjudged
-                     where team_id = $1::text::uuid and pipeline = $2::text on conflict do nothing",
-                    &[&self.tenant, &from, taker],
-                )?;
-            }
-            self.execute("delete from lf.listen_state where team_id = $1::text::uuid and pipeline = $2::text", &[&self.tenant, &from])?;
-            self.execute("delete from lf.event_receipt where team_id = $1::text::uuid and listen = $2::text", &[&self.tenant, &from])?;
-            self.execute("delete from lf.arrival_unjudged where team_id = $1::text::uuid and pipeline = $2::text", &[&self.tenant, &from])?;
-            for (id, checkpoint) in &armed {
-                self.save_inbound_checkpoint(id, checkpoint)?;
-            }
-            Ok(takers)
-        })
-    }
 
     fn ledger_write(&self, write: &LedgerWrite, forget_before: &str) -> Result<()> {
         let depth = i32::try_from(write.depth).map_err(|_| StoreError::Invalid(format!("a chain depth past {}", i32::MAX)))?;

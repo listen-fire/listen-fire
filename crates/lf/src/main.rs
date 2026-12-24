@@ -61,7 +61,6 @@ mod address;
 mod arrivals;
 mod backend;
 mod capabilities;
-mod carried_names;
 mod listen_name;
 mod catalog;
 mod check;
