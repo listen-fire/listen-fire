@@ -247,7 +247,7 @@ fn a_record_field_of_a_type_the_catalog_does_not_describe_is_refused_at_load() {
     let written = holder("\"text\"", "", "{}", &format!(r#"{{"Name":"text","Value":{money}}}"#)).expect_err("a written field holding an undescribed type");
     assert_eq!(written, format!(r#"adapters.crm.schemas[""]: the module crm describes the write of type Deal, whose field Value holds a record of type tblMoney, which the catalog does not describe: {LIST_IT}"#));
     let listed = holder(&format!(r#"{{"kind":"maybeAbsent","of":{{"kind":"list","of":{money}}}}}"#), "", "{}", r#"{"Name":"text"}"#).expect_err("a list of them");
-    assert!(listed.contains("its field Value holds a record of type tblMoney"), "{listed}");
+    assert!(listed.contains("whose field Value holds a record of type tblMoney"), "{listed}");
     let described = holder(money, MONEY_TYPE, "{}", &format!(r#"{{"Name":"text","Value":{money}}}"#));
     assert!(described.is_ok(), "{described:?}");
 }

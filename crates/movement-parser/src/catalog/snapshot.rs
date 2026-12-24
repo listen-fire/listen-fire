@@ -65,20 +65,23 @@ impl CatalogSnapshot {
     /// A field that holds a record of a type the schema does not describe
     /// could be given any value: the checker has no members to hold it to.
     /// As TypeScript refuses a reference to a type nobody declared, the
-    /// catalog is refused, and its builder told which field names what.
+    /// catalog is refused, as the catalog's other faults are, and told which
+    /// module's type names what. A module's description is the usual source,
+    /// so the remedy is its author's.
     fn check_record_types(&self) -> Result<(), String> {
         for (name, adapter) in self.adapters.iter() {
+            let module = adapter.spec.package.as_deref().unwrap_or(name);
             for (key, schema) in adapter.schemas.iter() {
-                let at = |holder: &str| format!("adapters.{name}.schemas[{key:?}] type {}", shown_or_key(schema, holder));
+                let at = |what: &str, holder: &str| format!("adapters.{name}.schemas[{key:?}]: the module {module} describes {what} {}", shown_or_key(schema, holder));
                 for (holder, position) in schema.positions.iter() {
                     for (field, type_) in position.properties.iter() {
-                        missing_record_type(schema, type_).map_or(Ok(()), |missing| Err(missing.said(&at(holder), field)))?;
+                        missing_record_type(schema, type_).map_or(Ok(()), |missing| Err(missing.said(schema, &at("type", holder), field)))?;
                     }
                 }
                 let roots = schema.writable_roots.iter().chain(schema.create_shapes.iter().chain(schema.update_shapes.iter()).flat_map(|r| r.iter()));
                 for (root, shape) in roots {
                     let holder = shape.position.as_deref().unwrap_or(root);
-                    check_write_shape(schema, shape, &|missing, field| missing.said(&format!("{} written", at(holder)), field))?;
+                    check_write_shape(schema, shape, &|missing, field| missing.said(schema, &at("the write of type", holder), field))?;
                 }
             }
         }
@@ -185,17 +188,25 @@ enum MissingRecordType<'s> {
     UnionMember { union: &'s str, member: &'s str },
 }
 
+/// What the module's author does about a type it holds but never describes.
+const LIST_THE_TYPE: &str =
+    "its author lists the type among the module's entry points (marked not readable where no program reads it), so it is described; a catalog built by hand describes it among its types";
+
 impl MissingRecordType<'_> {
-    fn said(&self, at: &str, field: &str) -> String {
+    /// A missing type has no name it shows, as nothing describes it: it is
+    /// named by its key. A union is shown by the name the catalog gives it.
+    fn said(&self, schema: &InstanceSchema, at: &str, field: &str) -> String {
+        let union_shown = |union: &str| schema.union_display_names.as_ref().and_then(|names| names.get(union)).map_or_else(|| union.to_string(), Clone::clone);
         match self {
             MissingRecordType::Type(missing) => {
-                format!("{at}: its field {field} holds a record of type {missing}, which the catalog does not describe: describe the type")
+                format!("{at}, whose field {field} holds a record of type {missing}, which the catalog does not describe: {LIST_THE_TYPE}")
             }
             MissingRecordType::Union(missing) => {
-                format!("{at}: its field {field} holds a record of the union {missing}, which the catalog does not describe: describe the union")
+                format!("{at}, whose field {field} holds a record of the union {}, which the catalog does not describe: describe the union", union_shown(missing))
             }
             MissingRecordType::UnionMember { union, member } => format!(
-                "{at}: its field {field} holds a record of the union {union}, whose member {member} the catalog does not describe: describe the type"
+                "{at}, whose field {field} holds a record of the union {}, whose member {member} the catalog does not describe: {LIST_THE_TYPE}",
+                union_shown(union)
             ),
         }
     }
