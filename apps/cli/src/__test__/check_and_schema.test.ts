@@ -513,6 +513,35 @@ const INTROSPECTIONS: Record<string, unknown> = {
       ['tblMoney', { typeId: 'tblMoney', displayName: 'money', fields: [field('amount', 'number')], references: [] }],
     ],
   },
+  // Each variant names its type by the name it shows (`Deal A`), one by its
+  // id (`dlb`), and one by a name two types show (`Note`), which builds nothing.
+  'a write whose variants name types whose ids are not their names': {
+    adapterType: 'variants',
+    supportsInPlaceUpdate: false,
+    entries: [
+      entry('dl', 'Deal'),
+      entry('dla', 'Deal A', { readable: false, writable: false }),
+      entry('dlb', 'Deal B', { readable: false, writable: false }),
+      entry('nt1', 'Note', { readable: false, writable: false }),
+      entry('nt2', 'Note', { readable: false, writable: false }),
+    ],
+    descriptors: [
+      [
+        'dl',
+        {
+          typeId: 'dl',
+          displayName: 'Deal',
+          fields: [field('kind', 'enum', { displayName: 'Kind', enumValues: ['A', 'B', 'N'], writable: true, required: true })],
+          references: [],
+          discriminatedWrite: { discriminant: 'Kind', variantTypes: { A: 'Deal A', B: 'dlb', N: 'Note' } },
+        },
+      ],
+      ['dla', { typeId: 'dla', displayName: 'Deal A', fields: [field('extra', 'string', { displayName: 'Extra', writable: true, required: true })], references: [] }],
+      ['dlb', { typeId: 'dlb', displayName: 'Deal B', fields: [field('other', 'string', { displayName: 'Other', writable: true, required: true })], references: [] }],
+      ['nt1', { typeId: 'nt1', displayName: 'Note', fields: [field('text', 'string', { displayName: 'Text', writable: true })], references: [] }],
+      ['nt2', { typeId: 'nt2', displayName: 'Note', fields: [field('body', 'string', { displayName: 'Body', writable: true })], references: [] }],
+    ],
+  },
 };
 
 /** What each introspection must make the projection say, so a parity over
@@ -530,6 +559,7 @@ const EXERCISES: Record<string, { members: string[]; notes: number }> = {
   'a union whose members\' ids are not their names': { members: ['unions', 'unionDisplayNames', 'createShapes', 'tblNote', 'tblTask', 'displayName'], notes: 0 },
   'a record field that holds a type whose id is not its name': { members: ['tblMoney', 'heldOnly', 'displayName'], notes: 0 },
   'record fields that hold types marked not readable, and a union with a member marked not readable': { members: ['money', 'fx', 'unions', 'heldOnly'], notes: 0 },
+  'a write whose variants name types whose ids are not their names': { members: ['discriminated', 'A', 'B', 'Extra', 'Other'], notes: 1 },
   'a listening adapter: a listenable root, what edges say of their arrivals, owned scalars': {
     members: ['readable', 'listenable', 'capability', 'identity', 'cursor', 'bounded', 'boundedBy', 'delivery', 'pollEverySeconds', 'carries', 'attributes', 'addressed', 'membersChange', 'owner', 'allowPattern', 'format'],
     notes: 0,
