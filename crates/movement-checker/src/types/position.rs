@@ -516,8 +516,8 @@ impl HandlePosition {
     pub fn of_shape(instance: &InstanceRef, landing: WriteLanding<'_>) -> HandlePosition {
         let WriteLanding { written_type, root, written } = landing;
         let result_shape = match root {
-            Some(root) => root.result_shape.iter().map(|(k, v)| (k.clone(), Ty::from_schema(v))).collect(),
-            None => named_position(&instance.schema, written_type).map(|p| p.properties.iter().map(|(k, v)| (k.clone(), Ty::from_schema(v))).collect()).unwrap_or_default(),
+            Some(root) => fields_typed_in(instance, written_type, &root.result_shape),
+            None => named_position(&instance.schema, written_type).map(|p| fields_typed_in(instance, written_type, &p.properties)).unwrap_or_default(),
         };
         HandlePosition {
             instance: instance.clone(),
@@ -1041,6 +1041,14 @@ pub(crate) fn field_in(instance: &InstanceRef, holder: Option<&PositionSchema>, 
         };
         Some(super::field::HeldRecord { position, live_edge })
     })
+}
+
+/// `fields`, each typed in `instance` as a field of the type keyed `holder`
+/// is (`field_in`): a record field as the record's type, read back off a
+/// written record as off a walked one.
+pub(crate) fn fields_typed_in(instance: &InstanceRef, holder: &str, fields: &JsMap<movement_parser::catalog::types::FieldType>) -> IndexMap<String, Ty> {
+    let holder = instance.schema.positions.get(holder);
+    fields.iter().map(|(name, declared)| (name.clone(), field_in(instance, holder, declared))).collect()
 }
 
 /// The name a position's schema knows it by, when it has one.

@@ -2619,8 +2619,13 @@ fn unselected_message(instance: &str, type_name: &str, members: &[String], edge:
 /// named position.
 fn holds_record(record: &Position, property: &str) -> bool {
     use movement_parser::catalog::types::{Composite, FieldType};
+    // A landing of a node this run built holds what the type it lands on declares.
     let record = match record {
         Position::MaybeEmpty(of) => of,
+        Position::Local(local) => match local.run_built.as_deref() {
+            Some(built) => built,
+            None => return false,
+        },
         other => other,
     };
     let Some(schema) = super::position::position_schema_of_ref(record) else { return false };

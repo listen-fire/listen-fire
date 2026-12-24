@@ -861,7 +861,7 @@ impl Checker<'_> {
         };
         let handle = Position::Local(crate::types::position::LocalNode {
             label: format!("a '{edge_name}' landing"),
-            reads: schema.properties.iter().map(|(k, v)| (k.clone(), Some(Ty::from_schema(v)))).collect(),
+            reads: schema.properties.iter().map(|(k, v)| (k.clone(), Some(write_field_type(Some(landing), v)))).collect(),
             edges: nested,
             run_built: Some(Box::new(landing.clone())),
             extracted: None,
@@ -1041,8 +1041,8 @@ impl Checker<'_> {
         {
             handle.position = Some(position.clone());
         }
-        let shape: Vec<(String, Ty)> = variant.result_shape.iter().map(|(k, v)| (k.clone(), Ty::from_schema(v))).collect();
-        handle.result_shape = shape.into_iter().collect();
+        let holder = handle.position.as_deref().unwrap_or(&handle.written_type);
+        handle.result_shape = crate::types::position::fields_typed_in(&handle.instance, holder, &variant.result_shape);
         if let Some(edges) = &variant.edges {
             handle.edges = Some(edges.clone());
         }
@@ -1216,15 +1216,10 @@ impl Checker<'_> {
                 Some(Position::Handle(handle))
             }
             Some(Position::Position(p)) => {
+                let typed = |fields| crate::types::position::fields_typed_in(&p.instance, &p.position, fields);
                 let shape: indexmap::IndexMap<String, Ty> = match root {
-                    Some(root) => root.result_shape.iter().map(|(k, v)| (k.clone(), Ty::from_schema(v))).collect(),
-                    None => p
-                        .instance
-                        .schema
-                        .positions
-                        .get(&p.position)
-                        .map(|s| s.properties.iter().map(|(k, v)| (k.clone(), Ty::from_schema(v))).collect())
-                        .unwrap_or_default(),
+                    Some(root) => typed(&root.result_shape),
+                    None => p.instance.schema.positions.get(&p.position).map(|s| typed(&s.properties)).unwrap_or_default(),
                 };
                 Some(Position::Handle(HandlePosition {
                     instance: p.instance.clone(),
