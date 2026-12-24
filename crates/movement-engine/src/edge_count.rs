@@ -115,7 +115,7 @@ fn selected_member(schema: &InstanceSchema, target: String, step: &EdgeStep) -> 
 /// author asked for no more.
 pub(crate) fn enforce(start: &Landed, step: &EdgeStep, answered: usize) -> Result<(), Failure> {
     let read = &start.read;
-    let from = start.read_as();
+    let from = start.read_as()?;
     let Some((declared, _)) = declared(read.graph.schema.as_ref(), from.as_deref(), step) else { return Ok(()) };
     let narrowed = step.expression_filter.is_some() || step.cardinality.as_ref().is_some_and(|c| c.limit.is_some());
     let none = answered == 0 && declared == EdgeHolds::One && !narrowed;
@@ -144,7 +144,10 @@ pub(crate) fn enforce(start: &Landed, step: &EdgeStep, answered: usize) -> Resul
 /// type says.
 pub(crate) fn reached(start: &Landed, steps: &[TraversalStep], reached: usize) -> Failure {
     let read = &start.read;
-    let from = start.read_as().unwrap_or_default();
+    let from = match start.read_as() {
+        Ok(from) => from.unwrap_or_default(),
+        Err(failure) => return failure,
+    };
     let hops: String = steps
         .iter()
         .map(|step| match step {

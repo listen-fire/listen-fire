@@ -1872,7 +1872,8 @@ impl Run<'_> {
         };
         let schema = handle.graph.schema.as_ref();
         let position = position_type(schema, &handle.target_type).map_err(Failure::into_eval)?;
-        let value = crate::traverse::as_declared(schema, crate::file::declared_field_type(schema, position, field), handle.record().field(field)?);
+        let declared = crate::file::declared_field_type(schema, position, field).map_err(Failure::into_eval)?;
+        let value = crate::traverse::as_declared(schema, declared, handle.record().field(field)?);
         let trail = match handle.record().get("origin") {
             Js::Object(origin) => {
                 let mut read = JsObject::clone_of(&origin);
@@ -2386,9 +2387,10 @@ fn deep_equal_within(a: &Js, b: &Js, pairs: &mut Vec<(*const (), *const ())>) ->
 /// record written there as.
 pub(crate) fn position_type<'s>(schema: Option<&'s InstanceSchema>, written: &str) -> Result<Option<&'s str>, Failure> {
     let Some(schema) = schema else { return Ok(None) };
-    match crate::stamp::stamp_position(schema, written)? {
-        Some(key) => Ok(Some(key)),
-        None => Ok(schema.collections.get(written).map(|c| c.target.as_str())),
+    match crate::stamp::stamped(schema, written) {
+        crate::stamp::Stamped::Key(key) => Ok(Some(key)),
+        crate::stamp::Stamped::NoType => Ok(schema.collections.get(written).map(|c| c.target.as_str())),
+        crate::stamp::Stamped::Ambiguous(ambiguous) => Err(ambiguous.failure()),
     }
 }
 

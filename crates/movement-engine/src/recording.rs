@@ -324,14 +324,17 @@ impl Recorder {
     }
 }
 
+/// Why a value has no plain form.
+type WhyNot = std::borrow::Cow<'static, str>;
+
 /// A binding read down to plain data, or why it has none.
-fn plain_of(binding: &Binding, event: Option<&Binding>) -> Result<Js, &'static str> {
+fn plain_of(binding: &Binding, event: Option<&Binding>) -> Result<Js, WhyNot> {
     let held = match binding {
         Binding::Value(value) => value.value.clone(),
-        Binding::Movement(_) | Binding::Closure(_) => return Err("a function"),
-        Binding::Plugin(_) => return Err("a plugin"),
-        Binding::Instance(_) | Binding::Opaque { .. } => return Err("a connection"),
-        Binding::Shape(_) => return Err("a node declaration"),
+        Binding::Movement(_) | Binding::Closure(_) => return Err("a function".into()),
+        Binding::Plugin(_) => return Err("a plugin".into()),
+        Binding::Instance(_) | Binding::Opaque { .. } => return Err("a connection".into()),
+        Binding::Shape(_) => return Err("a node declaration".into()),
         Binding::Event
         | Binding::Handle(_)
         | Binding::Node(_)
@@ -352,19 +355,19 @@ const NOT_PLAIN: &str = "not plain data";
 /// reaches itself, a field and an edge share a name, its system holds its
 /// fields), its own fields (`own_fields`), its edges left out. The event
 /// is recorded as the record it is (`event`).
-fn plain_data(value: &Js, event: Option<&Binding>) -> Result<Js, &'static str> {
+fn plain_data(value: &Js, event: Option<&Binding>) -> Result<Js, WhyNot> {
     if let Ok(plain) = crate::record::plain_value_of(value) {
         return Ok(plain);
     }
     if crate::js::holds_itself(value) {
-        return Err(NOT_PLAIN);
+        return Err(NOT_PLAIN.into());
     }
     fields_within(value, event, &mut Vec::new())
 }
 
 /// `plain_data` below the top: `path` holds the records whose fields are
 /// being read, so one a field holds again is refused rather than followed.
-fn fields_within(value: &Js, event: Option<&Binding>, path: &mut Vec<Binding>) -> Result<Js, &'static str> {
+fn fields_within(value: &Js, event: Option<&Binding>, path: &mut Vec<Binding>) -> Result<Js, WhyNot> {
     crate::deep::walking(|| match crate::record::binding_of(value) {
         Some(record) => crate::record::plain_value_of(value).or_else(|_| own_fields(&record, event, path)),
         None => match value {
@@ -383,20 +386,24 @@ fn fields_within(value: &Js, event: Option<&Binding>, path: &mut Vec<Binding>) -
 
 /// A record's own fields as plain data: for a system's record, the fields
 /// its type declares, from the data its system answered with it (never a
-/// key the program cannot read); every other record's dot plane.
-fn own_fields(record: &Binding, event: Option<&Binding>, path: &mut Vec<Binding>) -> Result<Js, &'static str> {
+/// key the program cannot read); every other record's dot plane. A system's
+/// record whose stamp is a name two types show is recorded with the stamp
+/// function's message, and the run goes on: a recording only observes, and
+/// a run must end as it ends at every recording level.
+fn own_fields(record: &Binding, event: Option<&Binding>, path: &mut Vec<Binding>) -> Result<Js, WhyNot> {
     if path.iter().any(|seen| seen.is(record)) {
-        return Err(NOT_PLAIN);
+        return Err(NOT_PLAIN.into());
     }
     path.push(record.clone());
     let fields = match record {
         Binding::Event => match event {
             Some(record @ Binding::Landed(_)) => own_fields(record, None, path),
-            _ => Err(NOT_PLAIN),
+            _ => Err(NOT_PLAIN.into()),
         },
         Binding::Landed(landed) => match crate::traverse::declared_fields(landed) {
-            Some(fields) => fields_within(&fields, event, path),
-            None => Err(NOT_PLAIN),
+            Ok(Some(fields)) => fields_within(&fields, event, path),
+            Ok(None) => Err(NOT_PLAIN.into()),
+            Err(failure) => Err(crate::run::failure_parts(&failure).1.into()),
         },
         Binding::Positions(records) => {
             records.iter().map(|record| fields_within(&crate::record::held(record.clone()), event, path)).collect::<Result<_, _>>().map(Js::array)
@@ -404,7 +411,7 @@ fn own_fields(record: &Binding, event: Option<&Binding>, path: &mut Vec<Binding>
         Binding::Value(value) => fields_within(&value.value, event, path),
         other => match crate::record::fields_of(other) {
             Ok(fields) => fields_within(&Js::object(fields), event, path),
-            Err(_) => Err(NOT_PLAIN),
+            Err(_) => Err(NOT_PLAIN.into()),
         },
     };
     path.pop();
@@ -440,10 +447,10 @@ impl RecordedValue {
     }
 
     /// A value read down to plain data, capped, or why it has none.
-    fn of_plain(plain: Result<Js, &str>, recording: &Recording) -> RecordedValue {
+    fn of_plain(plain: Result<Js, WhyNot>, recording: &Recording) -> RecordedValue {
         match plain {
             Ok(plain) => RecordedValue::of(&plain, recording),
-            Err(why) => RecordedValue::unrecorded(why),
+            Err(why) => RecordedValue::unrecorded(&why),
         }
     }
 
@@ -580,7 +587,7 @@ mod tests {
         Binding::Node(Rc::new(std::cell::RefCell::new(crate::bindings::Node { fields: JsObject::clone_of(&fields), field_order, edges, ..Default::default() })))
     }
 
-    fn plain(binding: &Binding) -> Result<Json, &'static str> {
+    fn plain(binding: &Binding) -> Result<Json, WhyNot> {
         plain_of(binding, None).map(|plain| env::json_of_js(&plain))
     }
 
@@ -629,7 +636,7 @@ mod tests {
         assert_eq!(plain(&landed(positions.clone(), charge)), Ok(json!({"Amount": 5, "Status": "paid"})));
         // With no declared fields in hand, nothing is guessed.
         for unknown in [position("Raw", json!({"token": "sk_live_x"})), position("Other", json!({"Status": "paid"}))] {
-            assert_eq!(plain(&landed(positions.clone(), unknown)), Err("not plain data"));
+            assert_eq!(plain(&landed(positions.clone(), unknown)), Err("not plain data".into()));
         }
     }
 }

@@ -36,10 +36,12 @@ pub struct FileHandle {
 
 /// `declaredFieldType`: the type an instance's schema declares for a field
 /// of a position type — what the engine tells the host a field's answer is,
-/// so the host makes its files.
-pub fn declared_field_type<'a>(schema: Option<&'a InstanceSchema>, record_type: Option<&str>, field: &str) -> Option<&'a FieldType> {
-    let schema = schema?;
-    schema.positions.get(&crate::stamp::stamp_key_or_as_written(Some(schema), record_type?))?.properties.get(field)
+/// so the host makes its files. A record type that is a name two types show
+/// stops the run: the field's type depends on which type it is.
+pub(crate) fn declared_field_type<'a>(schema: Option<&'a InstanceSchema>, record_type: Option<&str>, field: &str) -> Result<Option<&'a FieldType>, crate::run::Failure> {
+    let (Some(schema), Some(record_type)) = (schema, record_type) else { return Ok(None) };
+    let key = crate::stamp::stamp_key(Some(schema), record_type)?;
+    Ok(schema.positions.get(&key).and_then(|position| position.properties.get(field)))
 }
 
 /// Whether a declared type can hold a file anywhere: only then is the host

@@ -246,13 +246,17 @@ fn read_surface(landed: &Landed) -> Js {
 /// The fields a program can read of `landed`, by name, from the data its
 /// system answered with it: each field its type declares readable, at the id
 /// its module keys it by (`field_ids`). Nothing else its system sent is
-/// kept. None where the schema declares no fields of its type.
-pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
-    let schema = landed.read.graph.schema.as_ref()?;
-    let stamped = || record_type(&read_surface(landed)).map(|stamp| crate::stamp::stamp_key_or_as_written(Some(schema), &stamp));
-    let declared = schema.positions.get(&landed.declared_record().or_else(stamped)?)?;
+/// kept. None where the schema declares no fields of its type; the stamp
+/// function's failure where its stamp is a name two types show.
+pub(crate) fn declared_fields(landed: &Landed) -> Result<Option<Js>, Failure> {
+    let Some(schema) = landed.read.graph.schema.as_ref() else { return Ok(None) };
+    let read_as = match landed.declared_record() {
+        Some(declared) => Some(declared),
+        None => record_type(&read_surface(landed)).map(|stamp| crate::stamp::stamp_key(Some(schema), &stamp)).transpose()?,
+    };
+    let Some(declared) = read_as.and_then(|read_as| schema.positions.get(&read_as)) else { return Ok(None) };
     if declared.undescribed == Some(true) || declared.pending == Some(true) {
-        return None;
+        return Ok(None);
     }
     let data = position_data(&landed.position());
     let mut fields = js::JsObject::new();
@@ -264,7 +268,7 @@ pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
             fields.set(name.clone(), value);
         }
     }
-    Some(Js::object(fields))
+    Ok(Some(Js::object(fields)))
 }
 
 /// A field's value as its declared type promises it: a list not marked
@@ -368,13 +372,13 @@ fn restamp(position: &Js, natural: Option<&str>, adapter_type: &str) -> Js {
 
 /// kg.ts `stampedPositionName`: the adapter's own stamp, where the schema
 /// knows it as a position. The stamp itself, never the key it names: it is
-/// what goes back to the module. A stamp two types show names a position
-/// too, so the module's own is kept.
-fn stamped_position_name(schema: Option<&InstanceSchema>, position: &Js) -> Option<String> {
-    let concrete = record_type(position)?;
-    match crate::stamp::stamp_position(schema?, &concrete) {
-        Ok(None) => None,
-        Ok(Some(_)) | Err(_) => Some(concrete),
+/// what goes back to the module. A stamp two types show stops the run.
+fn stamped_position_name(schema: Option<&InstanceSchema>, position: &Js) -> Result<Option<String>, Failure> {
+    let (Some(schema), Some(concrete)) = (schema, record_type(position)) else { return Ok(None) };
+    match crate::stamp::stamped(schema, &concrete) {
+        crate::stamp::Stamped::Key(_) => Ok(Some(concrete)),
+        crate::stamp::Stamped::NoType => Ok(None),
+        crate::stamp::Stamped::Ambiguous(ambiguous) => Err(ambiguous.failure()),
     }
 }
 
@@ -551,21 +555,22 @@ pub(crate) struct MemberGate {
 }
 
 /// `hopMemberGate`: a record of another member than the one a WHERE
-/// narrowed the hop to is not a match.
-pub(crate) fn member_gate(step: &EdgeStep, origin: &Landed) -> Option<MemberGate> {
-    selection(step.expression_filter.as_deref()?, step, origin)
+/// narrowed the hop to is not a match. The edge is the one declared on the
+/// type the walk reads `origin` as.
+pub(crate) fn member_gate(step: &EdgeStep, origin: &Landed) -> Result<Option<MemberGate>, Failure> {
+    let (Some(filter), Some(schema)) = (step.expression_filter.as_deref(), origin.read.graph.schema.as_ref()) else { return Ok(None) };
+    let declared = origin
+        .read_as()?
+        .and_then(|from| schema.positions.get(&from)?.edges.get(&step.edge_type_id).map(|e| e.target.clone()))
+        .or_else(|| schema.collections.get(&step.edge_type_id).map(|c| c.target.clone()));
+    Ok(declared.and_then(|declared| selection(filter, schema, declared)))
 }
 
-/// The member the hop's WHERE selects, by the rule the checker typed it by
-/// (movement-checker `pinned_member::selected_member`), where the member
-/// type its records carry is known. The edge is the one declared on the
-/// type the walk reads `origin` as.
-fn selection(filter: &Expression, step: &EdgeStep, origin: &Landed) -> Option<MemberGate> {
-    let schema = origin.read.graph.schema.as_ref()?;
-    let declared = origin
-        .read_as()
-        .and_then(|from| schema.positions.get(&from)?.edges.get(&step.edge_type_id).map(|e| e.target.clone()))
-        .or_else(|| schema.collections.get(&step.edge_type_id).map(|c| c.target.clone()))?;
+/// The member the hop's WHERE selects of the edge's `declared` target, by
+/// the rule the checker typed it by (movement-checker
+/// `pinned_member::selected_member`), where the member type its records
+/// carry is known.
+fn selection(filter: &Expression, schema: &InstanceSchema, declared: String) -> Option<MemberGate> {
     let (selected, tests) = movement_checker::types::pinned_member::selected_by(schema, &declared, filter)?;
     let member = selected.member?;
     // A host may name any part as deciding the member; only a pure test of
@@ -596,15 +601,17 @@ impl MemberGate {
     /// stamped as the member is tested as written; one with no stamp, or
     /// stamped as the type the edge lands on, is tested with the selecting
     /// tests first. Where no test selects (a host's narrowing of a WHERE that
-    /// writes no pin), such a record is tested as written.
-    pub(crate) fn where_for<'w>(&'w self, schema: Option<&InstanceSchema>, landed: &Js, written: &'w Expression) -> Option<&'w Expression> {
+    /// writes no pin), such a record is tested as written. One stamped with a
+    /// name two types show stops the run: it is none of these.
+    pub(crate) fn where_for<'w>(&'w self, schema: Option<&InstanceSchema>, landed: &Js, written: &'w Expression) -> Result<Option<&'w Expression>, Failure> {
         let not_known = || Some(self.selecting_first.as_ref().unwrap_or(written));
-        match stamped_position_name(schema, landed).map(|stamp| crate::stamp::stamp_key_or_as_written(schema, &stamp)) {
+        let stamped = stamped_position_name(schema, landed)?.map(|stamp| crate::stamp::stamp_key(schema, &stamp)).transpose()?;
+        Ok(match stamped {
             None => not_known(),
             Some(stamped) if stamped == self.declared_target => not_known(),
             Some(stamped) if stamped == self.member_type => Some(written),
             Some(_) => None,
-        }
+        })
     }
 }
 
@@ -614,27 +621,29 @@ impl MemberGate {
 /// its landing, as the checker's gate reads it (movement-checker walks.rs
 /// `source_applies_where`): an edge the catalog does not describe declares
 /// nothing it filters by, so the engine filters, and limits.
-fn source_applies_where(from: &Landed, step: &EdgeStep, where_: &Expression, substitutions: &[Substitution<'_>]) -> bool {
-    let Some((schema, capability, target)) = declared_edge(from, step) else { return false };
+fn source_applies_where(from: &Landed, step: &EdgeStep, where_: &Expression, substitutions: &[Substitution<'_>]) -> Result<bool, Failure> {
+    let Some((schema, capability, target)) = declared_edge(from, step)? else { return Ok(false) };
     let held = |leaf: &Expression| {
         substitutions.iter().find(|s| std::ptr::eq(s.leaf, leaf)).map(|s| match s.value {
             Js::Array(_) => Sent::List,
             _ => Sent::Value,
         })
     };
-    movement_checker::families::walks::source_applies_where(capability, where_, schema.positions.get(target), &held)
+    Ok(movement_checker::families::walks::source_applies_where(capability, where_, schema.positions.get(target), &held))
 }
 
 /// What the catalog declares of the edge a hop crosses off `from`: the
 /// collection off a system's root, else the edge on the type `from` is read
 /// as. Its schema, its capability and the type it lands on.
-fn declared_edge<'s>(from: &'s Landed, step: &EdgeStep) -> Option<(&'s InstanceSchema, Option<&'s EdgeCapability>, &'s str)> {
-    let schema = from.read.graph.schema.as_ref()?;
-    let (capability, target) = match record_type(&from.position()) {
-        Some(meta) if meta == "meta" => schema.collections.get(&step.edge_type_id).map(|c| (c.capability.as_ref(), c.target.as_str()))?,
-        _ => from.read_as().and_then(|type_| schema.positions.get(&type_)?.edges.get(&step.edge_type_id).map(|e| (e.capability.as_ref(), e.target.as_str())))?,
+type DeclaredEdge<'s> = (&'s InstanceSchema, Option<&'s EdgeCapability>, &'s str);
+
+fn declared_edge<'s>(from: &'s Landed, step: &EdgeStep) -> Result<Option<DeclaredEdge<'s>>, Failure> {
+    let Some(schema) = from.read.graph.schema.as_ref() else { return Ok(None) };
+    let declared = match record_type(&from.position()) {
+        Some(meta) if meta == "meta" => schema.collections.get(&step.edge_type_id).map(|c| (c.capability.as_ref(), c.target.as_str())),
+        _ => from.read_as()?.and_then(|type_| schema.positions.get(&type_)?.edges.get(&step.edge_type_id).map(|e| (e.capability.as_ref(), e.target.as_str()))),
     };
-    Some((schema, capability, target))
+    Ok(declared.map(|(capability, target)| (schema, capability, target)))
 }
 
 /// How many records a fetch the engine limits may keep before it pages no
@@ -654,27 +663,27 @@ fn declared_edge<'s>(from: &'s Landed, step: &EdgeStep) -> Option<(&'s InstanceS
 ///   alike (`ordered_alike`).
 /// - the edge declares no count (`holds`): the check that fails a run on a
 ///   second record (`edge_count::enforce`) must see every record.
-fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Option<usize> {
-    let cardinality = step.cardinality.as_ref()?;
-    let limit = cardinality.limit?.0;
+fn early_stop(from: &Landed, step: &EdgeStep, paged: bool) -> Result<Option<usize>, Failure> {
+    let Some(limit) = step.cardinality.as_ref().and_then(|cardinality| cardinality.limit) else { return Ok(None) };
+    let limit = limit.0;
     if !paged || !(limit.is_finite() && limit >= 0.0) {
-        return None;
+        return Ok(None);
     }
-    if crate::edge_count::declared(from.read.graph.schema.as_ref(), from.read_as().as_deref(), step).is_some() {
-        return None;
+    if crate::edge_count::declared(from.read.graph.schema.as_ref(), from.read_as()?.as_deref(), step).is_some() {
+        return Ok(None);
     }
-    (pages_in_walk_order(from, step) && ordered_alike(from, step)).then_some(limit as usize)
+    Ok((pages_in_walk_order(from, step)? && ordered_alike(from, step)?).then_some(limit as usize))
 }
 
 /// Whether the module pages the records in the walk's own order, so that
 /// its first records are the walk's first: the walk states no ORDER BY, or
 /// the edge's declared natural order, field and direction, whatever the
 /// field's type (the checker's `module_applies_order`).
-fn pages_in_walk_order(from: &Landed, step: &EdgeStep) -> bool {
-    let Some(cardinality) = step.cardinality.as_ref() else { return true };
-    let Some(key) = cardinality.order_by.as_deref() else { return true };
-    let capability = declared_edge(from, step).and_then(|(_, capability, _)| capability);
-    movement_checker::families::walks::module_applies_order(capability, key, cardinality.order_direction)
+fn pages_in_walk_order(from: &Landed, step: &EdgeStep) -> Result<bool, Failure> {
+    let Some(cardinality) = step.cardinality.as_ref() else { return Ok(true) };
+    let Some(key) = cardinality.order_by.as_deref() else { return Ok(true) };
+    let capability = declared_edge(from, step)?.and_then(|(_, capability, _)| capability);
+    Ok(movement_checker::families::walks::module_applies_order(capability, key, cardinality.order_direction))
 }
 
 /// Whether the engine sorts the walk's ORDER BY field as the module does, so
@@ -685,19 +694,19 @@ fn pages_in_walk_order(from: &Landed, step: &EdgeStep) -> bool {
 /// module by instant, and the two disagree on `…:00.5Z` against `…:00Z`.
 /// A list the module cut has no other order to agree with, so its test is
 /// `pages_in_walk_order` alone.
-fn ordered_alike(from: &Landed, step: &EdgeStep) -> bool {
-    let Some(cardinality) = step.cardinality.as_ref() else { return true };
-    let Some(field) = order_limit::order_key_property(cardinality.order_by.as_deref()) else { return cardinality.order_by.is_none() };
-    let Some((schema, _, target)) = declared_edge(from, step) else { return false };
-    schema.positions.get(target).and_then(|position| position.properties.get(field)).is_some_and(|ty| matches!(ty, FieldType::Scalar(Scalar::Number)))
+fn ordered_alike(from: &Landed, step: &EdgeStep) -> Result<bool, Failure> {
+    let Some(cardinality) = step.cardinality.as_ref() else { return Ok(true) };
+    let Some(field) = order_limit::order_key_property(cardinality.order_by.as_deref()) else { return Ok(cardinality.order_by.is_none()) };
+    let Some((schema, _, target)) = declared_edge(from, step)? else { return Ok(false) };
+    Ok(schema.positions.get(target).and_then(|position| position.properties.get(field)).is_some_and(|ty| matches!(ty, FieldType::Scalar(Scalar::Number))))
 }
 
 /// Whether a walk the module cut at its own ceiling is still the walk the
 /// program asked for: it states a LIMIT that `kept` records reach (`first`
 /// and `only` state no limit, as neither bounds the walk), and the module
 /// paged in the walk's order, so the records before the cut hold the first.
-fn cut_answers(from: &Landed, step: &EdgeStep, kept: usize) -> bool {
-    limit_met(step.cardinality.as_ref().and_then(|c| c.limit).map(|limit| limit.0), kept) && pages_in_walk_order(from, step)
+fn cut_answers(from: &Landed, step: &EdgeStep, kept: usize) -> Result<bool, Failure> {
+    Ok(limit_met(step.cardinality.as_ref().and_then(|c| c.limit).map(|limit| limit.0), kept) && pages_in_walk_order(from, step)?)
 }
 
 /// Whether `kept` records reach a LIMIT: a finite number of zero or more,
@@ -711,10 +720,10 @@ fn limit_met(limit: Option<f64>, kept: usize) -> bool {
 /// The failure of a walk its module cut at its own ceiling (`cut_answers`
 /// says when).
 fn walk_cut(from: &Landed, step: &EdgeStep, read: &Read) -> Failure {
-    let unsorted = if pages_in_walk_order(from, step) {
-        ""
-    } else {
-        " The module cut the list before the engine could sort it by the walk's ORDER BY: narrow the WHERE until the records fit under the ceiling."
+    let unsorted = match pages_in_walk_order(from, step) {
+        Ok(true) => "",
+        Ok(false) => " The module cut the list before the engine could sort it by the walk's ORDER BY: narrow the WHERE until the records fit under the ceiling.",
+        Err(failure) => return failure,
     };
     Failure::engine(
         "MOVENG_WALK_CUT",
@@ -1072,7 +1081,7 @@ impl Run<'_> {
                 shared = Some(pushdown.clone());
                 pushdown
             };
-            let stop_at = early_stop(cursor, step, paged).map(StopAt::records);
+            let stop_at = early_stop(cursor, step, paged)?.map(StopAt::records);
             let (kept, read_pages, cut) = self.fetch(cursor, step, read, Fetch { pushdown: &pushdown, paged, stop_at, held: walking.held }, &at, span).await?;
             walking.pages.set(walking.pages.get() + read_pages);
             let fetched = kept.len();
@@ -1284,7 +1293,7 @@ impl Run<'_> {
     /// `walk`, its fetch paging no further once it has kept what `stop_at`
     /// waits for (None: every page).
     pub(crate) async fn walk_until(&self, start: &Landed, step: &EdgeStep, scope: &Rc<Scope>, span: &Js, stop_at: Option<StopAt<'_>>) -> Result<Vec<Rc<Landed>>, Failure> {
-        start.type_key()?;
+        start.read_as()?;
         let read = start.read.clone();
         if step.direction == EdgeDirection::Incoming && !read.incoming {
             return Err(Failure::unsupported(
@@ -1293,7 +1302,10 @@ impl Run<'_> {
             ));
         }
         let pushdown = self.pushdown_args(start, step, &read, scope, &FieldReads::default(), span).await?;
-        let stop_at = stop_at.or_else(|| early_stop(start, step, read.streams).map(StopAt::records));
+        let stop_at = match stop_at {
+            Some(stop_at) => Some(stop_at),
+            None => early_stop(start, step, read.streams)?.map(StopAt::records),
+        };
         let (kept, _, cut) = self.fetch(start, step, &read, Fetch { pushdown: &pushdown, paged: read.streams, stop_at, held: &Cell::new(0) }, scope, span).await?;
         self.ordered(Kept { records: kept, cut }, step, scope, span).await
     }
@@ -1322,7 +1334,9 @@ impl Run<'_> {
         });
         // Decided on what the module is sent: a value the engine could not
         // put in reaches it as an expression it may ignore.
-        if pushdown.where_.is_some_and(|w| !source_applies_where(from, step, w, &substitutions)) {
+        if let Some(w) = pushdown.where_
+            && !source_applies_where(from, step, w, &substitutions)?
+        {
             pushdown.withhold_limit();
         }
         let mut members = pushdown.members(&substitutions);
@@ -1343,9 +1357,9 @@ impl Run<'_> {
         // What every record the hop reaches is read as: the type its edge
         // lands on off the type `from` is read as, whatever its module
         // stamps on it (`Landed::declare`), set before its WHERE reads it.
-        let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as().as_deref(), step);
+        let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as()?.as_deref(), step);
         let landing = landing.as_deref();
-        let gate = member_gate(step, from);
+        let gate = member_gate(step, from)?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
         let mut kept = Vec::new();
@@ -1370,7 +1384,7 @@ impl Run<'_> {
             }
             asked = pages.asked;
             cut = pages.cut;
-            if pages.cut && !cut_answers(from, step, kept.len()) {
+            if pages.cut && !cut_answers(from, step, kept.len())? {
                 return Err(walk_cut(from, step, read));
             }
             crate::edge_count::enforce(from, step, answered)?;
@@ -1463,7 +1477,7 @@ impl Run<'_> {
         let mut items = Vec::new();
         for item in list_items(&related)? {
             let position = get(&item, "position");
-            let natural = stamped_position_name(schema, &position).or_else(|| landed_type.clone());
+            let natural = stamped_position_name(schema, &position)?.or_else(|| landed_type.clone());
             items.push((restamp(&position, natural.as_deref(), &read.adapter_type), item));
         }
         Ok(items)
@@ -1475,7 +1489,7 @@ impl Run<'_> {
     /// arrives, the first that settles the EXISTS ending the reading.
     pub(crate) async fn related(&self, from: &Landed, step: &EdgeStep, scope: &Rc<Scope>, reads: &FieldReads, span: &Js, deciding: Option<&Deciding<'_>>) -> Result<Stepped, Failure> {
         let (start, read) = (&from.position(), &from.read);
-        let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.type_key()?.as_deref(), step);
+        let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as()?.as_deref(), step);
         let pushdown = self.pushdown_args(from, step, read, scope, reads, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
@@ -1497,7 +1511,10 @@ impl Run<'_> {
         }
         // An edge that declares a count is held to it over every record it
         // answered, so its EXISTS reads them all (as `early_stop` does).
-        let deciding = deciding.filter(|_| crate::edge_count::declared(read.graph.schema.as_ref(), from.read_as().as_deref(), step).is_none());
+        let deciding = match deciding {
+            Some(deciding) if crate::edge_count::declared(read.graph.schema.as_ref(), from.read_as()?.as_deref(), step).is_none() => Some(deciding),
+            _ => None,
+        };
         let mut pages = Pages::new(start, args);
         let (mut related, mut answered) = (Vec::new(), 0);
         while let Some(items) = self.next_page(read, &mut pages).await? {
@@ -1520,8 +1537,8 @@ impl Run<'_> {
             // hop keeps is not known here: the cut passes only where every
             // record answered is kept.
             (true, true) => {
-                let all_kept = step.expression_filter.is_none() && member_gate(step, from).is_none();
-                if !(all_kept && cut_answers(from, step, related.len())) {
+                let all_kept = step.expression_filter.is_none() && member_gate(step, from)?.is_none();
+                if !(all_kept && cut_answers(from, step, related.len())?) {
                     return Err(walk_cut(from, step, read));
                 }
                 None
@@ -1599,7 +1616,7 @@ impl Run<'_> {
         span: &Js,
     ) -> Result<bool, Failure> {
         let filter = match (gate, step.expression_filter.as_deref()) {
-            (Some(gate), Some(written)) => match gate.where_for(read.graph.schema.as_ref(), &position, written) {
+            (Some(gate), Some(written)) => match gate.where_for(read.graph.schema.as_ref(), &position, written)? {
                 Some(filter) => Some(filter),
                 None => return Ok(false),
             },
@@ -1862,12 +1879,12 @@ impl Run<'_> {
         let position = &surface;
         // Through the read wrapper, a file is what the catalog declares one
         // (the host makes it); the adapter itself, read raw, answers data.
-        let typed = crate::file::declared_field_type(read.graph.schema.as_ref(), record_type(position).as_deref(), field);
+        let typed = crate::file::declared_field_type(read.graph.schema.as_ref(), record_type(position).as_deref(), field)?;
         let declared = if read.raw { None } else { typed };
         // What the field's type promises is the type the program reads the
         // record as (a walk's landing, which its module may stamp otherwise).
         let promised = match landed.declared_record() {
-            Some(read_as) => crate::file::declared_field_type(read.graph.schema.as_ref(), Some(&read_as), field),
+            Some(read_as) => crate::file::declared_field_type(read.graph.schema.as_ref(), Some(&read_as), field)?,
             None => typed,
         };
         let value = match self.carried_value(landed, field, typed) {

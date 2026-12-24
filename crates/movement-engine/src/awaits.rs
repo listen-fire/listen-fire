@@ -259,7 +259,7 @@ impl Run<'_> {
             let start = Rc::new(crate::bindings::Landed::new(waited.position.clone(), None, waited.read.clone()));
             let listed = self.walk_adapter(&start, &[TraversalStep::Edge(listing)], root, &judging, &span, &std::cell::Cell::new(0)).await.map_err(Stop::Thrown)?;
             if let Some(first) = listed.into_iter().next() {
-                if let Some((identity, version)) = listed_identity(&waited, &first, edge) {
+                if let Some((identity, version)) = listed_identity(&waited, &first, edge).map_err(Stop::Thrown)? {
                     self.note_arrival(&wait_id, &identity, version.as_deref(), true).await.map_err(Stop::Thrown)?;
                 }
                 if let Some(name) = binding_name {
@@ -442,12 +442,12 @@ pub(crate) fn landing_binding(adapter_type: &str, landing: &Js, read: &Rc<crate:
 /// A listed member's identity and version, as the edge declares them (its
 /// record id where it declares no identity): what a later arrival of the same
 /// member is noted under.
-fn listed_identity(waited: &crate::waits::Waited, member: &crate::bindings::Landed, edge: &str) -> Option<(String, Option<String>)> {
+fn listed_identity(waited: &crate::waits::Waited, member: &crate::bindings::Landed, edge: &str) -> Result<Option<(String, Option<String>)>, Failure> {
     let position = member.position();
     let data = crate::traverse::position_data(&position);
-    let declared = match crate::waits::edge_schema(&waited.read, waited.record_type.as_deref(), edge) {
+    let declared = match crate::waits::edge_schema(&waited.read, waited.record_type.as_deref(), edge)? {
         crate::waits::Lookup::Found(schema) => Some(schema),
-        _ => None,
+        crate::waits::Lookup::Undescribed | crate::waits::Lookup::Missing => None,
     };
     let field = |name: Option<&String>| match name.map(|name| crate::unique::get(&data, name)) {
         Some(Js::Undefined | Js::Null) | None => None,
@@ -456,8 +456,8 @@ fn listed_identity(waited: &crate::waits::Waited, member: &crate::bindings::Land
     let identity = field(declared.and_then(|d| d.identity.as_ref())).or_else(|| match crate::traverse::record_id(&position) {
         Js::Undefined => None,
         id => Some(id.to_js_string()),
-    })?;
-    Some((identity, field(declared.and_then(|d| d.version.as_ref()))))
+    });
+    Ok(identity.map(|identity| (identity, field(declared.and_then(|d| d.version.as_ref())))))
 }
 
 /// What a name read in a wait's WHERE is, where the wait is reached.

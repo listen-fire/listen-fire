@@ -229,7 +229,7 @@ impl Run<'_> {
         let mut groups: Vec<(String, String, Vec<&Waited>)> = Vec::new();
         for record in &waited {
             for edge in edges {
-                if !listens_on(&record.read, record.record_type.as_deref(), edge) || self.waits_of(&record.holder).contains_key(edge) {
+                if !listens_on(&record.read, record.record_type.as_deref(), edge)? || self.waits_of(&record.holder).contains_key(edge) {
                     continue;
                 }
                 match groups.iter_mut().find(|(instance, e, _)| *instance == record.read.instance.id && e == edge) {
@@ -446,12 +446,12 @@ fn waited_at(position: Js, read: Rc<Read>, holder: Holder) -> Result<Waited, Unw
 /// Whether a record of `record_type` in `read`'s system listens on `edge`.
 /// A record its schema does not describe is taken at its word: the check
 /// stamped it.
-fn listens_on(read: &Read, record_type: Option<&str>, edge: &str) -> bool {
-    match edge_schema(read, record_type, edge) {
+fn listens_on(read: &Read, record_type: Option<&str>, edge: &str) -> Result<bool, Failure> {
+    Ok(match edge_schema(read, record_type, edge)? {
         Lookup::Found(schema) => schema.listenable == Some(true),
         Lookup::Undescribed => true,
         Lookup::Missing => false,
-    }
+    })
 }
 
 /// What a system's schema says of an edge off a record type.
@@ -463,13 +463,15 @@ pub(crate) enum Lookup<'r> {
     Missing,
 }
 
-pub(crate) fn edge_schema<'r>(read: &'r Read, record_type: Option<&str>, edge: &str) -> Lookup<'r> {
-    let Some(schema) = read.graph.schema.as_ref() else { return Lookup::Undescribed };
-    let Some(position) = record_type.and_then(|t| schema.positions.get(&crate::stamp::stamp_key_or_as_written(Some(schema), t))) else { return Lookup::Undescribed };
-    match position.edges.get(edge) {
+/// A record type that is a name two types show stops the run: which edges
+/// it has depends on which type it is.
+pub(crate) fn edge_schema<'r>(read: &'r Read, record_type: Option<&str>, edge: &str) -> Result<Lookup<'r>, Failure> {
+    let (Some(schema), Some(record_type)) = (read.graph.schema.as_ref(), record_type) else { return Ok(Lookup::Undescribed) };
+    let Some(position) = schema.positions.get(&crate::stamp::stamp_key(Some(schema), record_type)?) else { return Ok(Lookup::Undescribed) };
+    Ok(match position.edges.get(edge) {
         Some(found) => Lookup::Found(found),
         None => Lookup::Missing,
-    }
+    })
 }
 
 fn shown(answer: Option<&Json>) -> String {

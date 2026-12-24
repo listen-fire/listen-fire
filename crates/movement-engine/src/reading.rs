@@ -379,7 +379,7 @@ impl Run<'_> {
         let (steps, terminal) = parts(expr);
         let holds = match &start {
             _ if steps.is_empty() => WalkHolds::One,
-            Start::One(start) => crate::edge_count::walk_holds(start.read.graph.schema.as_ref(), start.read_as().as_deref(), steps),
+            Start::One(start) => crate::edge_count::walk_holds(start.read.graph.schema.as_ref(), start.read_as()?.as_deref(), steps),
             Start::Many(_) => WalkHolds::Many,
         };
         let (Start::One(start) | Start::Many(start)) = start;
@@ -555,7 +555,7 @@ impl Run<'_> {
         let (Some((gate, read)), Binding::Landed(record), Some(written)) = (gate, landed, step.expression_filter.as_deref()) else {
             return self.hop_keeps_binding(step, landed, scope, span).await;
         };
-        match gate.where_for(read.graph.schema.as_ref(), &record.position(), written) {
+        match gate.where_for(read.graph.schema.as_ref(), &record.position(), written)? {
             Some(filter) => self.where_keeps_binding(step, filter, landed, scope, span).await,
             None => Ok(false),
         }
@@ -674,7 +674,7 @@ impl Run<'_> {
                 for (aliases, cursor) in &cursors {
                     let at = path_scope(scope, aliases);
                     let gate = match cursor {
-                        Binding::Landed(landed) => crate::traverse::member_gate(step, landed).map(|g| (g, landed.read.clone())),
+                        Binding::Landed(landed) => crate::traverse::member_gate(step, landed)?.map(|g| (g, landed.read.clone())),
                         _ => None,
                     };
                     let deciding = deciding_hop.then(|| crate::traverse::Deciding { gate: gate.as_ref(), at: &at, where_, scope, aliases });

@@ -2444,7 +2444,7 @@ impl Run<'_> {
         // A file is what the catalog declares one (the read wrapper's
         // `filesAtType`, which the host applies): any other field's answer is
         // data, whatever its keys.
-        let declared = crate::file::declared_field_type(source.read.graph.schema.as_ref(), crate::traverse::record_type(&source.surface).as_deref(), field);
+        let declared = crate::file::declared_field_type(source.read.graph.schema.as_ref(), crate::traverse::record_type(&source.surface).as_deref(), field)?;
         let value = self.field_value_at(&source.instance, &source.surface, field, declared).await?;
         if value.is_nullish() && !seed.is_stable() {
             self.trace_miss_in(&source.instance_name, &seed.data, field);
