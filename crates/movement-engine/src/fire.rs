@@ -25,7 +25,7 @@ use movement_parser::ast::{ALIAS_CHAIN_LIMIT, AliasChainTooLong, FireStatement, 
 use movement_checker::families::arg_fit::{RecordMisfit, function_params, record_arg_fit};
 use movement_checker::families::imports::ProgramLink;
 use movement_checker::types::field::{Ty, held_record, strip_absent};
-use movement_checker::types::position::{Instance, InstanceRef, PlaneType, Position, describe_position};
+use movement_checker::types::position::{Instance, InstanceRef, PlaneType, Position, describe_position, display_name_of};
 use movement_parser::catalog::types::CatalogSnapshot;
 use movement_parser::util::form::form_of_text;
 use serde_json::Value as Json;
@@ -620,7 +620,13 @@ impl Wanted {
                     Err(why) => return Some(format!("{at} takes a {}, and {named} arrived whose system cannot be read: {why}", node.name)),
                 };
                 let Some(schema) = instance.schema else { return Some(format!("{at} takes a {}, and {named} arrived of a system the catalog describes no schema for", node.name)) };
-                let arrived = Position::record(std::rc::Rc::new(Instance { name: instance.name, schema: std::rc::Rc::new(schema), declared: None, adapter: Some(instance.adapter_slug), address: None }), record_type.clone());
+                let on = Rc::new(Instance { name: instance.name, schema: Rc::new(schema), declared: None, adapter: Some(instance.adapter_slug), address: None });
+                let key = match key_on(&on, record_type) {
+                    Ok(key) => key,
+                    Err(why) => return Some(format!("{at} takes a {}, and {named} arrived: {why}", node.name)),
+                };
+                let named = format!("a {} record", display_name_of(&on, &key));
+                let arrived = Position::record(on, key);
                 match record_arg_fit(&arrived, param) {
                     Some(Ok(())) => None,
                     Some(Err(RecordMisfit::Declared { misfit, .. } | RecordMisfit::Shape(misfit))) => Some(format!("{at} takes a {}, and {named} arrived: {misfit}", node.name)),
@@ -638,7 +644,12 @@ impl Wanted {
                 let Some(record_type) = record_type else { return mismatch(format!("{named} that names no type")) };
                 // The record is the system's, so the checker's own
                 // connection to it stands for the one it was read through.
-                let fits: Vec<Option<Result<(), RecordMisfit>>> = on.iter().map(|instance| record_arg_fit(&Position::record((*instance).clone(), record_type.clone()), param)).collect();
+                let keys = match on.iter().map(|instance| key_on(instance, record_type)).collect::<Result<Vec<String>, String>>() {
+                    Ok(keys) => keys,
+                    Err(why) => return Some(format!("{at} takes {}, and {named} arrived: {why}", self.describe())),
+                };
+                let named = format!("a {} record", display_name_of(on[0], &keys[0]));
+                let fits: Vec<Option<Result<(), RecordMisfit>>> = on.iter().zip(keys).map(|(instance, key)| record_arg_fit(&Position::record((*instance).clone(), key), param)).collect();
                 if fits.iter().any(|fit| matches!(fit, Some(Ok(())))) {
                     None
                 } else if fits.iter().any(Option::is_none) {
@@ -656,6 +667,18 @@ impl Wanted {
             (Wanted::Object(keys), Arrived::Map(entries)) => object_misfit(keys, entries, at, catalog),
             _ => mismatch(arrived.describe()),
         }
+    }
+}
+
+/// The key a record's stamp names on `instance`, read as every other reader
+/// of a stamp reads it, since the checker's position for the parameter is
+/// a key and a stamp may be the name a type shows; Err is the message a
+/// stamp two types show stops with.
+fn key_on(instance: &Instance, stamp: &str) -> Result<String, String> {
+    match crate::stamp::stamped(&instance.schema, stamp) {
+        crate::stamp::Stamped::Key(key) => Ok(key.to_string()),
+        crate::stamp::Stamped::NoType => Ok(stamp.to_string()),
+        crate::stamp::Stamped::Ambiguous(ambiguous) => Err(ambiguous.message()),
     }
 }
 
@@ -998,6 +1021,37 @@ mod tests {
         assert_eq!(message, "Decide's parameter `tags`, item 1, takes text, and a number arrived");
         let message = misfit(fits(source, "Decide", &[payment(), tags(json!([])), value(env::decode(&json!(["o", [["note", "x"]]])).unwrap())]));
         assert_eq!(message, "Decide's parameter `o`, key `n`, takes a number, and no value arrived");
+    }
+
+    /// `chat` as a module released for 0.18.2 describes it: each type keyed
+    /// by the module's own id, which is not the name it shows.
+    const KEYED: &str = r#"{
+      "adapters": { "chat": {
+        "constructionArgs": [{ "kind": "credential", "name": "credentials", "required": true }],
+        "schemas": { "team": {
+          "positions": {
+            "cmp": { "displayName": "Company", "properties": { "Name": "text" }, "edges": {} },
+            "dl": { "displayName": "Deal", "properties": { "Name": "text" }, "edges": {} }
+          },
+          "collections": { "Companies": { "target": "cmp" }, "Deals": { "target": "dl" } },
+          "writableRoots": {}
+        } }
+      } },
+      "credentials": { "team": { "adapters": ["chat"] } },
+      "plugins": {}
+    }"#;
+
+    /// A record stamped by its type's key fits, and so does one stamped by
+    /// the name its type shows: a run parked before 0.18.2 holds that, and
+    /// the tool's manual unit stamps each invocation so.
+    #[test]
+    fn a_record_stamped_by_its_key_or_the_name_its_type_shows_fits_a_parameter_typed_by_its_collection() {
+        let source = format!("{CHAT}crm = connect chat using team\nfunction Decide(c: <crm-[:Companies]->>) {{\n}}\n");
+        let keyed = CatalogSnapshot::load(KEYED).unwrap();
+        let fired = |stamp: &str| fire_fits(&FireTarget { source: &source, function: "Decide", exported: false }, &keyed, &[record("crm", "team", stamp)]);
+        assert_eq!(fired("cmp"), Ok(()), "stamped by its key");
+        assert_eq!(fired("Company"), Ok(()), "stamped by the name its type shows");
+        assert_eq!(misfit(fired("dl")), "Decide's parameter `c` takes a Company record of `crm`, and a Deal record arrived");
     }
 
     #[test]
