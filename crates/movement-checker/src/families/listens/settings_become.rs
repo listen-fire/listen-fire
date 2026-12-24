@@ -529,14 +529,15 @@ pub(crate) fn walked_landing(schema: &InstanceSchema, path: &str) -> Option<(Str
 }
 
 /// `field` as the row a landing's `current` field holds declares it, or why
-/// it holds none: by the names the row has.
+/// it holds none: by the names the row has, each type by the name it shows.
 fn held_field<'s>(schema: &'s InstanceSchema, landing: &str, current: &str, field: &str) -> Result<&'s FieldType, String> {
-    let held = schema.positions.get(landing).and_then(|p| p.properties.get(current)).ok_or_else(|| format!("{landing} has no field `{current}` holding its row"))?;
-    let row = held_position(held).ok_or_else(|| format!("{landing}'s `{current}` holds no row"))?;
+    let shown = |key: &str| crate::types::position::shown_name(schema, key).to_string();
+    let held = schema.positions.get(landing).and_then(|p| p.properties.get(current)).ok_or_else(|| format!("{} has no field `{current}` holding its row", shown(landing)))?;
+    let row = held_position(held).ok_or_else(|| format!("{}'s `{current}` holds no row", shown(landing)))?;
     let fields = &schema.positions.get(row).ok_or_else(|| format!("{row} is not described"))?.properties;
     fields.get(field).ok_or_else(|| {
         let names: Vec<String> = fields.keys().map(|name| format!("`{name}`")).collect();
-        format!("{row} has no field `{field}` (its fields: {})", names.join(", "))
+        format!("{} has no field `{field}` (its fields: {})", shown(row), names.join(", "))
     })
 }
 
