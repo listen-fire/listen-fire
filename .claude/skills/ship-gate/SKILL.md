@@ -29,7 +29,7 @@ Gates everything accumulated on local main since the last gate.
      `@listen-fire/engine`, `@listen-fire/engine-contracts`,
      `@listen-fire/handbook`, `@listen-fire/module-kit`,
      `@listen-fire/fake-channels`, `lf-cli`, and the modules the chunk touched
-     (gmail, slack and affinity at least; CI runs those three), and
+     (gmail, slack, system and affinity at least; CI runs those four), and
      `@listen-fire/web`, which no CI job runs and whose dependencies the audit
      fix of 2026-12-23 changed.
    - The peer floors: `node scripts/release/check-peer-floors.mjs`. It checks
