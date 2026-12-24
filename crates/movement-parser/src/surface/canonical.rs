@@ -12,7 +12,7 @@
 //! supported rather than guessing.
 
 use crate::tree::{
-    self, At, BinaryOp, Spelled, CallArg, ClosureBody, LiteralValue, MExpr, MapKey, MapMember, Name, Quote, StringPart, UnaryOp,
+    self, At, BinaryOp, Spelled, CallArg, ClosureBody, Hop, LiteralValue, MExpr, MapKey, MapMember, Name, Quote, StringPart, TypeExpr, UnaryOp,
 };
 use crate::lowering;
 use crate::util::utf16::Utf16;
@@ -240,31 +240,23 @@ impl<'s> Canon<'s> {
                     self.visit(root, in_walk);
                 }
                 for hop in hops {
-                    if let Some(w) = &mut hop.where_ {
-                        self.visit(w, true);
-                        let own = hop.alias.as_ref().map(|a| a.text.as_str());
-                        if let Some(alias) = own {
-                            through_alias(w, alias);
+                    self.hop(hop, in_walk);
+                    if let Some(alias) = &hop.alias {
+                        if let Some(w) = &mut hop.where_ {
+                            through_alias(w, &alias.text);
                         }
-                        self.retired_in(w, own);
-                    }
-                    if let Some(config) = &mut hop.config {
-                        for member in &mut config.entries {
-                            match member {
-                                MapMember::Entry { value, .. } => self.visit(value, in_walk),
-                                MapMember::Spread(s) => self.visit(&mut s.expr, in_walk),
-                            }
+                        if let Some(order) = &mut hop.order_by {
+                            through_alias(&mut order.key, &alias.text);
                         }
-                    }
-                    if let Some(order) = &mut hop.order_by {
-                        self.visit(&mut order.key, true);
-                        let own = hop.alias.as_ref().map(|a| a.text.as_str());
-                        if let Some(alias) = own {
-                            through_alias(&mut order.key, alias);
-                        }
-                        self.retired_in(&order.key, own);
                     }
                 }
+            }
+            // A test's hop is walk brackets as a walk's is, so its WHERE is
+            // spelled as a walk's. Its alias reads are kept: the checker
+            // narrows the arm by them, and the engine binds the alias.
+            MExpr::Is { subject, type_, .. } => {
+                self.visit(subject, in_walk);
+                self.type_hops(type_, in_walk);
             }
             MExpr::Where { source, predicate, .. } => {
                 self.visit(source, in_walk);
@@ -274,6 +266,49 @@ impl<'s> Canon<'s> {
         }
         self.negation_reach(e);
         if in_walk { self.inside_walk(e) } else { self.outside_walk(e) }
+    }
+
+    /// A hop's WHERE and ORDER BY key are inside walk brackets; its settings
+    /// are spelled as where the walk is written.
+    fn hop(&mut self, hop: &mut Hop, in_walk: bool) {
+        let own = hop.alias.as_ref().map(|a| a.text.as_str());
+        if let Some(w) = &mut hop.where_ {
+            self.visit(w, true);
+            self.retired_in(w, own);
+        }
+        if let Some(config) = &mut hop.config {
+            for member in &mut config.entries {
+                match member {
+                    MapMember::Entry { value, .. } => self.visit(value, in_walk),
+                    MapMember::Spread(s) => self.visit(&mut s.expr, in_walk),
+                }
+            }
+        }
+        if let Some(order) = &mut hop.order_by {
+            self.visit(&mut order.key, true);
+            self.retired_in(&order.key, own);
+        }
+    }
+
+    fn type_hops(&mut self, t: &mut TypeExpr, in_walk: bool) {
+        match t {
+            TypeExpr::Named { hops, .. } => {
+                for hop in hops {
+                    self.hop(hop, in_walk);
+                }
+            }
+            TypeExpr::Record { members, .. } => {
+                for member in members {
+                    self.type_hops(&mut member.type_, in_walk);
+                }
+            }
+            TypeExpr::Union { members, .. } => {
+                for member in members {
+                    self.type_hops(member, in_walk);
+                }
+            }
+            TypeExpr::Literal { .. } => {}
+        }
     }
 
     // ── `!` binds as TypeScript's unary operator ──
