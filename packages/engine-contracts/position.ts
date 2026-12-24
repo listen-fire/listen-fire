@@ -19,7 +19,9 @@ export interface Position {
   /** Which adapter owns this position's type-driven behaviour. */
   adapterType: string;
   /**
-   * The node's type. Concrete after narrowing. May be `null` (fully
+   * The node's type id: the `typeId` the adapter's schema gives the type,
+   * never its display name (two types may show one name). A module stamps
+   * this on every position it returns. Concrete after narrowing. May be `null` (fully
    * unknown) or an abstract/union type the adapter narrows further;
    * "needs narrowing" is the adapter's call given this value, not a bare
    * null check. A non-concrete type implies an unstable inbound node (P4).

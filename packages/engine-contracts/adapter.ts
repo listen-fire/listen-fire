@@ -1415,7 +1415,7 @@ export interface InvokeFieldFunctionInput {
 
 /** One parent → child connection a write carries (`WriteInput.parentLinks`). */
 export interface ParentLink {
-  /** The parent's type. Adapters need this to scope edge / reference
+  /** The parent's type id. Adapters need this to scope edge / reference
    *  resolution to the parent's type. */
   recordType: string;
   /** External id of the parent record (returned by the parent's
@@ -1459,6 +1459,8 @@ export function singleParentLink(input: Pick<WriteInput, 'parentLinks'>): Parent
 }
 
 export interface WriteInput {
+  /** The type id (`typeId` in the schema), never a display name: two types
+   *  may show one name. */
   recordType: string;
   fields: Record<string, unknown>;
   /**
@@ -1531,7 +1533,7 @@ export interface WriteInput {
     adapterType: string;
     /** The source's record id. */
     recordId: string;
-    /** Source-side object type label, for `linked_object.external_object_type`. */
+    /** Source-side type id, for `linked_object.external_object_type`. */
     recordType?: string;
   };
 }
@@ -1541,6 +1543,7 @@ export interface UpdateInput extends WriteInput {
 }
 
 export interface DeleteInput {
+  /** The type id (`typeId` in the schema). */
   recordType: string;
   externalId: string;
   mutationContext: MutationContext;
@@ -1714,6 +1717,7 @@ export type InboundCheck =
   | { outcome: 'reply'; status: number; text?: string; html?: string; json?: unknown };
 
 export interface ReadInput {
+  /** The type id (`typeId` in the schema). */
   recordType: string;
   externalId: string;
   /** When set, request only these fields (adapter may ignore and return all). */

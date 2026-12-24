@@ -2343,7 +2343,9 @@ export function isEphemeralPosition(p: Position): p is EphemeralNode {
 // shape and the meta convention live in one place (and the adapter
 // conversions become mechanical). See 4_implementation.md.
 
-/** A stable external record: durable `recordId`, optional materialised `data`. */
+/** A stable external record: durable `recordId`, optional materialised `data`.
+ *  `recordType` is the stamp: the type id the schema gives the record's type,
+ *  not its display name. */
 export function makeStablePosition(input: {
   adapterType: string;
   recordType: string | null;
@@ -2357,7 +2359,8 @@ export function makeStablePosition(input: {
   };
 }
 
-/** An unstable node: content carried inline. Inbound payloads, etc. */
+/** An unstable node: content carried inline. Inbound payloads, etc.
+ *  `recordType` is the type id, as for a stable position. */
 export function makeUnstablePosition(input: {
   adapterType: string;
   recordType: string | null;
