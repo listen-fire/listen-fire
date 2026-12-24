@@ -965,8 +965,8 @@ fn a_typescript_module_fills_the_judge_role() {
     assert!(!exports_of(&judge_echo(), None).unwrap().contains(&MODELS.to_string()));
     on_listen_fires_runtime(async {
         let module = ComponentModule::load_bytes(&judge_echo(), Loading { contract: Contract::Role { export: JUDGE.to_owned() }, ..Loading::new(Reaches::default(), declares_state_and_files()) }).unwrap();
-        let answer = ask_slot(&module, "models.call", r#"{"prompt":"hi"}"#).await.unwrap();
-        assert_eq!(answer, r#"{"ok":true,"result":{"text":"echo: hi"}}"#);
+        let answer = ask_slot(&module, "judge.arbitrate", r#"{"candidates":[]}"#).await.unwrap();
+        assert_eq!(answer, r#"{"ok":true,"result":{"index":null,"cost":[]}}"#);
     });
 }
 
