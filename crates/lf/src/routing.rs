@@ -648,6 +648,22 @@ pub(crate) mod tests {
         assert!(reason.contains("a record's type is 'Deals'"), "{reason}");
     }
 
+    /// Two types of one connection show `Deals`, and two listens differ only
+    /// in which of them the hop lands on: their walks as written cannot
+    /// tell them apart, so each name carries its type's key, and neither
+    /// name says a key to anyone.
+    #[test]
+    fn two_listens_that_differ_only_in_which_of_two_types_showing_one_name_they_mean_have_two_names() {
+        let first = deals_listen("Deals");
+        let mut second = first.clone();
+        second.plan.hops[0].to = "tblB".into();
+        let (one, other) = (first.pipeline(), second.pipeline());
+        assert_ne!(one, other);
+        for name in [&one, &other] {
+            assert!(!name.contains("tblA") && !name.contains("tblB") && name.starts_with("listen:crm:welcome:"), "{name}");
+        }
+    }
+
     /// Where both types show `Deals`, which fields are lists depends on which
     /// one the record is: the arrival is undecided with the engine's one
     /// message, as the engine's own judge has it, never skipped as another
