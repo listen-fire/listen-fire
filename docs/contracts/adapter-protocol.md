@@ -2546,7 +2546,7 @@ A module built with the module kit may be compiled to a WebAssembly component an
 - **Logs.** A component's own log lines go to the host process's console, once per instance, not to a connection's log.
 - **In `listen-fire`.** Compiled code is kept under `LF_CACHE_DIR`, else `$XDG_CACHE_HOME/listen-fire`, else `~/Library/Caches/listen-fire` on macOS and `~/.cache/listen-fire` elsewhere; a cache that cannot be used is compiled past. The light build (no WebAssembly) refuses a component with "this build of listen-fire has no WebAssembly support".
 - **In Node.** Loading a component needs Node 24.20 or later (older Node is refused by name) and two optional peers of `module-kit`: `npm install @bytecodealliance/jco-transpile@0.25.0 @bytecodealliance/preview3-shim@0.15.0`; without them the load is refused with that command. Requests go out through the embedder's own `ctx.fetch` on its main thread. That `ctx.fetch` must honour `redirect: 'manual'`: an answer it reached by following a redirect is refused by name. A call has a deadline, the loader's `callDeadlineMs` (default 300000 ms). A component that offers functions (a plugin module) loads with `module-kit/component_host`'s `loadModuleBytes`, which answers a plugin definition named by the install, with the package beside it, holding each function's spec exactly as the component's manifest sends it (a host files that spec in its catalog as `listen-fire` does), and lending the component state and files as an adapter component is lent them; `loadComponentModule` and `loadComponentBytes` answer adapters only and refuse a plugin component by name.
-- **Not lent yet.** `listen-fire` refuses, by name, an `lf-external.yaml` that gives a `component:` an `env:` or `auth:`. Either host refuses the calls for linked identities and plugin answers when the module makes them ("is not available to a WebAssembly module yet"). In Node, a module's `hostLimits` is passed on to the embedder, which counts them as it does for any module. A component that declares `files` is lent `call-files` over the embedder's `fileStore` (see [module-files.md](module-files.md#a-node-host)); `createEmbeddedHost` refuses one when it is given no store: `{package} declares files, and this host was given no file store (fileStore)`.
+- **Not lent yet.** `listen-fire` refuses, by name, an `lf-external.yaml` that gives a `component:` an `env:` or `auth:`. Either host refuses the calls for linked identities and plugin answers when the module makes them ("is not available to a WebAssembly module yet"). In Node, a module's `hostLimits` is passed on to the embedder, which counts them as it does for any module. A component that declares `files` is lent `call-files` over the embedder's `fileStore` (see [module-files.md](module-files.md#a-node-host)); `createEmbeddedHost` refuses one when it is given no store: `{package} declares files, and this host was given no file store (fileStore)`. A component that declares `models` is lent `host-models` over the embedder's `moduleHost.models`; the host refuses it by name when the instance is made and `moduleHost.models` is absent: `{package} declares models, and this host was given no models (moduleHost.models)`.
 
 ## Paging
 
@@ -2705,12 +2705,12 @@ A core slot may let listen-fire hear of a change instead of asking on a timer. T
 - **Watch**: a `<slot>.watch` request is held up to 30 s ([Watching for changes](#watching-for-changes-slotwatch)); listen-fire gives up on it after 40 s.
 - **Calls to your server**: one call, its answer read whole, may take
   `callTimeout` in `listen-fire` (`lf.yaml`, default 600 s) and
-  `callDeadlineMs` on a Node product's `createRemoteAdapter` config (default
-  600000 ms). Past it the call fails as a server that could not be reached
+  `callDeadlineMs` on a Node product's `createRemoteAdapter` config or its
+  `startInstalledNodeModule` call (default 600000 ms). Past it the call fails as a server that could not be reached
   does: `Remote adapter at <url> did not answer "<method>" within 600s`,
   followed by the setting that allows longer. A Node product sets fetch's own
   limits on headers and body aside, so the deadline is the one limit. A call
-  fetch itself fails (nothing answered, or the connection ended before the
+  whose fetch itself fails (nothing answered, or the connection ended before the
   answer did) fails as `Remote adapter at <url> could not be reached for
   method "<method>": <why>` in both. A call is never retried in place, and the
   `retryable` flag is not yet acted on: a failed call fails the automation
