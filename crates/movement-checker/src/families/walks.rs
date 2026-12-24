@@ -2474,12 +2474,24 @@ impl crate::checker::Checker<'_> {
             let message = format!("'{}' has no position type '{position}'{}", type_.graph, it_has(&available));
             self.report(codes::UNKNOWN_POSITION, message, span);
         }
-        if let (Some(instance), Some(hops)) = (&instance, &type_.hops_raw)
-            && !self.check_is_walk(instance, hops, span, scope)
+        let keyed = if let (Some(_), Some(hops)) = (&instance, &type_.hops_raw)
+            && crate::types::event_address::is_longer_walk(hops)
         {
-            return;
-        }
-        let Some(keyed) = self.is_type_by_key(type_.clone(), scope) else { return };
+            // A true test of a walk is a true test of the record type it
+            // lands on, by its key. A walk landing on one of several types
+            // narrows nothing: what only some offer stays refused.
+            let walk = crate::binding_types::WrittenWalk { graph: &type_.graph, hops, span };
+            let Some(Position::Position(landed)) = self.report_written_walk(&walk, scope) else { return };
+            movement_parser::lowering::condition::IsType { graph: type_.graph.clone(), position: Some(landed.position.clone()), hops_raw: None }
+        } else {
+            if let (Some(instance), Some(hops)) = (&instance, &type_.hops_raw)
+                && !self.check_is_walk(instance, hops, span, scope)
+            {
+                return;
+            }
+            let Some(keyed) = self.is_type_by_key(type_.clone(), scope) else { return };
+            keyed
+        };
         let type_ = &keyed;
         if let Some(hops) = &type_.hops_raw {
             self.check_action_pins(&type_.graph, hops, span, scope);
