@@ -14,6 +14,9 @@
 use std::collections::BTreeMap;
 use std::io::Write;
 
+use movement_engine::stamp::{Stamped, stamped};
+use movement_parser::catalog::types::{InstanceSchema, read_catalog};
+
 use crate::catalog::{connections_of, unit_schema};
 use crate::check::describe_as;
 use crate::externals::{scan_externals, start_externals};
@@ -54,7 +57,7 @@ async fn declared_fields(project: &Project, arrival: &Js, tenant: &str) -> Typin
     let wanted: Vec<&str> = records.iter().filter_map(|(record, _)| record.get("recordType").and_then(Js::as_str)).collect();
     let externals = scan_externals(project)?;
     if let Some(unit) = crate::units::unit_named(adapter, externals.iter().map(|e| e.manifest.name.as_str())) {
-        return Ok(declared_in(&unit_schema(unit), &wanted));
+        return declared_in(&unit_schema(unit), &wanted);
     }
     let external = externals.into_iter().find(|e| e.manifest.name == adapter).ok_or_else(|| format!("no module \"{adapter}\" is installed here"))?;
     let secrets = Secrets::open(project, &crate::connect::process_env())?;
@@ -69,11 +72,14 @@ async fn declared_fields(project: &Project, arrival: &Js, tenant: &str) -> Typin
     let mut refused = None;
     for credential in tries {
         match describe_as(running, &crate::check::Describing { credentials, state: crate::credential_calls::StateOf::none(), tenant }, credential, None).await {
-            Ok((_, schema)) => {
-                for (name, declared) in declared_in(&schema, &wanted) {
-                    found.entry(name).or_insert(declared);
+            Ok((_, schema)) => match declared_in(&schema, &wanted) {
+                Ok(declared) => {
+                    for (name, declared) in declared {
+                        found.entry(name).or_insert(declared);
+                    }
                 }
-            }
+                Err(why) => refused = Some(why),
+            },
             Err(why) => refused = Some(why),
         }
         if wanted.iter().all(|w| found.contains_key(*w)) {
@@ -86,20 +92,26 @@ async fn declared_fields(project: &Project, arrival: &Js, tenant: &str) -> Typin
     }
 }
 
-/// What the schema's positions named `wanted` declare.
-fn declared_in(schema: &Js, wanted: &[&str]) -> BTreeMap<String, Declared> {
+/// What the schema's types declare for each stamp in `wanted`, a stamp read
+/// as the engine reads one (its type's key, else the one type that shows it).
+/// Err, the one message, when two types show a stamp: which fields a record
+/// declares then depends on which type it is.
+fn declared_in(schema: &Js, wanted: &[&str]) -> Result<BTreeMap<String, Declared>, String> {
+    let schema: InstanceSchema = read_catalog(&schema.to_json())?;
     let mut declared = BTreeMap::new();
-    for name in wanted {
-        let Some(position) = schema.get("positions").and_then(|p| p.get(name)) else { continue };
-        let ids = position.get("fieldIds");
-        let fields = match position.get("properties") {
-            Some(Js::Obj(properties)) => properties.keys().map(|field| (field.clone(), ids.and_then(|i| i.get(field)).and_then(Js::as_str).unwrap_or(field).to_string())).collect(),
-            _ => Vec::new(),
+    for stamp in wanted {
+        let key = match stamped(&schema, stamp) {
+            Stamped::Key(key) => key,
+            Stamped::NoType => continue,
+            Stamped::Ambiguous(ambiguous) => return Err(ambiguous.message()),
         };
-        let about = position.get("description").and_then(Js::as_str).map(crate::modules::first_sentence);
-        declared.insert(name.to_string(), Declared { about, fields });
+        let Some(position) = schema.positions.get(key) else { continue };
+        let ids = position.field_ids.as_ref();
+        let fields = position.properties.0.keys().map(|field| (field.clone(), ids.and_then(|ids| ids.get(field)).unwrap_or(field).clone())).collect();
+        let about = position.description.as_deref().map(crate::modules::first_sentence);
+        declared.insert(stamp.to_string(), Declared { about, fields });
     }
-    declared
+    Ok(declared)
 }
 
 /// The landing and each parent it carries, with how the text introduces each.
@@ -507,11 +519,25 @@ mod tests {
     /// module not yet released for ids, the name that type shows.
     #[test]
     fn a_stamp_names_the_type_whether_it_is_the_types_key_or_its_name() {
-        let declared = declared_in(&keyed_schema(), &["tblBoard", "Note", "Missing"]);
+        let declared = declared_in(&keyed_schema(), &["tblBoard", "Note", "Missing"]).unwrap();
         assert_eq!(declared.keys().map(String::as_str).collect::<Vec<_>>(), ["Note", "tblBoard"]);
         assert_eq!(declared["tblBoard"].fields, fields(&[("Owner", "fOwner")]));
-        assert_eq!(declared["tblBoard"].about.as_deref(), Some("A board."));
+        assert_eq!(declared["tblBoard"].about.as_deref(), Some("A board"));
         assert_eq!(declared["Note"].fields, fields(&[("Text", "Text")]));
+    }
+
+    /// Two tables of one connection that show one name: a stamp that is the
+    /// name does not say which declares the record's fields, so none is shown
+    /// as declared.
+    #[test]
+    fn a_stamp_that_is_a_name_two_types_show_declares_nothing_and_says_so() {
+        let schema = Js::parse(
+            br#"{"positions":{"tblE":{"displayName":"Deals","properties":{"Stage":"text"},"edges":{}},"tblD":{"displayName":"Deals","properties":{"Amount":"text"},"edges":{}}},"collections":{},"writableRoots":{}}"#,
+        )
+        .unwrap();
+        let why = declared_in(&schema, &["Deals"]).err().expect("two types show it");
+        assert!(why.contains("'tblE'") && why.contains("'tblD'"), "{why}");
+        assert_eq!(declared_in(&schema, &["tblD"]).unwrap()["tblD"].fields, fields(&[("Amount", "Amount")]));
     }
 
     fn typed() -> Typing {
