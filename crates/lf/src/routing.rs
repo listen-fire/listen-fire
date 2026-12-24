@@ -98,11 +98,17 @@ impl Listen {
     /// another credential or other arguments: each has its own receipts, and
     /// its own heads, listed afresh.
     pub fn pipeline(&self) -> String {
+        self.named_by(&self.plan)
+    }
+
+    /// The pipeline `plan` names this listen by (crate::carried_names reads
+    /// it with the plan 0.18.1 made).
+    pub(crate) fn named_by(&self, plan: &ListenPlan) -> String {
         use sha2::{Digest, Sha256};
         let mut args = self.args.clone();
         args.sort();
         let construction = serde_json::json!({ "credential": self.credential, "args": args });
-        let named = format!("{}\n{construction}", self.plan.identity());
+        let named = format!("{}\n{construction}", plan.identity());
         let digest: String = Sha256::digest(named.as_bytes()).iter().take(4).map(|byte| format!("{byte:02x}")).collect();
         format!("listen:{}:{}:{digest}", self.file, self.movement_name)
     }

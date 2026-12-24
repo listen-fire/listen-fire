@@ -472,6 +472,11 @@ impl RunHostStore for ProcessStore {
     fn hold_listen_arrival(&self, pipeline: &str) -> Result<()> {
         self.unit("listens.hold", obj! { "pipeline" => s(pipeline) })
     }
+    fn carry_listen(&self, from: &str, to: &[String]) -> Result<Vec<String>> {
+        const METHOD: &str = "listens.carry";
+        let answer = self.call_requests(METHOD, obj! { "from" => s(from), "to" => Js::strings(to.to_vec()) })?;
+        answer.as_array().and_then(|names| names.iter().map(|name| name.as_str().map(str::to_string)).collect()).ok_or_else(|| self.malformed(METHOD, &answer))
+    }
     fn ledger_write(&self, write: &crate::loop_breaker::LedgerWrite, forget_before: &str) -> Result<()> {
         self.unit(
             "writes.record",

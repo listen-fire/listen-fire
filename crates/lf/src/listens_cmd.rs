@@ -137,7 +137,7 @@ fn line(set: &FileSet, listen: &Listen, state: Option<&ListenState>, cadence: Ca
 /// The listen's traversal as its plan holds it, each hop's WHERE whole
 /// (`f-[b:Boards WHERE b.Name == "Ops"]->-[n:Notes]->`); past a hop onto a
 /// union, the members it is watched for (`-[:Subjects]-><Person | Company>`).
-fn path_of(listen: &Listen) -> String {
+pub(crate) fn path_of(listen: &Listen) -> String {
     let plan = &listen.plan;
     let members = plan.member_plans();
     let Some(first) = members.first() else { return spell_name(&plan.connection) };
