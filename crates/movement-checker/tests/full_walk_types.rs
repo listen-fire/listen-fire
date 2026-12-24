@@ -147,3 +147,12 @@ fn a_walk_over_a_union_edge_is_the_union_of_its_landings() {
     let a_memo_s = checked_against(&catalog, prelude, "function read(n: <crm-[:Subjects]->-[:Notes]->>) {\n  return n.Mood\n}\n");
     assert_eq!(codes(&a_memo_s), ["MOV_UNION_MEMBER_ONLY"], "{a_memo_s:#?}");
 }
+
+/// A type is fixed when the program is checked, so its WHERE compares the
+/// fields of its own hops with literals: a top level name is neither.
+#[test]
+fn a_type_s_where_reads_only_its_hops_and_literals() {
+    let found = checked("base = \"Ops\"\nfunction score(d: <pipeline-[b:Bases WHERE b.Name == base]->-[:Deals]->>) {\n  return 1\n}\n");
+    assert_eq!(codes(&found), ["MOV_TYPE_WHERE_NOT_LITERAL"], "{found:#?}");
+    assert!(found[0].message.contains("'base'"), "{}", found[0].message);
+}
