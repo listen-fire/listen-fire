@@ -10,6 +10,7 @@
 use std::collections::{HashMap, HashSet};
 
 use indexmap::{IndexMap, IndexSet};
+use movement_checker::types::position::{TypeName, type_name_among};
 use movement_parser::catalog::helpers::{union_display, union_key, union_variants};
 use movement_parser::catalog::types::{Composite, FieldType, JsMap, KeyOp, RefusalSchema, Scalar, SettingsBecome};
 
@@ -697,7 +698,9 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
         false => Vec::new(),
     };
 
-    let described_type_ids: HashSet<String> = all_entries.iter().map(|e| key(e.get("typeId"))).filter(|id| input.descriptors.contains_key(id)).collect();
+    let described: Vec<(String, String)> =
+        all_entries.iter().map(|e| (key(e.get("typeId")), key(e.get("displayName")))).filter(|(id, _)| input.descriptors.contains_key(id)).collect();
+    let described_names: Vec<(&str, &str)> = described.iter().map(|(id, shown)| (id.as_str(), shown.as_str())).collect();
     for (type_id, descriptor) in input.descriptors {
         let Some(declaration) = descriptor.get("discriminatedWrite") else { continue };
         let name = display_of(type_id).unwrap_or_else(|| type_id.clone());
@@ -705,13 +708,28 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
         let mut variants = Obj::new();
         if let Some(Js::Obj(variant_types)) = declaration.get("variantTypes") {
             for (literal, variant_type) in variant_types {
-                let variant_type_name = key(Some(variant_type));
-                if !described_type_ids.contains(&variant_type_name) {
-                    notes.push(format!(
-                        "{adapter_type}: {name} declares write variant \"{literal}\" as type '{variant_type_name}', which was never described — the variant is omitted rather than collapsed onto the base shape, so a body naming that variant's own fields is rejected rather than silently accepted."
-                    ));
-                    continue;
-                }
+                let written = key(Some(variant_type));
+                // The contract names a variant's type as a program writes it,
+                // by the name it shows; an entry's id is read as itself first.
+                let variant_type_name = match described.iter().any(|(id, _)| *id == written) {
+                    true => written.clone(),
+                    false => match type_name_among(&written, &described_names) {
+                        TypeName::Stands(type_key) => type_key,
+                        TypeName::Ambiguous(ambiguous) => {
+                            notes.push(format!(
+                                "{adapter_type}: {name} declares write variant \"{literal}\" as type '{written}', which {} types show — the variant is omitted rather than built from one of them: name the variant's type by its id",
+                                ambiguous.keys.len()
+                            ));
+                            continue;
+                        }
+                        TypeName::Unknown => {
+                            notes.push(format!(
+                                "{adapter_type}: {name} declares write variant \"{literal}\" as type '{written}', which was never described — the variant is omitted rather than collapsed onto the base shape, so a body naming that variant's own fields is rejected rather than silently accepted."
+                            ));
+                            continue;
+                        }
+                    },
+                };
                 let mut variant = merge_variant_shape(&base, shape_by_name.get(&variant_type_name));
                 if positions.contains_key(&variant_type_name) {
                     variant.insert("position".into(), Js::str(&variant_type_name));
