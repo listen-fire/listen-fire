@@ -275,6 +275,21 @@ fn a_hidden_type_that_is_a_write_variant_gives_back_the_handle_it_gave_on_0_18_1
     assert!(differ.is_empty(), "{}\n{}", differ.join("\n"), held.catalog());
 }
 
+/// A hidden type that is writable has a root collection, so a program has a
+/// way to reach its position that a not writable one has not. On 0.18.1 the
+/// catalog held the collection (target `money`, readable false, described)
+/// and no position: holding `Value` to `money` must leave every program the
+/// answer it had, a refusal or not, beside the same module with `Value` as
+/// text and the same writable `money`.
+#[test]
+fn a_hidden_type_that_is_writable_is_named_and_listed_as_on_0_18_1() {
+    let held = Project::new(serve(Deals { money_writable: true, ..Deals::default() }));
+    let released = Project::new(serve(Deals { money_writable: true, value_is_text: true, ..Deals::default() }));
+    assert_eq!(held.shown(), released.shown());
+    let differ = answers_that_differ(&held, &released, &HIDDEN_TYPE_PROGRAMS, false);
+    assert!(differ.is_empty(), "{}\n{}", differ.join("\n"), held.catalog());
+}
+
 /// A module whose deal's `Value` holds a `money` it never lists cannot have
 /// `money` described, so a value written there could be anything. The
 /// catalog is refused where it loads, as its other faults are: the check
