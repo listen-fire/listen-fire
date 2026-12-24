@@ -22,7 +22,7 @@ run 32bc… hello:hello completed — 0 write(s), 0 trace entries
 
 - `lf.yaml`, the project's settings;
 - `movements/hello.mvt`, a starter program that runs when you ask it to;
-- `externals/`, where the systems you connect are installed;
+- `externals/`, where a module of your own is kept (a module you `add` is kept in `lf-modules/`);
 - `.lf/`, where your runs and keys are kept, out of git.
 
 It never overwrites a file that is already there.
@@ -65,13 +65,13 @@ Run `listen-fire check` after every edit. It lists each mistake with its file an
 
 ## 3. Connect a system
 
-Each system you connect is a module: a small separate program that listen-fire starts for you. A module is installed as a folder in `externals/`, holding an `lf-external.yaml` that says how to start it or where to reach it. `listen-fire connect` writes that folder.
+Each system you connect is a module: a small separate program that listen-fire starts for you. A module you `add` from the list is pinned in `lf.lock`, and `listen-fire connect` stores its install in your secrets file, `.lf/secrets.yaml`; no folder is written in `externals/`. A module of your own is a folder in `externals/` holding an `lf-external.yaml` that says how to start it or where to reach it, and `connect` writes that folder when you give it a path or a server URL.
 
 ```
 listen-fire add <module>             # fetch a module into the project and pin it (see Modules from a registry, below)
 listen-fire modules                  # the modules this project has
 listen-fire modules show <module>    # what a program can read, write and listen to through one module
-listen-fire connect <module>         # answer its setup questions and write its folder in externals/
+listen-fire connect <module>         # answer its setup questions and store its install
 listen-fire modules test <folder>    # for a module's author: run it against its fake, with the vendor's answers broken one way at a time
 ```
 
@@ -168,7 +168,7 @@ The file formats are in [the lock contract](contracts/module-lock.md) and [the m
 
 ### Plugins
 
-A plugin adds functions a program can call. `@lf/pdf` turns text into a PDF file and needs no credential. `listen-fire add @lf/pdf` fetches it and `listen-fire connect @lf/pdf` writes its folder:
+A plugin adds functions a program can call. `@lf/pdf` turns text into a PDF file and needs no credential. `listen-fire add @lf/pdf` fetches it and `listen-fire connect @lf/pdf` stores its install. A plugin of your own is a folder like this one:
 
 ```
 # externals/pdf/lf-external.yaml
