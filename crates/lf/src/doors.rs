@@ -2498,6 +2498,56 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// The rows 0.18.1 wrote, as its own SQL writes them (this store's tables
+    /// and their writers are 0.18.1's), into the inbox project's state file.
+    fn kept_by_0_18_1(project: &InboxProject, sql: &str) {
+        rusqlite::Connection::open(project.root.join(".lf/state.db")).unwrap().execute_batch(sql).unwrap();
+    }
+
+    /// A webhook's pull cursor is kept under its credential's name, with no
+    /// type in it: the one 0.18.1 kept is the one this release hands the
+    /// module after an upgrade in place.
+    #[test]
+    fn a_webhook_checkpoint_0_18_1_kept_is_read_after_an_upgrade() {
+        let project = InboxProject::new();
+        in_local(async {
+            let session = project.session().await;
+            kept_by_0_18_1(&project, r#"insert into inbound_checkpoint (subscription_id, checkpoint) values ('inbox', '{"cursor":"c-2"}');"#);
+            let doors = LfDoors::of_session(&session, EventSink::Queue, &|| {});
+            let found = doors.find_subscription("inbox").await.unwrap().expect("the inbox's webhook");
+            assert_eq!(found.checkpoint.map(|c| c.to_json()).as_deref(), Some(r#"{"cursor":"c-2"}"#));
+        });
+    }
+
+    /// Arrivals are kept by module, edge, record key and the identity the
+    /// module reports, with no type in them: a comment 0.18.1 logged is a
+    /// repeat when it is delivered again inside its module's resend window
+    /// after an upgrade in place, and a new one is logged beside it under
+    /// the same edge and key.
+    #[test]
+    fn an_arrival_0_18_1_logged_is_a_repeat_after_an_upgrade() {
+        let project = InboxProject::new();
+        in_local(async {
+            let session = project.session().await;
+            kept_by_0_18_1(
+                &project,
+                r#"insert into arrival (team_id, adapter_type, edge, key, identity, version, landing, gone, logged_at) values ('local', 'inbox', 'Comments', 'thread:n-1', 'k1', null, '{"fields":{"Text":"hi"}}', 0, '2026-12-24T11:00:00.000Z');
+                   insert into arrival_identity (team_id, adapter_type, edge, key, identity, version, kept_until) values ('local', 'inbox', 'Comments', 'thread:n-1', 'k1', null, '2999-01-01T00:00:00.000Z');"#,
+            );
+            let comment = |identity: &str| NewArrival { edge: "Comments".into(), key: "thread:n-1".into(), identity: Some(identity.into()), version: None, landing: Some(Js::parse(br#"{"fields":{"Text":"hi"}}"#).unwrap()), gone: false };
+            let logged = || -> Vec<(String, String, String)> {
+                let db = rusqlite::Connection::open(project.root.join(".lf/state.db")).unwrap();
+                let mut rows = db.prepare("select edge, key, identity from arrival order by seq").unwrap();
+                rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().map(Result::unwrap).collect()
+            };
+            let at = |identity: &str| ("Comments".to_string(), "thread:n-1".to_string(), identity.to_string());
+            session.store.log_now(LOCAL_TENANT, "inbox", &[comment("k1")]).unwrap();
+            assert_eq!(logged(), [at("k1")], "the comment 0.18.1 logged is a repeat");
+            session.store.log_now(LOCAL_TENANT, "inbox", &[comment("k2")]).unwrap();
+            assert_eq!(logged(), [at("k1"), at("k2")], "a new one is logged beside it");
+        });
+    }
+
     // ── A run that fires another ────────────────────────────────────────────
 
     /// A started project whose movements folder holds `files`, with
