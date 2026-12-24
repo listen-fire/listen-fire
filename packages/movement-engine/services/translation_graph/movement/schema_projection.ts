@@ -507,6 +507,21 @@ export function instanceSchemaFromDescriptors(input: {
     }
   }
 
+  // A type a record field holds is described, even one marked not readable,
+  // so a value written to the field can be held to it. A position gives it no
+  // collection. By the name the field's position is written with, as a record
+  // field's type is projected; the tool's projection reads it the same way.
+  const heldTypeNames = new Set<string>();
+  for (const descriptor of input.descriptors.values()) {
+    for (const field of descriptor.fields) {
+      const held = field.kind === 'record' ? field.record?.typeId : undefined;
+      if (held !== undefined) heldTypeNames.add(allEntries.find((e) => e.typeId === held)?.displayName ?? held);
+    }
+  }
+  /** Whether a type has a surface a program meets: readable, listened on, landed on by an edge, or held by a record field. */
+  const positioned = (entry: SchemaEntryPoint, name: string): boolean =>
+    entry.readable || entry.listenable === true || edgeTargetNames.has(name) || heldTypeNames.has(name);
+
   const positions: Record<string, PositionSchema> = {};
   const collections: Record<string, CollectionSchema> = {};
   // What the ROOT descriptor says each of its collections can do, by the name
@@ -587,7 +602,6 @@ export function instanceSchemaFromDescriptors(input: {
         // The root descriptor's word on the collection, else the entry's
         // own: a host that asks no root descriptor (listen-fire) reads it there.
         const capability = rootCapabilities.get(collectionName) ?? entry.capability;
-        const positioned = entry.readable || entry.listenable === true || edgeTargetNames.has(name);
         collections[collectionName] = {
           target: name,
           ...(capability !== undefined ? { capability } : {}),
@@ -596,7 +610,7 @@ export function instanceSchemaFromDescriptors(input: {
           ...(entry.listenable === true ? { listenable: true as const } : {}),
           ...listeningOf(entry),
           // A type with no position has nowhere else to say what it is.
-          ...(!positioned && typeDescription !== undefined ? { description: typeDescription } : {}),
+          ...(!positioned(entry, name) && typeDescription !== undefined ? { description: typeDescription } : {}),
         };
       }
     }
@@ -614,7 +628,7 @@ export function instanceSchemaFromDescriptors(input: {
       // asking "may I say this surface lacks X?" is still answered no either way
       // (`surfaceNotEnumerated`); a READ through the handle is now an error,
       // because nothing ever claimed it carries anything.
-      if (entry.readable || entry.listenable === true || edgeTargetNames.has(name)) {
+      if (positioned(entry, name)) {
         positions[name] = { properties: {}, edges: {}, undescribed: true };
       }
       continue;
@@ -863,7 +877,7 @@ export function instanceSchemaFromDescriptors(input: {
       edgeSurfaceByFieldId.set(ref.fieldId, edge);
     }
 
-    if (entry.readable || entry.listenable === true || edgeTargetNames.has(name)) {
+    if (positioned(entry, name)) {
       // Readable from the root, reachable by traversing to it, OR announced on
       // its root collection (`listenable`). A type you can only arrive at
       // still has a surface once you're there.
