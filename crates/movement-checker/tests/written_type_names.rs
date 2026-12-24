@@ -367,3 +367,27 @@ fn an_is_test_on_a_name_no_type_shows_names_nothing_after_its_refusal() {
     assert_eq!(codes(&narrowed)[0], "MOV_UNKNOWN_POSITION", "{narrowed:#?}");
     assert!(narrowed.iter().any(|d| d.message.contains("Amount")), "the arm still holds a Deals or a Contacts: {narrowed:#?}");
 }
+
+/// The type a write lands on is said, and offered to borrow from, by the
+/// name it shows: the borrow the refusal offers checks.
+#[test]
+fn the_type_a_write_lands_on_is_offered_to_borrow_by_the_name_it_shows() {
+    let catalog = CatalogSnapshot::load(
+        r#"{"adapters":{"pipeline":{"canFire":false,"constructionArgs":[],"schemas":{"":{"supportsInPlaceUpdate":true,"positions":{
+          "tblA":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Growth"]}},"edges":{},"displayName":"Deals"}},
+          "collections":{"Deals":{"target":"tblA"}},
+          "writableRoots":{"tblA":{"fields":{"Name":"text","Stage":{"kind":"enum","options":["Seed","Growth"]}},"resultShape":{}}}}}}},"credentials":{},"plugins":{}}"#,
+    )
+    .unwrap();
+    let extracted = |annotation: &str| {
+        let body = format!("function main(e: <pipeline-[:Deals]->>) {{\n  found = extract from [e.`Name`] {{\n    got: {annotation} \"the value\"\n  }}\n  write e {{ Stage ?: found.got }}\n}}\n");
+        // The keyword's retirement is said of every such extraction, beside the point here.
+        checked_against(&catalog, &body).into_iter().filter(|d| d.code != "MOV_EXTRACT_KEYWORD_RETIRED").collect::<Vec<_>>()
+    };
+    let conflict = extracted("<text>");
+    assert_eq!(codes(&conflict), ["MOV_EXTRACT_TYPE_CONFLICT"], "{conflict:#?}");
+    assert!(conflict[0].message.contains("`got: <pipeline-[:Deals]->.Stage> \"…\"`"), "{}", conflict[0].message);
+    assert!(!conflict[0].message.contains("tblA"), "{}", conflict[0].message);
+    let borrowed = extracted("<pipeline-[:Deals]->.Stage>");
+    assert_eq!(codes(&borrowed), CLEAN, "{borrowed:#?}");
+}
