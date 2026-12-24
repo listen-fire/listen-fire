@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.13.4 - 2026-12-24
 
 - `PROTOCOL_MINOR` is 15. Adapter protocol 2.15: a write's answer may carry `warnings`. A host behaviour, so `PROTOCOL_MINORS` gains no row.
 
