@@ -53,15 +53,15 @@ function project(tokenUrl: string, options: { secrets?: string; answering?: stri
   const server = join(dir, 'externals/acme_crm/server.mjs');
   const source = readFileSync(server, 'utf8');
   const methods = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),\n";
-  const parse = '      const { method, params, hostLimits } = JSON.parse(body);\n';
-  const answer = '      send(res, 200, { ok: true, result: await handler(params ?? {}) });\n';
+  const parse = '      const { method, params, hostLimits, budget } = JSON.parse(body);\n';
+  const answer = '      send(res, 200, { ok: true, result: await handler(params ?? {}, { budget }) });\n';
   const declaration = JSON.stringify([
     { name: 'acme', kind: 'oauth2', fields: [{ name: 'webhook_secret' }], oauth2: { authorizeUrl: 'https://acme.example.test/authorize', tokenUrl } },
   ]);
   const answeredWith =
     options.answering === undefined
       ? answer
-      : `      globalThis.calls ??= {};\n      const calls = (globalThis.calls[method] = (globalThis.calls[method] ?? 0) + 1);\n      const result = await handler(params ?? {});\n      send(res, 200, ${options.answering});\n`;
+      : `      globalThis.calls ??= {};\n      const calls = (globalThis.calls[method] = (globalThis.calls[method] ?? 0) + 1);\n      const result = await handler(params ?? {}, { budget });\n      send(res, 200, ${options.answering});\n`;
   const withCredentials = replaced(source, methods, `${methods}    credentials: ${declaration},\n`);
   const withLog = replaced(withCredentials, parse, `${parse}      (await import('node:fs')).appendFileSync(process.env.CREDENTIAL_LOG, JSON.stringify(JSON.parse(body).credential ?? null) + '\\n');\n`);
   const patched = replaced(withLog, answer, answeredWith);

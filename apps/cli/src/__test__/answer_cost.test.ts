@@ -13,10 +13,10 @@ import { companies, lf, project } from './example';
 test("an adapter call's answered cost is the run's spend, counted once", () => {
   const dir = project();
   const server = join(dir, 'externals', 'acme_crm', 'server.mjs');
-  const answer = "send(res, 200, { ok: true, result: await handler(params ?? {}) });";
+  const answer = "send(res, 200, { ok: true, result: await handler(params ?? {}, { budget }) });";
   const source = readFileSync(server, 'utf8');
   assert.ok(source.includes(answer), 'the sample external still answers this way');
-  const priced = "send(res, 200, { ok: true, result: await handler(params ?? {}), ...(method === 'createRecord' ? { cost: [{ label: 'acme.enrich', microdollars: 1500 }] } : {}) });";
+  const priced = "send(res, 200, { ok: true, result: await handler(params ?? {}, { budget }), ...(method === 'createRecord' ? { cost: [{ label: 'acme.enrich', microdollars: 1500 }] } : {}) });";
   writeFileSync(server, source.replace(answer, priced));
 
   const run = lf(dir, 'run', '--event', 'events/company_created.json');

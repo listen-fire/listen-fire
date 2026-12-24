@@ -48,7 +48,7 @@ function servedProject(options: { slowMethod: string; slowMs: number; closesAfte
   assert.ok(source.includes(hook), 'the example server has changed: update the hook');
   writeFileSync(server, source.replace(hook, `${hook}\n      if (method === ${JSON.stringify(options.slowMethod)}) await new Promise((done) => setTimeout(done, ${options.slowMs}));`));
   if (options.closesAfter !== undefined) {
-    const answering = 'send(res, 200, { ok: true, result: await handler(params ?? {}) });';
+    const answering = 'send(res, 200, { ok: true, result: await handler(params ?? {}, { budget }) });';
     const patched = readFileSync(server, 'utf8');
     assert.ok(patched.includes(answering), 'the example server has changed: update the hook');
     writeFileSync(server, patched.replace(answering, `${answering}\n      if (method === ${JSON.stringify(options.closesAfter)}) server.close();`));
