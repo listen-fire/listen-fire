@@ -195,7 +195,7 @@ fn an_older_spelling_of_a_list_s_length_is_one_diagnostic_with_the_authors_argum
 #[test]
 fn a_list_typed_through_a_narrowing_or_a_closure_parameter_is_refused_once() {
     for (body, list) in [
-        ("  v = n > 1 ? ys : null\n  if (v != null) {\n    x = Text.length(v)\n  }", "v"),
+        ("  r = n > 1 ? { l: ys } : null\n  v = r?.l\n  if (v != null) {\n    x = Text.length(v)\n  }", "v"),
         ("  k = ls[0]\n  x = Text.length(k)", "k"),
         ("  x = Text.length(ls[0])", "ls[0]"),
         ("  x = map(co-[o:Orders]->, (o) => Text.length(o.Tags))", "o.Tags"),

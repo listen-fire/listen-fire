@@ -1779,6 +1779,9 @@ impl<'a> Typing<'a> {
                 if self.refuse_closure_operands(&[(then, then_ty.as_ref()), (else_, else_ty.as_ref())], expr, &format!("chosen by {}", spell_word("IF … THEN … ELSE … END"))) {
                     return (None, vec![condition_ty, then_ty, else_ty]);
                 }
+                if crate::families::values::refuse_list_or_null_choice(self, &[then_ty.as_ref(), else_ty.as_ref()]) {
+                    return (None, vec![condition_ty, then_ty, else_ty]);
+                }
                 (joined_arms(then_ty.as_ref(), else_ty.as_ref()), vec![condition_ty, then_ty, else_ty])
             }
             Expression::At { expression, index } => {

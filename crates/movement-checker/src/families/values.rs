@@ -1028,6 +1028,25 @@ pub fn refuse_dead_fallback(typing: &mut Typing, args: &[Expression], types: &[O
     false
 }
 
+/// A choice whose arms are a list and `null` itself (`c ? xs : null`, a
+/// body that returns a list and `null`): a list that may be absent, a type
+/// no program can declare, whose null test says nothing once the list is
+/// empty. The empty list is the list of none.
+pub fn chooses_list_or_null(arms: &[Option<&Ty>]) -> bool {
+    arms.iter().flatten().any(|arm| is_list_never_absent(arm)) && arms.iter().flatten().any(|arm| matches!(arm, Ty::Absent))
+}
+
+/// A conditional choosing between a list and `null` (`chooses_list_or_null`).
+/// True when it was refused, for the choice to answer no type: what follows
+/// from a value already refused says nothing.
+pub fn refuse_list_or_null_choice(typing: &mut Typing, arms: &[Option<&Ty>]) -> bool {
+    if !chooses_list_or_null(arms) {
+        return false;
+    }
+    typing.report(codes::LIST_NEVER_ABSENT, "This chooses between a list and null, and a list is never absent: an empty list is the absent list. Answer [] for none in place of null.");
+    true
+}
+
 /// A null test on a list that is never absent: `always_true` for `!= null`
 /// and for `exists`, which are true for every list.
 fn report_list_null_test(typing: &mut Typing, subject: (&Expression, &Ty), always_true: bool) {

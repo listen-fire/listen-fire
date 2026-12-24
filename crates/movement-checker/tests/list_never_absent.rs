@@ -340,13 +340,15 @@ fn a_null_test_or_a_fallback_on_a_value_that_may_be_a_list_is_refused() {
     clean(&format!("{c}  v = c ? 1 : 2"));
 }
 
-/// A value that may be absent or a list keeps its null test and fallback:
-/// they say something (the absent arm).
+/// A value that may be absent or a list is refused where it is chosen
+/// (rule 4), once: its null test and fallback are not refused again. A
+/// list a module says may be absent keeps them: they say something.
 #[test]
-fn a_value_that_may_be_absent_or_a_list_keeps_its_null_test_and_fallback() {
+fn a_value_that_may_be_absent_or_a_list_is_refused_once_where_it_is_chosen() {
     let c = "  c = flag ? monster-[:Lair]->.Title : null\n";
     for test in ["v = c == null", "v = c != null", "v = exists(c)", "v = coalesce(c, [\"none\"])", "v = c ?? [\"none\"]"] {
-        clean(&format!("{c}  {test}"));
+        refused(&format!("{c}  {test}"));
+        clean(&format!("  c = d.MaybeTags\n  {test}"));
     }
     // A union with a JSON arm is not judged: JSON may hold null.
     clean("  v = coalesce(flag ? ys : d.Data, \"y\")");
@@ -366,7 +368,8 @@ fn a_dead_fallback_to_an_unknown_name_draws_both() {
 #[test]
 fn a_name_that_may_be_absent_or_a_list_as_a_condition_is_unchanged() {
     clean("  xs = d.MaybeTags\n  if (xs) {\n    v = 1\n  }");
-    clean("  xs = flag ? ys : null\n  if (xs) {\n    v = 1\n  }");
+    // Chosen between a list and null, it is refused where it is chosen.
+    refused("  xs = flag ? ys : null\n  if (xs) {\n    v = 1\n  }");
 }
 
 /// A name bound to a block's answers is a list, whatever the block returns:
@@ -413,4 +416,77 @@ fn exists_of_a_list_that_is_no_walk_is_refused_once_with_no_rewrite() {
     }
     let text = codes("  v = exists(Text.lower(tx))");
     assert!(text.contains(&"MOV_V5_SPELLING".to_string()) && !text.contains(&NEVER.to_string()), "{text:?}");
+}
+
+// ── Rule 4: a choice between a list and null ──
+
+/// Every diagnostic a whole program draws, its program written after the
+/// same head as the bodies above.
+fn told_program(rest: &str) -> Vec<Diagnostic> {
+    let source = format!("import {{ world }} from adapters\ngame = connect world\n{rest}");
+    check_source(&source, &CatalogSnapshot::load(WORLD).unwrap(), options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.code != "MOV_HOP_FILTER_ENGINE").collect()
+}
+
+/// A list or `null`, chosen by a conditional or answered by a function, is
+/// a list that may be absent: a type no program can declare, and one whose
+/// null test and fallback mean nothing once the list is empty. So it is
+/// refused where it is made, with the remedy of answering `[]` for none.
+#[test]
+fn a_choice_between_a_list_and_null_is_refused_where_it_is_made() {
+    let mut wrong = Vec::new();
+    for body in [
+        "  x = flag ? [1] : null",
+        "  x = flag ? null : [1]",
+        "  x = flag ? [{ b: 1 }] : null",
+        "  x = flag ? ys : null",
+        "  x = flag ? monster-[:Lair]->.Title : null",
+        "  x = flag ? [[1]] : null",
+        "  x = [flag ? [1] : null]",
+        "  x = num > 1 ? [1] : num > 2 ? [2] : null",
+    ] {
+        if codes(body) != [NEVER] {
+            wrong.push(format!("{body}: {:?}", told(body).into_iter().map(|d| (d.code, d.message)).collect::<Vec<_>>()));
+        }
+    }
+    for program in [
+        "function h(n: <number>) {\n  return n > 1 ? [{ b: 1 }] : null\n}\nfunction m(n: <number>) {\n  return 1\n}\n",
+        "function h(n: <number>) {\n  if (n > 1) {\n    return [1]\n  }\n  return null\n}\n",
+        "function h(n: <number>) {\n  if (n > 1) {\n    return null\n  }\n  return [[1]]\n}\n",
+    ] {
+        let found = told_program(program);
+        if found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>() != [NEVER] {
+            wrong.push(format!("{program}: {:?}", found.into_iter().map(|d| (d.code, d.message)).collect::<Vec<_>>()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What is not such a choice keeps its meaning: a record that may be absent
+/// holding a list, a list whose members may be absent, a list that may be
+/// absent because a module says so, and a choice of a list or another list.
+#[test]
+fn what_is_not_a_choice_between_a_list_and_null_stays_clean() {
+    for body in [
+        "  x = flag ? { items: [1] } : null",
+        "  x = [1, null]",
+        "  x = flag ? [1, null] : [2]",
+        "  x = flag ? [1] : []",
+        "  x = flag ? d.MaybeTags : ys",
+        "  x = d.MaybeTags",
+        "  x = flag ? ys : []",
+    ] {
+        clean(body);
+    }
+    let found = told_program("function h(n: <number>) {\n  if (n > 1) {\n    return [1]\n  }\n  return []\n}\n");
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// The refusal says where the null is and what to write in its place.
+#[test]
+fn the_choice_message_says_where_the_null_is_and_what_to_write() {
+    assert_eq!(messages("  x = flag ? [1] : null"), ["This chooses between a list and null, and a list is never absent: an empty list is the absent list. Answer [] for none in place of null."]);
+    let found = told_program("function h(n: <number>) {\n  if (n > 1) {\n    return [1]\n  }\n  return null\n}\n");
+    assert_eq!(found.iter().map(|d| (d.message.as_str(), d.span.start.line)).collect::<Vec<_>>(), [("'h' returns a list on line 5 and null here, and a list is never absent: an empty list is the absent list. Return [] for none in place of null.", 7)]);
+    let found = told_program("function h(n: <number>) {\n  if (n > 1) {\n    return [1]\n  }\n}\n");
+    assert_eq!(found.iter().map(|d| (d.message.as_str(), d.span.start.line)).collect::<Vec<_>>(), [("'h' returns a list here, and null where its body ends without a 'return', and a list is never absent: an empty list is the absent list. End the body with 'return []' for none.", 5)]);
 }

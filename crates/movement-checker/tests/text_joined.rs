@@ -295,19 +295,20 @@ fn text_join_takes_a_list_of_text() {
     assert_eq!(printed_calls_check_clean(&d.message, "  w = j.a\n"), 1);
 }
 
-/// A list that may itself be absent is mapped as `xs ?? []`: `map` of
+/// A list that may itself be absent (read off a record that may be absent)
+/// is mapped as `xs ?? []`: `map` of
 /// nothing fails the run, where the old join answered empty text.
 #[test]
 fn a_list_that_may_be_absent_is_mapped_as_empty() {
     for (before, after) in [
-        ("  ms = n > 1 ? xs : null\n  s = Text.join(ms, \", \")", "  ms = n > 1 ? xs : null\n  s = Text.join(map(ms ?? [], (x) => Number.toText(x)), \", \")"),
-        ("  s = Text.join(n > 1 ? xs : null, \", \")", "  s = Text.join(map((n > 1 ? xs : null) ?? [], (x) => Number.toText(x)), \", \")"),
+        ("  r = n > 1 ? { l: xs } : null\n  ms = r?.l\n  s = Text.join(ms, \", \")", "  r = n > 1 ? { l: xs } : null\n  ms = r?.l\n  s = Text.join(map(ms ?? [], (x) => Number.toText(x)), \", \")"),
+        ("  r = n > 1 ? { l: xs } : null\n  s = Text.join(r?.l, \", \")", "  r = n > 1 ? { l: xs } : null\n  s = Text.join(map(r?.l ?? [], (x) => Number.toText(x)), \", \")"),
     ] {
         let d = refused(before);
         assert!(!is_safe(&d), "{before}");
         assert_eq!(fixed(before, &d), after, "{before}");
         assert_eq!(errors(after), vec![], "{after}");
-        printed_calls_check_clean(&d.message, "  ms = n > 1 ? xs : null\n");
+        printed_calls_check_clean(&d.message, "  r = n > 1 ? { l: xs } : null\n  ms = r?.l\n");
     }
 }
 

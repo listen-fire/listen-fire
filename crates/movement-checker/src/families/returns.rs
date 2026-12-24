@@ -247,6 +247,9 @@ impl Checker<'_> {
         // The answer is every return joined as `c ? a : b` joins its arms, in
         // any order: a written `null` is absent, and so is the end of a body
         // a path can reach without returning.
+        if self.refuse_list_or_null_returns(collector, falls_off) {
+            return ReturnShape { returns: true, plane: PlaneType::default(), may_hold: None };
+        }
         let arms = collector.returns.iter().map(|returned| answered(returned));
         let fell_off = falls_off.then_some(Some(Ty::Absent));
         let answer = arms.chain(fell_off).reduce(|a, b| joined_arms(a.as_ref(), b.as_ref())).flatten();
@@ -285,6 +288,34 @@ impl Checker<'_> {
         };
         let revealed = may_hold.filter(|held| shows_more_handles(held, plane.field.as_ref()));
         ReturnShape { returns: true, plane, may_hold: revealed }
+    }
+
+    /// A body whose returns are a list and `null`, or a list and its end
+    /// reached without a `return`: refused as a conditional choosing between
+    /// them is (`chooses_list_or_null`), at the `null`, else at the list.
+    fn refuse_list_or_null_returns(&mut self, collector: &ReturnCollector, falls_off: bool) -> bool {
+        let answers: Vec<Option<Ty>> = collector.returns.iter().map(answered).collect();
+        let end = falls_off.then_some(Ty::Absent);
+        let arms: Vec<Option<&Ty>> = answers.iter().map(Option::as_ref).chain([end.as_ref()]).collect();
+        if !crate::families::values::chooses_list_or_null(&arms) {
+            return false;
+        }
+        let list = |answer: &Option<Ty>| answer.as_ref().is_some_and(crate::types::field::is_list_never_absent);
+        let Some(first_list) = collector.returns.iter().zip(&answers).find(|(_, answer)| list(answer)).map(|(returned, _)| returned.span) else { return false };
+        let null = collector.returns.iter().zip(&answers).find(|(_, answer)| matches!(answer, Some(Ty::Absent))).map(|(returned, _)| returned.span);
+        let what = &collector.what;
+        let (message, span) = match null {
+            Some(span) => (
+                format!("{what} returns a list on line {} and null here, and a list is never absent: an empty list is the absent list. Return [] for none in place of null.", first_list.start.line),
+                span,
+            ),
+            None => (
+                format!("{what} returns a list here, and null where its body ends without a 'return', and a list is never absent: an empty list is the absent list. End the body with 'return []' for none."),
+                first_list,
+            ),
+        };
+        self.report(codes::LIST_NEVER_ABSENT, message, span);
+        true
     }
 
     /// What a closure's call hands back: what it declares, else what its body

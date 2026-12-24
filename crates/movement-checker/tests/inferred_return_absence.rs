@@ -195,10 +195,11 @@ fn a_walk_block_ending_without_returning_does_not_make_the_answer_absent() {
     let body = "  ys = c-[co:Companies]-> {\n    if (flag) { return d }\n  }\n  return ys";
     let found = called(plane, body, "  w: <number[]> = {}");
     assert!(found.is_empty(), "{found:#?}");
-    // The function's own end, reached beside a return, still answers absent.
+    // The function's own end, reached beside a return, still answers absent:
+    // beside a list, that is a choice between a list and null, refused.
     let falls_off = called(plane, "  ys = c-[co:Companies]-> {\n    if (flag) { return d }\n  }\n  if (flag) { return ys }", "  w: <number[]> = {}");
     assert_eq!(falls_off.len(), 1, "{falls_off:#?}");
-    assert!(falls_off[0].1.contains("'f' may answer nothing"), "{falls_off:#?}");
+    assert_eq!(falls_off[0].0, "MOV_LIST_NEVER_ABSENT", "{falls_off:#?}");
 }
 
 /// A return the checker cannot type (a field read off a `<json>` value)
