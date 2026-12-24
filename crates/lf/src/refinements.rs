@@ -1622,7 +1622,6 @@ mod tests {
     /// sheet, narrowed by a WHERE through each, in both orders, is two
     /// refined positions with their own fields.
     #[test]
-    #[ignore = "the review's I2, not built by stage 4: a Board reached through a refined sheet is not narrowed (a field only the other sheet's Board has passes on the pipeline's); the refinement key names the type and the WHERE, not the member the hop leaves from, so two sheets' Boards share one key"]
     fn a_member_of_one_label_through_each_of_two_members_is_two_refined_types() {
         let pipeline = "  p = s-[x:Spreadsheet WHERE x.Title == \"Pipeline Sheet\"]->-[t:Tables WHERE t.Name == \"Board\"]-> { return t.Owner }";
         let other = "  o = s-[y:Spreadsheet WHERE y.Title == \"Other Sheet\"]->-[u:Tables WHERE u.Name == \"Board\"]-> { return u.Size }";
