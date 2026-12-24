@@ -334,7 +334,9 @@ const METHODS = {
       commentOnNextWrite = undefined;
       await addComment(externalId, text);
     }
-    return { adapterType, externalId, recordType, data: { ...fields } };
+    // A write that landed only in part says so: each text becomes a warning on the run.
+    const warnings = process.env.ACME_CRM_WRITE_WARNING;
+    return { adapterType, externalId, recordType, data: { ...fields }, ...(warnings !== undefined && warnings !== '' ? { warnings: [warnings] } : {}) };
   },
   updateRecord: ({ externalId, recordType, fields }) => {
     const state = readState();
