@@ -185,3 +185,43 @@ fn a_written_type_on_an_edge_is_read_among_the_edges_targets() {
     let none = wrote("write ops-[:Tables]-><Leads> { Amount: \"1\" }");
     assert_eq!(codes(&none), ["MOV_LINKED_TYPE_MISMATCH"], "{none:#?}");
 }
+
+/// The refusal speaks in names: each type and each record that holds one by
+/// the name it shows, never by a key, which is a module's id. A type reached
+/// only through a union, and a holder that shows no name, are said without
+/// their keys too.
+#[test]
+fn the_refusal_names_types_and_their_holders_by_the_names_they_show() {
+    let message = |positions: &str, rest: &str| {
+        let found = checked_against(&catalog_with(positions, rest), "function score(d: <pipeline-[:Deals]->>) {\n  return 1\n}\n");
+        assert_eq!(codes(&found), ["MOV_TYPE_NAME_AMBIGUOUS"], "{found:#?}");
+        found[0].message.clone()
+    };
+    let through_a_union = message(
+        r#"
+      "appP":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblA"}},"displayName":"Pipeline Tracker"},
+      "appO":{"properties":{"Name":"text"},"edges":{"Tables":{"target":"opsTables","polymorphic":true}},"displayName":"Ops"},
+      "tblA":{"properties":{"Stage":"text"},"edges":{},"displayName":"Deals"},
+      "tblB":{"properties":{"Amount":"text"},"edges":{},"displayName":"Deals"},
+      "tblC":{"properties":{"Email":"text"},"edges":{},"displayName":"Contacts"}"#,
+        r#""unions":{"opsTables":["tblB","tblC"]},"writableRoots":{}"#,
+    );
+    for name in ["Pipeline Tracker", "Ops"] {
+        assert!(through_a_union.contains(name), "{name}: {through_a_union}");
+    }
+    for key in ["appP", "appO", "tblA", "tblB", "opsTables"] {
+        assert!(!through_a_union.contains(key), "{key}: {through_a_union}");
+    }
+    let unshown_holder = message(
+        r#"
+      "appX":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblA"}}},
+      "appO":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblB"}},"displayName":"Ops"},
+      "tblA":{"properties":{"Stage":"text"},"edges":{},"displayName":"Deals"},
+      "tblB":{"properties":{"Amount":"text"},"edges":{},"displayName":"Deals"}"#,
+        r#""writableRoots":{}"#,
+    );
+    assert!(unshown_holder.contains("Ops"), "{unshown_holder}");
+    for key in ["appX", "appO", "tblA", "tblB"] {
+        assert!(!unshown_holder.contains(key), "{key}: {unshown_holder}");
+    }
+}
