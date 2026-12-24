@@ -153,7 +153,33 @@ A program then connects the module by its package name: ``crm = connect `@lf/air
 
 A product that keeps the entries of `lf.lock` and the module files in its own storage checks one entry with `verifyLockEntry({ name, entry, bytes })`, where `entry` is the JSON text of `modules[name]` (`lockEntryText(lockText, name)` takes it from the text of `lf.lock`). It answers `{ ready }` or `{ refused }` as the folder path does, and `loadVerifiedModules` loads the ready ones. `verifyLockEntry` copies the bytes once, hashes the copy and loads the copy, so a buffer your product changes or reuses afterwards changes nothing that loads; `loadVerifiedModules` refuses a verdict that those two functions did not make. Each live verdict holds one copy of its module's bytes, so let a verdict go once its module is loaded or no longer wanted. Two mistakes throw a `TypeError` instead of answering a verdict: `bytes` that is not a `Uint8Array` or a `Buffer` (a `DataView` or a typed array of another kind is refused), and a verdict that no check made (the message names the element of the list and its module).
 
-Loading checks every file against `lf.lock`. When a file has changed, loading fails and names the file. Run `listen-fire install` to fetch that file again. Only WebAssembly modules load this way in this release. The formats of `lf.lock` and the module files are in the lock contract, the document every reader of them follows ([module-lock.md](contracts/module-lock.md)).
+Loading checks every file against `lf.lock`. When a file has changed, loading fails and names the file. Run `listen-fire install` to fetch that file again. A WebAssembly module loads this way. A module the list publishes as a Node program starts as a process, below. The formats of `lf.lock` and the module files are in the lock contract, the document every reader of them follows ([module-lock.md](contracts/module-lock.md)).
+
+### Node modules from a registry
+
+A module the list publishes as a Node program runs as its own process. `listen-fire install` places it under `lf-modules/` and `loadInstalledModules` leaves it alone. `nodeModulesIn('./lf-modules')` names each one it left, and `startInstalledNodeModule` starts one:
+
+```ts
+import { createEmbeddedHost, loadInstalledModules, startInstalledNodeModule } from '@listen-fire/embed';
+
+const loaded = await loadInstalledModules('./lf-modules');
+const crm = await startInstalledNodeModule({ project: '.', name: '@acme/crm' });
+const host = createEmbeddedHost({ modules: [...loaded, crm.module] });
+await host.connect('acme', { name: 'north', module: crm.module.module, credential: { token: 'dev-token' } });
+```
+
+A program connects it by its name in `lf.lock`: ``crm = connect `@acme/crm` using north``. `await crm.stop()` ends the process.
+
+- `startInstalledNodeModule({ project, name, hostUrl, callDeadlineMs, startTimeoutMs })` answers `{ module, stop() }`. `project` is the folder that holds `lf.lock` and `lf-modules/`. `name` is the module's key in `lf.lock`.
+- Before it runs anything, it checks the module's folder against `lf.lock` and against what npm recorded when it placed the package, as `listen-fire` does. It refuses a failure by name, with a code such as `NODE_MODULE_NOT_INSTALLED_HERE` or `NODE_MODULE_NODE_MISSING`. It reads no install record of this machine: your call is the agreement.
+- The process is started with `PORT=0`, `PATH`, `MODULE_TOKEN` (unless the module's install entry names an `auth` field), `LF_HOST_URL` when you gave `hostUrl`, a token of its own in `LF_HOST_TOKEN`, the entry's `env`, and `LF_EXIT_WITH_PARENT=1`. Nothing else of your product's environment reaches it. Its standard error goes to yours.
+- `hostUrl` is where the module reaches the doors your product serves for it, such as the models door. A door reads the caller with `startedModuleOf(authorization)`, which answers the module's name and what it declares. The models door then asks `modelsRefusal(holder)`, which answers the words `listen-fire` uses for a module that does not declare `models`. It last asks `budgetRefusal(request)`, which answers the refusal for an ask whose run has nothing left to spend.
+- A call has `callDeadlineMs` to be answered, 600000 ms by default. The process has `startTimeoutMs` to say where it listens, 30000 ms by default.
+- A connection's settings are the `constructionArgs` your `moduleHost` answers for it. They reach the module on every call, and are checked when the connection is first used. A setting the module does not declare, a setting it needs that is not given, and a value that is not text are each refused by name.
+- When the process ends on its own, the next call starts it again, with its checks made again and a new token. A module that ends at every start fails each call with how it ended.
+- A module that declares files, a poll or periodic tasks is refused when it starts (`NODE_MODULE_NOT_SERVED`). A module that declares a webhook starts, and no inbound request reaches it yet. Its other calls work.
+- A Node module that fills a role, and a Node plugin, are refused by name.
+- A warning a module answers with a write reaches the run's trace.
 
 ### Connecting
 
@@ -173,7 +199,7 @@ The store does the counting. Its `write` checks a key's change against the limit
 
 [The store](contracts/module-state.md#the-store) says what each call must answer, what each Postgres error becomes, and how many statements a call makes.
 
-Every call to a module has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; a module is trusted with every tenant that connects it, and the host does not check which call a module's request names; if you need more, load your own copy of the module per tenant.
+Every call to a module you load in your own process has a time limit of 300 seconds, which `callDeadlineMs` changes when you load it. A call to a module that runs as a process has 600 seconds, which its own `callDeadlineMs` changes (below). Node cannot interrupt a module that never waits: it holds the host while it computes, and after the limit its handle refuses what it starts and the call's answer is the time limit's. A module's one loaded copy serves every tenant and connection that uses it: the host hands each call only its own connection's state, but what a module keeps in its own memory, or does across two calls at once, is the module's; a module is trusted with every tenant that connects it, and the host does not check which call a module's request names; if you need more, load your own copy of the module per tenant.
 
 ### Files
 
