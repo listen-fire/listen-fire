@@ -765,10 +765,17 @@ impl Run<'_> {
         let root = root_name.as_deref().and_then(|name| scope.resolve(name));
         if let Some(Binding::Instance(instance)) = &root {
             let (edge, where_) = self.single_edge(path, "a linked write walks exactly one declared edge from its root")?;
-            let record_type = explicit_type
-                .clone()
-                .or_else(|| instance.schema.as_ref().and_then(|s| s.collections.0.get(&edge)).map(|c| c.target.clone()))
-                .unwrap_or(edge);
+            let collection = instance.schema.as_ref().and_then(|schema| Some((schema, schema.collections.0.get(&edge)?)));
+            // At the root the collection is the edge, landing on its target,
+            // as the checker reads a root write.
+            let record_type = match (explicit_type.as_deref(), collection) {
+                (Some(explicit), Some((schema, collection))) => {
+                    explicit_type_along(instance, Along { schema, edge: &movement_checker::types::position::edge_schema_to(&collection.target), explicit })?
+                }
+                (Some(explicit), None) => explicit.to_string(),
+                (None, Some((_, collection))) => collection.target.clone(),
+                (None, None) => edge,
+            };
             let adapter = self.target_adapter(instance).await?;
             return Ok(Target { adapter, record_type, graph: Some(instance.clone()), parents: Vec::new(), handle_type: None, where_: where_.into_iter().collect() });
         }
@@ -2409,6 +2416,26 @@ pub(crate) fn discriminated_handle_type(schema: Option<&InstanceSchema>, record_
     Ok(position.filter(|position| schema.positions.0.contains_key(position)))
 }
 
+/// A write's explicit type, written along an edge of a described schema.
+struct Along<'a> {
+    schema: &'a movement_parser::catalog::types::InstanceSchema,
+    edge: &'a movement_parser::catalog::types::EdgeSchema,
+    explicit: &'a str,
+}
+
+/// The key a write's explicit type stands for in `graph`, program text read
+/// along its edge by the checker's own rule (`written_type_along`): a name
+/// that stands for no type is left as written.
+fn explicit_type_along(graph: &InstanceBinding, along: Along<'_>) -> Result<String, Stop> {
+    let Along { schema, edge, explicit } = along;
+    match movement_checker::types::position::written_type_along(schema, edge, explicit) {
+        TypeName::Stands(key) => Ok(key),
+        TypeName::Unknown => Ok(explicit.to_string()),
+        // The check refuses the program first; a run handed it anyway stops.
+        TypeName::Ambiguous(ambiguity) => Err(thrown(Failure::engine("MOVENG_RUNTIME", ambiguity.message(schema, &graph.name)))),
+    }
+}
+
 /// `inferLinkedSurfaceType`: the key of the type a write along `edge_name`
 /// off a `parent_type` record in `graph` creates. A written `explicit` type
 /// is program text, read along the edge by the checker's own rule.
@@ -2446,12 +2473,7 @@ pub(crate) fn infer_linked_type(
     if let Some(explicit) = explicit {
         // An edge the schema does not describe leaves the name as written.
         let Some((schema, edge)) = schema.zip(edge) else { return Ok(explicit.to_string()) };
-        return match movement_checker::types::position::written_type_along(schema, edge, explicit) {
-            TypeName::Stands(key) => Ok(key),
-            TypeName::Unknown => Ok(explicit.to_string()),
-            // The check refuses the program first; a run handed it anyway stops.
-            TypeName::Ambiguous(ambiguity) => Err(thrown(Failure::engine("MOVENG_RUNTIME", ambiguity.message(schema, &graph.name)))),
-        };
+        return explicit_type_along(graph, Along { schema, edge, explicit });
     }
     if let Some(edge) = edge {
         return Ok(edge.target.clone());
