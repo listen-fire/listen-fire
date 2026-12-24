@@ -9,12 +9,16 @@
 // the mapping without a DB or the adapter registry's module graph. The
 // I/O assembly lives in `catalog.ts:movementCatalogForTeam`.
 //
-// Name convention: the movement language identifies types, edges, fields
-// and collections by the most NATURAL name the adapter provides — the
-// adapter's `displayName` (types / fields) and reference `name` (edges),
-// backtick-quoted when that name isn't a bare identifier. So the projection
-// keys positions/collections/writableRoots/edges/properties by the NATURAL
-// name (displayName), NOT the internal id (typeId / fieldId / ontology UUID).
+// Name convention: a TYPE is keyed by the module's own id for it (`typeId`)
+// and shows its `displayName` beside the key where the two differ, so two
+// tables of one name in one connection are two types; the checker alone reads
+// a program's written type name to a key. Edges, fields and collections are
+// keyed by the most NATURAL name the adapter provides — the reference `name`
+// (edges), the field `displayName` (properties), the entry's collection name —
+// backtick-quoted when that name isn't a bare identifier, NOT the internal id
+// (fieldId / ontology UUID). The tool's projection (crates/lf schema.rs,
+// `instance_schema_from_descriptors`) follows the same rules, and a parity
+// test holds the two to one catalog.
 // The internal ids the adapter's read/write calls consume are resolved INSIDE
 // each adapter from the SAME introspection, by the adapter-layer
 // `AdapterNameResolver` (adapters/name_resolution.ts) — uniform for every
@@ -267,9 +271,9 @@ function describedBy(declared: { description?: string }): string | undefined {
 
 /** Map one adapter field descriptor to a movement SchemaFieldType. `reference`
  *  fields return undefined (they surface as edges, not properties). `owner`
- *  is the adapter (an owned scalar's), `positionOf` the name a type id is
- *  known by in the schema (a record field's position, as a reference's
- *  target is named). */
+ *  is the adapter (an owned scalar's), `positionOf` the key a type id is
+ *  filed under in the schema (a record field's position, as a reference's
+ *  target is keyed). */
 export function fieldTypeFromDescriptor(
   field: Pick<
     SchemaFieldDescriptor,
@@ -383,14 +387,15 @@ export interface AdapterSchemaProjection {
  * Project an adapter's real introspection output (`listEntryPoints()` +
  * one `describe(typeId)` per entry) into the checker's `InstanceSchema`.
  *
- * Every key is the adapter's NATURAL name — a position/collection by its
- * entry-point `displayName`, a property by its field `displayName`, an edge
- * by its reference `name` (display) — the names the program writes. The
- * INTERNAL ids the adapter's read/write calls consume (`typeId`, `fieldId`)
- * are resolved INSIDE each adapter from this same introspection by the
+ * A type is keyed by its `typeId` and shows its `displayName` where the two
+ * differ; a collection is keyed by its collection name, a property by its
+ * field `displayName`, an edge by its reference `name` (display) — the names
+ * the program writes. The INTERNAL field ids the adapter's read/write calls
+ * consume are resolved INSIDE each adapter from this same introspection by the
  * adapter-layer `AdapterNameResolver` (adapters/name_resolution.ts) — no
- * translation lives here. Two entries sharing a natural name → the first wins,
- * with a note (name clashes are the adapter's own concern — Decision #5).
+ * translation lives here. Two entries sharing a name are two types; one id
+ * listed twice is one type (two that differ under one id are refused before a
+ * projection, `oneTypePerId`).
  */
 export function instanceSchemaFromDescriptors(input: {
   adapterType: string;
@@ -470,17 +475,15 @@ export function instanceSchemaFromDescriptors(input: {
   // Deriving reachability from the edges the descriptors already declare lets
   // a child type say `readable: false` honestly and still be traversable.
   //
-  /** The natural names a reference can land on — one for an ordinary edge,
+  const displayOf = (typeId: string): string | undefined => allEntries.find((e) => e.typeId === typeId)?.displayName;
+  /** The type keys a reference can land on — one for an ordinary edge,
    *  several for a polymorphic one, de-duplicated and in declaration order. */
-  const targetNamesOf = (reference: SchemaReferenceDescriptor): string[] => [
-    ...new Set(
-      referenceTargetTypeIds(reference).map(
-        (typeId) => allEntries.find((e) => e.typeId === typeId)?.displayName ?? typeId,
-      ),
-    ),
-  ];
+  const targetIdsOf = (reference: SchemaReferenceDescriptor): string[] => [...new Set(referenceTargetTypeIds(reference))];
+  /** The key with the name it shows, where the two differ: a key equal to its
+   *  name shows nothing more, so such a module's catalog is what it was. */
+  const shownAs = (typeId: string, name: string): { displayName?: string } => (name !== typeId ? { displayName: name } : {});
 
-  const edgeTargetNames = new Set<string>();
+  const edgeTargetIds = new Set<string>();
   /**
    * The edges that LAND on a type, by the name the author walks them under —
    * declared by the PARENT, so a type never carries them in its own reference
@@ -498,31 +501,30 @@ export function instanceSchemaFromDescriptors(input: {
       // EVERY member of a polymorphic reference is reachable — a union whose
       // variants aren't positions is a type nobody can read through, and the
       // engine's landed-record restamp is gated on the variant being one.
-      for (const name of targetNamesOf(reference)) {
-        edgeTargetNames.add(name);
-        const named = incomingEdgeNames.get(name) ?? new Set<string>();
+      for (const typeId of targetIdsOf(reference)) {
+        edgeTargetIds.add(typeId);
+        const named = incomingEdgeNames.get(typeId) ?? new Set<string>();
         named.add(reference.name ?? reference.fieldId);
-        incomingEdgeNames.set(name, named);
+        incomingEdgeNames.set(typeId, named);
       }
     }
   }
 
   // A type a record field holds is described, even one marked not readable,
   // so a value written to the field can be held to it. A position gives it no
-  // collection. By the name the field's position is written with, as a record
-  // field's type is projected; the tool's projection reads it the same way.
-  const heldTypeNames = new Set<string>();
+  // collection.
+  const heldTypeIds = new Set<string>();
   for (const descriptor of input.descriptors.values()) {
     for (const field of descriptor.fields) {
       const held = field.kind === 'record' ? field.record?.typeId : undefined;
-      if (held !== undefined) heldTypeNames.add(allEntries.find((e) => e.typeId === held)?.displayName ?? held);
+      if (held !== undefined) heldTypeIds.add(held);
     }
   }
   /** Whether a program names the type: readable, listened on, or landed on by an edge. */
-  const named = (entry: SchemaEntryPoint, name: string): boolean => entry.readable || entry.listenable === true || edgeTargetNames.has(name);
+  const named = (entry: SchemaEntryPoint): boolean => entry.readable || entry.listenable === true || edgeTargetIds.has(entry.typeId);
   /** Described for a record field that holds it, and named by no program (`heldOnly`). */
-  const heldOnly = (entry: SchemaEntryPoint, name: string): boolean => !named(entry, name) && heldTypeNames.has(name);
-  const positioned = (entry: SchemaEntryPoint, name: string): boolean => named(entry, name) || heldOnly(entry, name);
+  const heldOnly = (entry: SchemaEntryPoint): boolean => !named(entry) && heldTypeIds.has(entry.typeId);
+  const positioned = (entry: SchemaEntryPoint): boolean => named(entry) || heldOnly(entry);
 
   const positions: Record<string, PositionSchema> = {};
   const collections: Record<string, CollectionSchema> = {};
@@ -552,31 +554,21 @@ export function instanceSchemaFromDescriptors(input: {
   const updateShapes: Record<string, WritableRootSchema> = {};
   const refusals: Record<string, RefusalSchema[]> = {};
   const writableTargets = new Set<string>();
-  const shapeByName: Record<string, WritableRootSchema> = {};
-  /** The typeId each natural name has already been claimed by — a name is a
-   *  collision only when a SECOND type wants it. */
-  const typeIdByName = new Map<string, string>();
+  /** Write shapes by type key; the registries above alias these objects. */
+  const shapeByKey: Record<string, WritableRootSchema> = {};
+  const projectedIds = new Set<string>();
 
   for (const entry of [...input.entries, ...reached]) {
-    // The NATURAL name IS the entry-point displayName — the name the program
-    // writes (`crm.Companies`, `<inbox-[:Email]->>`); the resolver maps it back to
-    // `entry.typeId` at the boundary.
+    const typeId = entry.typeId;
+    // What the type shows and what a program writes (`<inbox-[:Email]->>`);
+    // the checker reads the written name to this key.
     const name = entry.displayName;
-    const claimedBy = typeIdByName.get(name);
-    if (claimedBy !== undefined) {
-      // One TYPE published twice is the entry surface working as intended: a
-      // readable root collection and an event edge are two promises about the
-      // same node (adapters/CLAUDE.md rule 9), and the first entry already
-      // carries the position. Only a second DESCRIPTOR under one name costs an
-      // author a type they cannot address.
-      if (claimedBy !== entry.typeId) {
-        notes.push(
-          `${input.adapterType}: more than one type is named '${name}' — keeping the first; rename one in the source system to address the other`,
-        );
-      }
-      continue;
-    }
-    typeIdByName.set(name, entry.typeId);
+    // One TYPE published twice is the entry surface working as intended: a
+    // readable root collection and an event edge are two promises about the
+    // same node (adapters/CLAUDE.md rule 9), and the first entry already
+    // carries the position.
+    if (projectedIds.has(typeId)) continue;
+    projectedIds.add(typeId);
 
     const descriptor = input.descriptors.get(entry.typeId);
     const typeDescription = (descriptor !== undefined ? describedBy(descriptor) : undefined) ?? describedBy(entry);
@@ -605,14 +597,14 @@ export function instanceSchemaFromDescriptors(input: {
         // own: a host that asks no root descriptor (listen-fire) reads it there.
         const capability = rootCapabilities.get(collectionName) ?? entry.capability;
         collections[collectionName] = {
-          target: name,
+          target: typeId,
           ...(capability !== undefined ? { capability } : {}),
           ...(entry.expectedRecords !== undefined ? { expectedRecords: entry.expectedRecords } : {}),
           ...(entry.readable ? {} : { readable: false as const }),
           ...(entry.listenable === true ? { listenable: true as const } : {}),
           ...listeningOf(entry),
           // A type with no position a program names has nowhere else to say what it is.
-          ...(!named(entry, name) && typeDescription !== undefined ? { description: typeDescription } : {}),
+          ...(!named(entry) && typeDescription !== undefined ? { description: typeDescription } : {}),
         };
       }
     }
@@ -630,8 +622,8 @@ export function instanceSchemaFromDescriptors(input: {
       // asking "may I say this surface lacks X?" is still answered no either way
       // (`surfaceNotEnumerated`); a READ through the handle is now an error,
       // because nothing ever claimed it carries anything.
-      if (positioned(entry, name)) {
-        positions[name] = { properties: {}, edges: {}, undescribed: true, ...(heldOnly(entry, name) ? { heldOnly: true } : {}) };
+      if (positioned(entry)) {
+        positions[typeId] = { properties: {}, edges: {}, undescribed: true, ...shownAs(typeId, name), ...(heldOnly(entry) ? { heldOnly: true } : {}) };
       }
       continue;
     }
@@ -659,7 +651,7 @@ export function instanceSchemaFromDescriptors(input: {
     for (const field of descriptor.fields) {
       const type = fieldTypeFromDescriptor(field, {
         owner: input.adapterType,
-        positionOf: (typeId) => allEntries.find((e) => e.typeId === typeId)?.displayName ?? typeId,
+        positionOf: (held) => held,
       });
       if (type === undefined) {
         // Reference fields surface as edges; other unmappable kinds are
@@ -745,12 +737,12 @@ export function instanceSchemaFromDescriptors(input: {
     // root declares the entry — satisfied by a tuple/linked path rooted at
     // a `from`-typed handle, or a body field named like the edge. The edge
     // is keyed by its NATURAL name (reference `name` ?? `fieldId`); the
-    // target is the target type's natural name (its displayName).
+    // target is the target type's key.
     const requiredEdges: Array<{ edge: string; from: string }> = [];
     for (const ref of descriptor.references) {
       const edge = ref.name ?? ref.fieldId;
       if (leaveOutArtificialEdge({ adapterType: input.adapterType, edge, notes })) continue;
-      const targetNames = targetNamesOf(ref);
+      const targetIds = targetIdsOf(ref);
       // ONE edge, ONE landing TYPE — but that type may be a UNION. A reference
       // that declares several targets projects as a polymorphic edge onto a
       // union of them: the read side types the hop as the union (narrow with
@@ -762,14 +754,14 @@ export function instanceSchemaFromDescriptors(input: {
       // landing on the same types therefore land on the SAME type, which is
       // what a structural union means.
       //
-      // Members that resolve to one name are not a union at all: the landing IS
-      // that single type, and minting a one-member union would spell an
-      // ordinary edge two ways.
-      const polymorphic = targetNames.length > 1;
-      const target = polymorphic ? unionKey(targetNames) : targetNames[0];
+      // Members that are one type are not a union at all: the landing IS that
+      // single type, and minting a one-member union would spell an ordinary
+      // edge two ways.
+      const polymorphic = targetIds.length > 1;
+      const target = polymorphic ? unionKey(targetIds) : targetIds[0];
       if (polymorphic) {
-        unions[target] = unionVariants(targetNames);
-        unionDisplayNames[target] = unionDisplay(targetNames);
+        unions[target] = unionVariants(targetIds);
+        unionDisplayNames[target] = unionDisplay(targetIds.map((id) => displayOf(id) ?? id));
       }
       // The reserved `_resources` reference targets the engine's synthetic
       // resource type by design — never a published entry point.
@@ -872,21 +864,21 @@ export function instanceSchemaFromDescriptors(input: {
       }
       // Writing along a polymorphic edge creates ONE of its members, so every
       // member needs a write shape — the union key names no shape of its own.
-      if (ref.writable === true) for (const t of targetNames) writableTargets.add(t);
+      if (ref.writable === true) for (const t of targetIds) writableTargets.add(t);
       // The native-uniqueness projection maps a reference's INTERNAL fieldId
       // (how `describe().uniquenessConstraints` names it) to the surface
       // edge name.
       edgeSurfaceByFieldId.set(ref.fieldId, edge);
     }
 
-    if (positioned(entry, name)) {
+    if (positioned(entry)) {
       // Readable from the root, reachable by traversing to it, OR announced on
       // its root collection (`listenable`). A type you can only arrive at
       // still has a surface once you're there.
       //
       // `listenable` is not gated on `readable`, and that is the point: nobody
       // can enumerate an inbox, so its entry says `readable: false` honestly.
-      positions[name] = {
+      positions[typeId] = {
         properties,
         edges,
         ...(Object.keys(propertyCapabilities).length > 0 ? { propertyCapabilities } : {}),
@@ -907,14 +899,15 @@ export function instanceSchemaFromDescriptors(input: {
         // Fields whose meaning their module changed in a release: a check for
         // an upgrade from before it warns where a program reads one.
         ...(Object.keys(changedFields).length > 0 ? { changedFields } : {}),
-        ...(heldOnly(entry, name) ? { heldOnly: true } : {}),
+        ...(heldOnly(entry) ? { heldOnly: true } : {}),
+        ...shownAs(typeId, name),
       };
     }
     // What the system may answer a write of this type with, by the type's
-    // name: a type that is only ever written has no position, and a create and
+    // key: a type that is only ever written has no position, and a create and
     // an update alike may be refused.
     const refused = refusalsOf(descriptor);
-    if (refused.length > 0) refusals[name] = refused;
+    if (refused.length > 0) refusals[typeId] = refused;
     // A purely read-only type (no writable field) needs no write shape at
     // all. A type with a writable field gets a shape here, and WHERE it is
     // filed says what a program may do with it: `entry.writable` files it as a
@@ -937,7 +930,7 @@ export function instanceSchemaFromDescriptors(input: {
         constraints: descriptor.uniquenessConstraints,
         surfaceFieldByInternalId,
         edgeSurfaceByFieldId,
-        parentEdges: incomingEdgeNames.get(name) ?? new Set<string>(),
+        parentEdges: incomingEdgeNames.get(typeId) ?? new Set<string>(),
         label: name,
         notes,
       });
@@ -997,8 +990,8 @@ export function instanceSchemaFromDescriptors(input: {
           : {}),
         ...(writeUnion !== undefined ? { writeUnion } : {}),
       };
-      shapeByName[name] = shape;
-      if (entry.writable) writableRoots[name] = shape;
+      shapeByKey[typeId] = shape;
+      if (entry.writable) writableRoots[typeId] = shape;
     }
   }
 
@@ -1020,10 +1013,10 @@ export function instanceSchemaFromDescriptors(input: {
   // types-scoped describe answering about one type must not start inventing
   // positions for the rest. This sweep is only for types the entry list has
   // never heard of, which nothing else can account for.
-  const entryNames = new Set(allEntries.map((e) => e.displayName));
-  for (const target of edgeTargetNames) {
+  const entryIds = new Set(allEntries.map((e) => e.typeId));
+  for (const target of edgeTargetIds) {
     if (positions[target] !== undefined) continue;
-    if (entryNames.has(target)) continue;
+    if (entryIds.has(target)) continue;
     positions[target] = { properties: {}, edges: {}, undescribed: true };
   }
 
@@ -1035,7 +1028,7 @@ export function instanceSchemaFromDescriptors(input: {
   // and the two stay disjoint registries.
   for (const target of writableTargets) {
     if (writableRoots[target] !== undefined) continue;
-    const shape = shapeByName[target];
+    const shape = shapeByKey[target];
     if (shape) createShapes[target] = shape;
   }
 
@@ -1044,9 +1037,9 @@ export function instanceSchemaFromDescriptors(input: {
   // checker needs them, but a type's place in the two registries above means
   // "may be created", so they go in a third. The three stay disjoint.
   if (input.supportsInPlaceUpdate) {
-    for (const [name, shape] of Object.entries(shapeByName)) {
-      if (writableRoots[name] !== undefined || createShapes[name] !== undefined) continue;
-      updateShapes[name] = shape;
+    for (const [key, shape] of Object.entries(shapeByKey)) {
+      if (writableRoots[key] !== undefined || createShapes[key] !== undefined) continue;
+      updateShapes[key] = shape;
     }
   }
 
@@ -1054,30 +1047,30 @@ export function instanceSchemaFromDescriptors(input: {
   // a discriminated union keyed on a required field's literal (the write-side
   // dual of read narrowing). Compose each variant from the per-variant type's
   // ALREADY-BUILT write shape — no new fanout: the variant types were described
-  // in this same pass and their shapes are in `shapeByName`. Merge onto the
+  // in this same pass and their shapes are in `shapeByKey`. Merge onto the
   // base type's own shape so the discriminant field + common fields ride every
   // variant, then hang the `discriminated` block on wherever the base shape is
   // registered (a top-level `writableRoots` entry or, for a create-edge target
   // like Attio's `List`, its `createShapes` entry — the same object).
   //
-  /** Type names somebody actually LOOKED at — an entry with a descriptor back. */
-  const describedTypeNames = new Set(
-    allEntries.filter((e) => input.descriptors.has(e.typeId)).map((e) => e.displayName),
-  );
+  /** Type keys somebody actually LOOKED at — an entry with a descriptor back. */
+  const describedTypeIds = new Set(allEntries.map((e) => e.typeId).filter((id) => input.descriptors.has(id)));
   for (const [typeId, descriptor] of input.descriptors) {
     const declaration = descriptor.discriminatedWrite;
     if (declaration === undefined) continue;
-    const name = allEntries.find((e) => e.typeId === typeId)?.displayName ?? typeId;
-    const base = shapeByName[name];
+    const name = displayOf(typeId) ?? typeId;
+    const base = shapeByKey[typeId];
     // No writable base shape ⇒ nothing to discriminate (a read-only type that
     // happens to declare a discriminant — degrade to silence, don't invent).
     if (base === undefined) continue;
     const variants: Record<string, WritableRootSchema> = {};
+    // The declared variant type is read as a type key, as the tool's
+    // projection reads it.
     for (const [literal, variantTypeName] of Object.entries(declaration.variantTypes)) {
       // DESCRIBED is the question, not "has a write shape". A variant type that
       // was described and simply has no writable fields of its own (Attio's
       // Pipeline) legitimately IS the base; one nobody ever looked at is not —
-      // and `shapeByName` alone cannot tell them apart, since a type with no
+      // and `shapeByKey` alone cannot tell them apart, since a type with no
       // writable fields never gets an entry either.
       //
       // Silently treating the second as the first is the conflation this file
@@ -1087,7 +1080,7 @@ export function instanceSchemaFromDescriptors(input: {
       // whatever the base happens to allow. So omit it and SAY so — the checker
       // then falls back to the base shape, which is strict rather than
       // permissive, and the note names the variant that went missing.
-      if (!describedTypeNames.has(variantTypeName)) {
+      if (!describedTypeIds.has(variantTypeName)) {
         notes.push(
           `${input.adapterType}: ${name} declares write variant "${literal}" as type ` +
             `'${variantTypeName}', which was never described — the variant is omitted rather ` +
@@ -1097,7 +1090,7 @@ export function instanceSchemaFromDescriptors(input: {
         continue;
       }
       variants[literal] = {
-        ...mergeVariantShape(base, shapeByName[variantTypeName]),
+        ...mergeVariantShape(base, shapeByKey[variantTypeName]),
         // The variant is a TYPE, not just a body shape: the record this write
         // creates is a row of that one list, so the handle it hands back stands
         // on the list's own position and a chained write or `link` off it walks
@@ -1111,7 +1104,7 @@ export function instanceSchemaFromDescriptors(input: {
       discriminant: declaration.discriminant,
       variants,
     };
-    // `writableRoots[name]` / `createShapes[name]` / `updateShapes[name]`
+    // `writableRoots[typeId]` / `createShapes[typeId]` / `updateShapes[typeId]`
     // alias the same object as `base`, so mutating `base` attaches the block
     // to whichever registry holds it. Set it AFTER building the variants (a variant is never itself
     // discriminated — nested discriminants aren't needed).

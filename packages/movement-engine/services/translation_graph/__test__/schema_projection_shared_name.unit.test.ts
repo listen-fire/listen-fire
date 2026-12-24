@@ -33,10 +33,10 @@ describe('a display name two fields share', () => {
       body('a', { writable: true, required: true, functions: [fn('FIRST_ONE')] } as Partial<SchemaFieldDescriptor>),
       body('b', { kind: 'number', writable: true, functions: [fn('LAST_ONE')] } as Partial<SchemaFieldDescriptor>),
     ]);
-    const shape = projected.schema.writableRoots['Message'];
+    const shape = projected.schema.writableRoots['msg'];
     expect(shape.fieldFunctions).toEqual({ Body: ['LAST_ONE'] });
     expect(shape.fields['Body']).toEqual('number');
-    expect(projected.schema.positions['Message'].properties['Body']).toEqual('text');
+    expect(projected.schema.positions['msg'].properties['Body']).toEqual('text');
     expect(projected.notes.some((n) => n.endsWith('reads resolve to the first, writes to the last'))).toBe(true);
   });
 
@@ -49,7 +49,7 @@ describe('a display name two fields share', () => {
     const shape = projectedWith([
       body('a', { writable: true, required: first }),
       body('b', { writable: true, required: last }),
-    ]).schema.writableRoots['Message'];
+    ]).schema.writableRoots['msg'];
     expect(shape.requiredFields?.includes('Body') ?? false).toBe(required);
   });
 
@@ -57,7 +57,7 @@ describe('a display name two fields share', () => {
     const shape = projectedWith([
       body('a', { writable: true, required: true }),
       body('b', { writable: false, required: false }),
-    ]).schema.writableRoots['Message'];
+    ]).schema.writableRoots['msg'];
     expect(shape.requiredFields).toContain('Body');
   });
 });

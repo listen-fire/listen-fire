@@ -1,5 +1,5 @@
 // What a system may refuse a write of a record type with reaches the checker's
-// catalog as `refusals`, by the type's name, whether or not the type has a
+// catalog as `refusals`, by the type's key, whether or not the type has a
 // position; a descriptor that says one badly is refused by name.
 
 import type { SchemaEntryPoint, SchemaTypeDescriptor } from 'engine-contracts/catalog';
@@ -37,7 +37,7 @@ describe('refusals on a descriptor', () => {
       }),
     );
     expect(schema.refusals).toEqual({
-      Company: [
+      co: [
         { kind: 'LegalHold', description: 'A hold forbids it.', fields: { 'Rule text': 'text', Until: 'date', Ids: { kind: 'list', of: 'number' } } },
         { kind: 'Locked', fields: {} },
       ],
@@ -46,8 +46,8 @@ describe('refusals on a descriptor', () => {
 
   it('ride a type that is only written, which has no position', () => {
     const schema = project(company({ refusals: [{ kind: 'Locked' }] }), { readable: false });
-    expect(schema.positions).not.toHaveProperty('Company');
-    expect(schema.refusals).toEqual({ Company: [{ kind: 'Locked', fields: {} }] });
+    expect(schema.positions).not.toHaveProperty('co');
+    expect(schema.refusals).toEqual({ co: [{ kind: 'Locked', fields: {} }] });
   });
 
   it('say nothing, when there are none, in the schema', () => {

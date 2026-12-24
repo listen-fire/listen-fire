@@ -36,8 +36,8 @@ describe('the resources reference projects as an ordinary, named edge', () => {
       descriptors: new Map([['g:company', company]]),
       supportsInPlaceUpdate: false,
     });
-    expect(projected.schema.positions['Company'].edges['Sources']).toEqual({ target: 'Source', resources: true });
-    expect(projected.schema.positions['Company'].edges[RESOURCES_REFERENCE_FIELD_ID]).toBeUndefined();
+    expect(projected.schema.positions['g:company'].edges['Sources']).toEqual({ target: 'Source', resources: true });
+    expect(projected.schema.positions['g:company'].edges[RESOURCES_REFERENCE_FIELD_ID]).toBeUndefined();
     expect(projected.schema.positions['Source']).toMatchObject({ undescribed: true });
   });
 
@@ -64,7 +64,7 @@ describe('the resources reference projects as an ordinary, named edge', () => {
         descriptors: new Map([['g:company', { ...company, references }]]),
         supportsInPlaceUpdate: false,
       });
-      expect(projected.schema.positions['Company'].edges['Sources']).toEqual({ target: 'Company' });
+      expect(projected.schema.positions['g:company'].edges['Sources']).toEqual({ target: 'g:company' });
     }
   });
 });

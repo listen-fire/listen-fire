@@ -33,7 +33,7 @@ describe('a reference typed by the literals a write wrote', () => {
       descriptors: new Map([['poll', poll]]),
       supportsInPlaceUpdate: false,
     });
-    expect(projected.schema.positions['Poll'].edges['Votes']).toEqual({
+    expect(projected.schema.positions['poll'].edges['Votes']).toEqual({
       target: 'vote',
       readable: false,
       listenable: true,

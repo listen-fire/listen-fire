@@ -19,7 +19,7 @@ const edgeOf = (declared: Partial<SchemaReferenceDescriptor>) => {
     descriptors: new Map([['row', row]]),
     supportsInPlaceUpdate: false,
   });
-  return projected.schema.positions['Row'].edges['Owner'];
+  return projected.schema.positions['row'].edges['Owner'];
 };
 
 describe('an edge that says how many records it holds', () => {
