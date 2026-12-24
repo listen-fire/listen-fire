@@ -1,0 +1,103 @@
+//! A program names a record type by the name the type shows; the catalog
+//! files each type under its module's own id. One function turns the name
+//! into the id wherever program text names a type: the name one type shows
+//! stands for that type, a name two types show is refused by the records
+//! that hold each, and a name none shows is the unknown type it always was.
+//!
+//! Two bases of one connection, each with a table `Deals`, are the example:
+//! each table is its own type (`tblA`, `tblB`), shown as `Deals`.
+
+use movement_checker::{CheckOptions, Diagnostic, check_source};
+use movement_parser::catalog::types::CatalogSnapshot;
+
+const PRELUDE: &str = "import { pipeline as pipeline_module } from adapters\npipeline = connect pipeline_module\n\n";
+
+fn catalog(positions: &str) -> CatalogSnapshot {
+    CatalogSnapshot::load(&format!(
+        r#"{{"adapters":{{"pipeline":{{"canFire":false,"constructionArgs":[],"schemas":{{"":{{"positions":{{
+          "Base":{{"properties":{{"Name":"text"}},"edges":{{}}}},
+          {positions}}},
+          "collections":{{"Bases":{{"target":"Base"}}}},"writableRoots":{{}}}}}}}}}},"credentials":{{}},"plugins":{{}}}}"#
+    ))
+    .unwrap()
+}
+
+/// One base's `Deals`, filed under its table id.
+const ONE_BASE: &str = r#"
+  "Base \"Pipeline Tracker\"":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblA"}}},
+  "tblA":{"properties":{"Stage":"text"},"edges":{},"displayName":"Deals"}"#;
+
+/// Both bases' `Deals`: two types that show one name.
+const TWO_BASES: &str = r#"
+  "Base \"Pipeline Tracker\"":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblA"}}},
+  "Base \"Ops\"":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblB"}}},
+  "tblA":{"properties":{"Stage":"text"},"edges":{},"displayName":"Deals"},
+  "tblB":{"properties":{"Amount":"text"},"edges":{},"displayName":"Deals"}"#;
+
+fn checked(positions: &str, body: &str) -> Vec<Diagnostic> {
+    let source = format!("{PRELUDE}{body}");
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, &catalog(positions), options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).collect()
+}
+
+fn codes(found: &[Diagnostic]) -> Vec<&str> {
+    found.iter().map(|d| d.code.as_str()).collect()
+}
+
+const CLEAN: [&str; 0] = [];
+
+#[test]
+fn a_written_type_name_one_position_shows_stands_for_its_key() {
+    // A parameter's type, and the record it types is the key's.
+    let reads_its_own = checked(ONE_BASE, "function score(d: <pipeline-[:Deals]->>) {\n  return d.Stage\n}\n");
+    assert_eq!(codes(&reads_its_own), CLEAN, "{reads_its_own:#?}");
+    let reads_another = checked(ONE_BASE, "function score(d: <pipeline-[:Deals]->>) {\n  return d.Amount\n}\n");
+    assert_eq!(codes(&reads_another), ["MOV_UNKNOWN_PROPERTY"], "{reads_another:#?}");
+    assert!(reads_another[0].message.starts_with("Deals has no field 'Amount'"), "the message shows the name: {}", reads_another[0].message);
+
+    // An `IS` test.
+    let tested = checked(ONE_BASE, "function score(d: <pipeline-[:Deals]->>) {\n  if (d is <pipeline-[:Deals]->>) {\n    return d.Stage\n  }\n  return \"\"\n}\n");
+    assert_eq!(codes(&tested), CLEAN, "{tested:#?}");
+
+    // A field's type borrowed by path.
+    let borrowed = checked(ONE_BASE, "function score() {\n  s: <pipeline-[:Deals]->.Stage> = \"Seed\"\n  return s\n}\n");
+    assert_eq!(codes(&borrowed), CLEAN, "{borrowed:#?}");
+}
+
+#[test]
+fn a_written_type_name_two_positions_show_is_refused_by_their_members() {
+    let refused = |body: &str| {
+        let found = checked(TWO_BASES, body);
+        assert_eq!(codes(&found), ["MOV_TYPE_NAME_AMBIGUOUS"], "{body}: {found:#?}");
+        let message = found[0].message.clone();
+        for holder in ["`Base \"Pipeline Tracker\"`-[:Deals]->", "`Base \"Ops\"`-[:Deals]->"] {
+            assert!(message.contains(holder), "the message names each record that holds a `Deals`, by the walk to it ({holder}): {message}");
+        }
+        message
+    };
+    let message = refused("function score(d: <pipeline-[:Deals]->>) {\n  return d.Stage\n}\n");
+    assert!(message.starts_with("'Deals' is the name of 2 types 'pipeline' holds"), "{message}");
+    refused("function score(r: <pipeline-[:Base]->>) {\n  if (r is <pipeline-[:Deals]->>) {\n    return 1\n  }\n  return 0\n}\n");
+    refused("function score() {\n  s: <pipeline-[:Deals]->.Stage> = \"Seed\"\n  return s\n}\n");
+
+    // A name no type shows is the unknown type it was.
+    let unknown = checked(TWO_BASES, "function score(d: <pipeline-[:Deal]->>) {\n  return d.Stage\n}\n");
+    assert_eq!(codes(&unknown), ["MOV_UNKNOWN_POSITION"], "{unknown:#?}");
+}
+
+/// The review's I1, at the level the checker answers it: the verdict on a
+/// name written alone comes from the catalog the check is handed, whatever
+/// else the project's files walk. Two files, `a.mvt` naming `Deals` alone
+/// and `b.mvt` walking the other base, against one catalog that holds both
+/// bases' `Deals`: `a.mvt` has one verdict, refused by the name's members.
+/// That the tool hands the same catalog to the project's check and to the
+/// check of `a.mvt` alone is the tool's to show (stage 4).
+#[test]
+fn a_name_written_alone_has_the_verdict_of_the_catalog_whatever_the_project_walks() {
+    let a = "function score(d: <pipeline-[:Deals]->>) {\n  return d.Stage\n}\n";
+    let b = "function ops() {\n  names = pipeline-[x:Bases WHERE x.Name == \"Ops\"]-> { return x.Name }\n  return names\n}\n";
+    let alone = codes(&checked(TWO_BASES, a)).iter().map(|c| c.to_string()).collect::<Vec<_>>();
+    let with_b = codes(&checked(TWO_BASES, &format!("{a}\n{b}"))).iter().map(|c| c.to_string()).collect::<Vec<_>>();
+    assert_eq!(alone, ["MOV_TYPE_NAME_AMBIGUOUS"]);
+    assert_eq!(with_b, alone, "the other file's walk does not change what the name stands for");
+}
