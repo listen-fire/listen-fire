@@ -124,3 +124,26 @@ fn a_walk_through_an_unselected_base_is_refused_as_the_body_walk_is() {
     assert_eq!(typed[0].message, body[0].message);
     assert!(typed[0].message.starts_with("Base has no edge 'Deals'"), "{}", typed[0].message);
 }
+
+/// A Person's `Notes` land on a Memo, a Company's on a Remark.
+const SUBJECTS: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+    "Person":{"properties":{"Name":"text"},"edges":{"Notes":{"target":"Memo"}}},
+    "Company":{"properties":{"Name":"text"},"edges":{"Notes":{"target":"Remark"}}},
+    "Memo":{"properties":{"Text":"text","Mood":"text"},"edges":{}},
+    "Remark":{"properties":{"Text":"text","Tone":"text"},"edges":{}}},
+    "unions":{"Subject":["Person","Company"]},
+    "collections":{"Subjects":{"target":"Subject"}},
+    "writableRoots":{}}}}},
+    "credentials":{},"plugins":{}}"#;
+
+/// The walk over a union edge lands on a Memo or a Remark, as the same walk
+/// in a body does (TypeScript's `Memo | Remark`).
+#[test]
+fn a_walk_over_a_union_edge_is_the_union_of_its_landings() {
+    let catalog = CatalogSnapshot::load(SUBJECTS).unwrap();
+    let prelude = "import { crm as crm_module } from adapters\ncrm = connect crm_module\n\n";
+    let shared = checked_against(&catalog, prelude, "function read(n: <crm-[:Subjects]->-[:Notes]->>) {\n  return n.Text\n}\n");
+    assert_eq!(codes(&shared), CLEAN, "{shared:#?}");
+    let a_memo_s = checked_against(&catalog, prelude, "function read(n: <crm-[:Subjects]->-[:Notes]->>) {\n  return n.Mood\n}\n");
+    assert_eq!(codes(&a_memo_s), ["MOV_UNION_MEMBER_ONLY"], "{a_memo_s:#?}");
+}
