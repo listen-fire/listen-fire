@@ -1398,6 +1398,27 @@ pub(crate) mod tests {
         assert!(other_type.judged(Pass::Clean).failures.iter().any(|f| f.contains("which it never declares")));
     }
 
+    /// A refusal's record type is the stamp the engine wrote: the type's key, or, from a module not yet released for ids, the name it shows. The author is told the name.
+    #[test]
+    fn a_refusal_is_judged_against_the_type_its_stamp_names_and_said_by_the_name_it_shows() {
+        let judged = |stamp: &str, kind: &str| Case { refusals: keyed_declaring("tblDeal", "Deal", &["Locked"]), ..writes(refused_as(kind, stamp), vec![sent("POST", 0, passed(422))]) }.judged(Pass::Clean).failures;
+        let never = |failures: &[String]| failures.iter().filter(|f| f.contains("which it never declares")).cloned().collect::<Vec<_>>();
+        assert_eq!(never(&judged("tblDeal", "Locked")), Vec::<String>::new(), "declared, stamped with the key");
+        assert_eq!(never(&judged("Deal", "Locked")), Vec::<String>::new(), "declared, stamped with the name");
+        let expected = vec!["`@lf/kit-fixture` refused a write of `Deal` as `Frozen`, which it never declares".to_string()];
+        assert_eq!(never(&judged("tblDeal", "Frozen")), expected, "undeclared: the name, never the key");
+        assert_eq!(never(&judged("Deal", "Frozen")), expected);
+    }
+
+    /// Two types of one connection that show one name: a stamp that is the name says no type, so what is declared cannot be read.
+    #[test]
+    fn a_refusal_stamped_with_a_name_two_types_show_says_so_rather_than_that_it_is_undeclared() {
+        let schema = r#"{"positions":{"tblE":{"displayName":"Deal","properties":{},"edges":{}},"tblD":{"displayName":"Deal","properties":{},"edges":{}}},"collections":{},"writableRoots":{},"refusals":{"tblE":[{"kind":"Locked","fields":{}}]}}"#;
+        let refusals = Refusals::of_schema(movement_parser::catalog::types::read_catalog(schema).unwrap());
+        let failures = Case { refusals, ..writes(refused_as("Locked", "Deal"), vec![sent("POST", 0, passed(422))]) }.judged(Pass::Clean).failures;
+        assert!(failures.iter().any(|f| f.contains("the name of 2 types")) && !failures.iter().any(|f| f.contains("which it never declares")), "{failures:?}");
+    }
+
     // Notes and the slow down answer's wait
 
     #[test]
