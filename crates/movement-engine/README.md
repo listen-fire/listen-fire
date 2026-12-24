@@ -725,13 +725,15 @@ expression.ts and run.ts run it:
   any name bound to anything but a value is false (`presenceCompare`).
 - **`IS`** (`evaluateIsTest`, crate::is_test): decided from what the run
   holds, never a host call. The event: the graph its source instance is,
-  and its seeded record type, or, for an address (`<crm-[:\`Webhook Event\`
-  WHERE \`action\` == "record.created"]->>`, `eventAddressOfHops`), every pin
-  agreeing with the seed's canonical address; an axis the seed does not pin,
-  an undiscriminated event or a landing its system returned unstamped fail
-  the run with the TypeScript's "can't tell what kind of record" message. A
-  handle: its graph and type. A landing: the graph it was walked in and its
-  stamp. A node declaration (`d IS <Note>`): structurally, as
+  and its seeded record type. A handle: its graph and type. A landing: the
+  graph it was walked in and its stamp. A test with a hop
+  (`<crm-[d:Deals WHERE d.Stage == "Won"]->>`) holds of a record the same
+  hop would land on: its type is the type the hop lands on, and the hop's
+  WHERE holds on its own fields, decided by the walk's own `hop_keeps` a
+  conjunct at a time. An undiscriminated event, a landing its system
+  returned unstamped, and a field the WHERE reads that the module could
+  not read fail the run with the TypeScript's "can't tell what kind of
+  record" message. A node declaration (`d IS <Note>`): structurally, as
   `surfaceMisfit` compares a synthesised subject — a node the run built or
   an extracted entity — every declared field present (its declaration's
   `extends` folded in), each declared node compared at the subject's first
