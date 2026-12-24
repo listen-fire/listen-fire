@@ -92,10 +92,15 @@ fn a_hop_that_names_nothing_is_refused_as_a_type_written_so_is() {
     assert!(found[0].1.contains("'Nonsense'") && found[0].1.contains("Deal"), "{found:?}");
 }
 
+/// Since the type written by its walk (also 0.18.2), a test of more than one
+/// hop is a test of the type its walk lands on, its WHERE typed as the same
+/// walk's in a body.
 #[test]
-fn a_test_of_more_than_one_hop_is_refused() {
+fn a_test_of_more_than_one_hop_is_a_test_of_the_type_its_walk_lands_on() {
     let found = errors(&tested(":Deals]->-[x:Notes WHERE x.Text == \"a\""));
-    assert_eq!(codes(&found), ["MOV_UNKNOWN_POSITION"], "{found:?}");
+    assert_eq!(codes(&found), Vec::<&str>::new(), "{found:?}");
+    let unknown = errors(&tested(":Deals]->-[x:Notes WHERE x.Nope == \"a\""));
+    assert_eq!(codes(&unknown), ["MOV_UNKNOWN_PROPERTY"], "{unknown:?}");
 }
 
 #[test]
