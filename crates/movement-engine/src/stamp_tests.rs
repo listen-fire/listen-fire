@@ -301,3 +301,19 @@ fn a_recording_of_a_record_whose_stamp_two_types_show_says_why() {
     let traced = Json::Array(recorded.traced).to_string();
     assert!(traced.contains("a record's type is 'Deals'") && traced.contains("'tblA'") && traced.contains("'tblB'"), "{traced}");
 }
+
+/// A root collection's name is the address of the type it lands on, and the
+/// name a type shows is read last: the collection `Deals` lands on `tblB`
+/// (shown `Ops Deals`), while `tblA`, which has no notes, shows `Deals`. A
+/// record written to the collection is a `tblB`, and a note is written off
+/// it.
+#[test]
+fn a_collection_names_its_target_before_a_type_that_shows_its_name() {
+    let (_, mut shown) = deals("tblA", Some("Deals"));
+    shown["edges"] = json!({});
+    let catalog = catalog(&[("tblA".to_string(), shown), deals("tblB", Some("Ops Deals"))], "tblB");
+    let ran = run(&catalog, "tblB", "  d = write crm0-[:Deals]-> { Name: \"new\" }\n  write d-[:Notes]-> { Text: \"x\" }\n", None);
+    assert!(ran.completed(), "{}", ran.done);
+    let created: Vec<&Json> = ran.sent("createRecord").iter().map(|args| &args["recordType"]).collect();
+    assert_eq!(created, [&json!("tblB"), &json!("note")], "{}", ran.done);
+}
