@@ -41,6 +41,26 @@ fn the_rewrite_marks_every_position_s_key_and_keeps_a_union_s_and_a_type_only_wr
     assert_eq!(rewritten.kept, ["crm//unions:Thing", "crm//writableRoots:Note"]);
 }
 
+/// A write that leaves out an edge its type requires names the parent's
+/// type by the name it shows.
+#[test]
+fn a_required_edge_left_out_names_its_parent_s_type_by_the_name_it_shows() {
+    let catalog = CatalogSnapshot::load(
+        r#"{"adapters":{"crm":{"canFire":true,"constructionArgs":[],"schemas":{"":{
+          "positions":{"tblP":{"properties":{"Name":"text"},"edges":{"Tasks":{"target":"tblT"}},"displayName":"Projects"},
+                       "tblT":{"properties":{"Name":"text"},"edges":{},"displayName":"Tasks"}},
+          "collections":{"tasks":{"target":"tblT"},"projects":{"target":"tblP"}},
+          "writableRoots":{"tblT":{"fields":{"Name":"text"},"resultShape":{},"requiredEdges":[{"edge":"Tasks","from":"tblP"}]}}}}}},"credentials":{},"plugins":{}}"#,
+    )
+    .unwrap();
+    let source = "import { crm } from adapters\nc = connect crm\nfunction m() {\n  write c-[:tasks]-> { Name: \"a\" }\n}\n";
+    let found = check_source(source, &catalog, options()).unwrap();
+    let missing = found.iter().find(|d| d.code == "MOV_WRITE_MISSING_REQUIRED_EDGE").unwrap_or_else(|| panic!("{found:#?}"));
+    assert!(missing.message.contains("(a Projects parent)"), "{}", missing.message);
+    assert!(!missing.message.contains("tblP"), "{}", missing.message);
+    swept_clean(source, &catalog);
+}
+
 /// A record that fits no member of a union it is handed to is told so by
 /// the names the members show.
 #[test]
