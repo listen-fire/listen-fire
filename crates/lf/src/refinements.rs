@@ -1242,7 +1242,6 @@ mod tests {
         }
     }
 
-
     /// The clashing workspace with each sheet's `Deals` keyed `Deals`, the
     /// id its name is, as a module gives a table its name for its id.
     struct OneId(Sheets);
