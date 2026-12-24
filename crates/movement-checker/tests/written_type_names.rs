@@ -44,9 +44,14 @@ fn checked(positions: &str, body: &str) -> Vec<Diagnostic> {
 }
 
 fn checked_against(catalog: &CatalogSnapshot, body: &str) -> Vec<Diagnostic> {
+    everything_against(catalog, body).into_iter().filter(|d| d.severity.is_none()).collect()
+}
+
+/// Every diagnostic, the hints included.
+fn everything_against(catalog: &CatalogSnapshot, body: &str) -> Vec<Diagnostic> {
     let source = format!("{PRELUDE}{body}");
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    check_source(&source, catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).collect()
+    check_source(&source, catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"))
 }
 
 fn codes(found: &[Diagnostic]) -> Vec<&str> {
@@ -241,4 +246,26 @@ fn a_type_is_written_by_the_name_it_shows_never_by_its_key() {
     refused("function score() {\n  s: <pipeline-[:tblA]->.Stage> = \"Seed\"\n  return s\n}\n", "MOV_BORROW_UNKNOWN_ROOT");
     let written = checked_against(&ops_tables(), "function add(ops: <pipeline-[:Ops]->>) {\n  write ops-[:Tables]-><tblB> { Amount: \"1\" }\n  return 1\n}\n");
     assert_eq!(codes(&written), ["MOV_LINKED_TYPE_MISMATCH"], "{written:#?}");
+}
+
+/// A base whose `Deals` edge announces changes to its table, filed under the table's id.
+fn listenable_deals() -> CatalogSnapshot {
+    CatalogSnapshot::load(
+        r#"{"adapters":{"pipeline":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+          "Base":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblA","listenable":true}}},
+          "tblA":{"properties":{"Stage":"text"},"edges":{},"displayName":"Deals"}},
+          "collections":{"Bases":{"target":"Base"}},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#,
+    )
+    .unwrap()
+}
+
+/// A file with no listen is shown one to paste for a function whose
+/// parameter names a record type: the walk to the edge that announces that
+/// type, found by the name the parameter writes.
+#[test]
+fn the_missing_listen_hint_walks_to_the_type_a_parameter_names() {
+    let found = everything_against(&listenable_deals(), "function f(d: <pipeline-[:Deals]->>) {\n  return 1\n}\n");
+    let hints: Vec<&str> = found.iter().filter(|d| d.code == "MOV_LISTEN_MISSING").map(|d| d.message.as_str()).collect();
+    assert_eq!(hints.len(), 1, "{found:#?}");
+    assert!(hints[0].ends_with("listen to pipeline-[:Bases]->-[:Deals]-> fire f"), "{}", hints[0]);
 }
