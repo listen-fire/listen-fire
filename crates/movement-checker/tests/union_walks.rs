@@ -180,6 +180,27 @@ fn a_suggested_narrowing_is_one_the_checker_accepts_where_two_types_show_its_nam
     }
 }
 
+/// Where two types show `Memo` and a root collection lands on a Person, the
+/// refusal names the Memo by the walk that reaches it, and the test it
+/// offers checks clean and narrows.
+#[test]
+fn a_suggested_narrowing_names_the_type_by_its_walk_where_two_types_show_its_name() {
+    let shared = CATALOG
+        .replace(r#""Remark":{"properties""#, r#""tblMemo2":{"displayName":"Memo","properties":{"Text":"text"},"edges":{}},"Remark":{"properties""#)
+        .replace(r#""collections":{"Subjects":{"target":"Subject"}}"#, r#""collections":{"Subjects":{"target":"Subject"},"People":{"target":"Person"}}"#);
+    let catalog = CatalogSnapshot::load(&shared).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let check = |body: &str| -> Vec<(String, String)> {
+        let source = format!("import {{ crm as m }} from adapters\ncrm = connect m\nfunction go() {{\n{body}\n}}\n");
+        check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| (d.code, d.message)).collect()
+    };
+    let found = check("  crm-[:Subjects]->-[n:Notes]-> { x = n.Mood }");
+    assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_UNION_MEMBER_ONLY"], "{found:#?}");
+    assert!(found[0].1.contains("Narrow it first (`if (n is <crm-[:People]->-[:Notes]->>) { … n.Mood … }`)"), "{}", found[0].1);
+    let suggested = check("  crm-[:Subjects]->-[n:Notes]-> {\n    if (n is <crm-[:People]->-[:Notes]->>) { x = n.Mood }\n  }");
+    assert_eq!(suggested, Vec::<(String, String)>::new());
+}
+
 /// A test of the union a walk lands on proves the value is that union, so
 /// what only one member offers stays refused in the arm, by the union's name
 /// or by its hop.
