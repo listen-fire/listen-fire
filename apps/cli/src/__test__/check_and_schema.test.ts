@@ -462,6 +462,14 @@ const INTROSPECTIONS: Record<string, unknown> = {
       ['hl', { typeId: 'hl', displayName: 'Hold', fields: [field('reason', 'string', { displayName: 'Reason', writable: true })], references: [], refusals: [{ kind: 'Expired', fields: { On: { kind: 'date' } } }] }],
     ],
   },
+  // A type only written to has no position to carry the name it shows, so a
+  // module whose ids are its names must get a write shape with no name on it.
+  'a type only written to, whose id is its name': {
+    adapterType: 'writing',
+    supportsInPlaceUpdate: false,
+    entries: [entry('Notes', 'Notes', { readable: false })],
+    descriptors: [['Notes', { typeId: 'Notes', displayName: 'Notes', fields: [field('title', 'string', { displayName: 'Title', writable: true })], references: [] }]],
+  },
 };
 
 /** What each introspection must make the projection say, so a parity over
@@ -473,6 +481,7 @@ const EXERCISES: Record<string, { members: string[]; notes: number }> = {
   },
   'a walked instance: a root descriptor, reached types, a scoped describe': { members: ['capability', 'edgesCarryProperties', 'undescribed'], notes: 1 },
   'a type that declares refusals, written only and written and read': { members: ['refusals'], notes: 0 },
+  'a type only written to, whose id is its name': { members: ['writableRoots'], notes: 0 },
   'record fields that hold types marked not readable, and a union with a member marked not readable': { members: ['money', 'fx', 'unions', 'heldOnly'], notes: 0 },
   'a listening adapter: a listenable root, what edges say of their arrivals, owned scalars': {
     members: ['readable', 'listenable', 'capability', 'identity', 'cursor', 'bounded', 'boundedBy', 'delivery', 'pollEverySeconds', 'carries', 'attributes', 'addressed', 'membersChange', 'owner', 'allowPattern', 'format'],
