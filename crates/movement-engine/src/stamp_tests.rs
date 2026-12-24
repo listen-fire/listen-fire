@@ -316,6 +316,17 @@ fn a_held_handle_resumed_fits_a_declared_node_by_the_type_its_stamp_names() {
     assert_eq!(resumed.names_written(), [json!("yes")]);
 }
 
+/// A write's explicit type is program text: it is read by the name a type
+/// shows, among the types the edge lands on, as the checker reads it, and
+/// the module is handed the key. The notes type is keyed `note` and shows
+/// `Note`.
+#[test]
+fn a_writes_explicit_type_is_sent_to_the_module_as_the_key_it_stands_for() {
+    let ran = run(&catalog(&[deals("tblA", Some("Deals"))], "tblA"), "tblA", "  write c-[:Notes]-><Note> { Text: \"x\" }\n", None);
+    assert!(ran.completed(), "{}", ran.done);
+    assert_eq!(note_created(&ran), (json!("note"), json!("tblA")));
+}
+
 /// A root collection's name is the address of the type it lands on, and the
 /// name a type shows is read last: the collection `Deals` lands on `tblB`
 /// (shown `Ops Deals`), while `tblA`, which has no notes, shows `Deals`. A
