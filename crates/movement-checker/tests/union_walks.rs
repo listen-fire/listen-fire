@@ -156,3 +156,16 @@ fn a_union_made_otherwise_keeps_its_code() {
     let found: Vec<String> = check_source(source, &catalog, options).unwrap().into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect();
     assert_eq!(found, ["MOV_UNKNOWN_PROPERTY"]);
 }
+
+/// A test of the union a walk lands on proves the value is that union, so
+/// what only one member offers stays refused in the arm, by the union's name
+/// or by its hop.
+#[test]
+fn a_test_of_the_union_a_walk_lands_on_narrows_to_the_union() {
+    for tested in ["s is <crm-[:Subject]->>", "s is <crm-[x:Subjects]->>"] {
+        let shared = format!("  crm-[s:Subjects]-> {{\n    if ({tested}) {{\n      y = s.Name\n    }}\n  }}");
+        assert_eq!(errors(&shared), Vec::<String>::new(), "{tested}");
+        let member_only = format!("  crm-[s:Subjects]-> {{\n    if ({tested}) {{\n      s-[n:Notes]-> {{ y = n.Mood }}\n    }}\n  }}");
+        assert_eq!(codes(&errors(&member_only)), ["MOV_UNION_MEMBER_ONLY"], "{tested}: {:#?}", errors(&member_only));
+    }
+}
