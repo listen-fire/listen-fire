@@ -1085,6 +1085,38 @@ mod tests {
         (schema, walk.asked.into_inner())
     }
 
+    /// The unnarrowed connection of a module that keys its sheets `tblSheet`
+    /// and shows `Spreadsheet`, its members still stamped by the name: a
+    /// module released before ids were the identity.
+    fn keyed_schema() -> Js {
+        Js::parse(br#"{"positions":{"tblSheet":{"displayName":"Spreadsheet","properties":{"Title":"text"},"edges":{}}},"collections":{"Spreadsheet":{"target":"tblSheet"}},"writableRoots":{}}"#).unwrap()
+    }
+
+    fn refined_keyed(source: &str) -> Js {
+        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: false, same_titles: false };
+        let walker = Walker::new(&walk, "sheets");
+        let found = chains(source);
+        block_on(refine_instance_schema(keyed_schema(), &found.iter().collect::<Vec<_>>(), &Refining { adapter: "sheets", entries: &[], walker: &walker })).expect("the walk answers")
+    }
+
+    /// Members read as the type their stamp names, by the engine's one
+    /// stamp function: a stamp that is a type's name is that type's key.
+    #[test]
+    fn a_member_stamped_with_a_types_name_is_a_member_of_the_type_keyed_by_its_id() {
+        let source = program(&format!("{SELECT}\n  write sheet-[:Companies]-> {{ Name: \"Acme\" }}"));
+        let schema = refined_keyed(&source);
+        assert_eq!(map(&schema, "refinements").iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), [r#"tblSheet "sh1""#], "{}", schema.to_json());
+    }
+
+    /// The members the root hands over are read as the types their stamps
+    /// name when a name only they hold is searched.
+    #[test]
+    fn a_name_only_members_hold_is_searched_among_members_stamped_with_a_types_name() {
+        let source = "import { sheets } from adapters\ns = connect sheets\n\nfunction g(n: <s-[:`Company Note`]->>) {\n  return n.Text\n}\n";
+        let schema = refined_keyed(source);
+        assert!(schema.get("positions").and_then(|p| p.get(r#"tblSheet "sh1""#)).is_some(), "{}", schema.to_json());
+    }
+
     /// The clashing workspace refined by the chains of several files at
     /// once, as a project's check gathers them, and what the walk asked.
     fn refined_clashing(files: &[&str]) -> (Js, Vec<String>) {
