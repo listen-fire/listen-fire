@@ -21,10 +21,13 @@
 // ── THE ONE RULE every adapter follows (name ↔ structured-identifier) ──
 // A position's `recordType` is the TYPE ID: the `typeId` your own
 // `listEntryPoints()` and `describe()` give the type. It is the one identity of
-// a type, and it is what travels: in the catalog, in each call's `recordType`
-// and in the stamp on every position you emit. The `displayName` is only what
-// is shown; two types may share one, and a name that two entries hold resolves
-// to neither (`resolveTypeRef` refuses it by naming both).
+// a type, and the contract is that it travels in each call's `recordType` and
+// in the stamp on every position you emit. The `displayName` is only what is
+// shown; two types may share one. Until the engine and every module send ids,
+// a call may still carry the display name (a tool before 0.18.2, or a module
+// not yet released again): accept both, as `resolveTypeRef` and the resolver
+// do. A name one entry holds resolves to that entry; a name two entries hold
+// resolves to neither, and both refuse it by naming both ids.
 // Whatever else your API needs to route a call (a `{ baseId, tableId }`, a kind
 // enum, a node-type UUID) stays PRIVATE: keep it in a per-adapter
 // `typeId → routing` cache built from your own introspection, and resolve it on
@@ -62,9 +65,12 @@ import { BASE_RUNTIME_CAPABILITIES } from 'engine-contracts';
 import { positionData } from 'engine-contracts';
 import {
   AdapterNameDriftError,
+  entryTypeIdOf,
   memoizedResolver,
   naturalName,
+  typeIdentities,
   type ScopedResolver,
+  type TypeIdentities,
 } from './name_resolution';
 
 export abstract class BaseAdapter implements Adapter {
@@ -109,39 +115,19 @@ export abstract class BaseAdapter implements Adapter {
    */
   protected async resolveTypeRef(ref: string): Promise<string> {
     if (this.entryIdentities === undefined) {
-      this.entryIdentities = (async () => {
-        const typeIds = new Set<string>();
-        const typeIdsByDisplayName = new Map<string, string[]>();
-        for (const entry of await this.listEntryPoints()) {
-          typeIds.add(entry.typeId);
-          const held = typeIdsByDisplayName.get(entry.displayName) ?? [];
-          if (!held.includes(entry.typeId)) held.push(entry.typeId);
-          typeIdsByDisplayName.set(entry.displayName, held);
-        }
-        return { typeIds, typeIdsByDisplayName };
-      })();
+      this.entryIdentities = this.listEntryPoints().then(typeIdentities);
       this.entryIdentities.catch(() => {
         this.entryIdentities = undefined;
       });
     }
-    const { typeIds, typeIdsByDisplayName } = await this.entryIdentities;
-    // An id is the identity, so a string that is one wins over a name another
-    // entry happens to spell the same.
-    if (typeIds.has(ref)) return ref;
-    const held = typeIdsByDisplayName.get(ref);
-    if (held === undefined) return ref;
-    const [only, ...others] = held;
-    if (only !== undefined && others.length === 0) return only;
-    // Choosing one of several would route a read or a write to another
-    // table, base or kind than the caller meant.
-    throw new Error(
-      `${this.adapterType}: the name '${ref}' is held by ${held.length} types (${held.map((id) => `'${id}'`).join(', ')}); name one by its type id.`,
-    );
+    const identities = await this.entryIdentities;
+    try {
+      return entryTypeIdOf(identities, ref) ?? ref;
+    } catch (refusal) {
+      throw new Error(`${this.adapterType}: ${refusal instanceof Error ? refusal.message : String(refusal)}`);
+    }
   }
-  private entryIdentities?: Promise<{
-    typeIds: ReadonlySet<string>;
-    typeIdsByDisplayName: ReadonlyMap<string, readonly string[]>;
-  }>;
+  private entryIdentities?: Promise<TypeIdentities>;
 
   /**
    * Default identity resolution: match an inbound record against the
@@ -166,8 +152,9 @@ export abstract class BaseAdapter implements Adapter {
    * the adapter's OWN internal field id. The interface hands `fieldId` as the
    * program's NATURAL name (the field `displayName`) and the position carries
    * its type's `recordType` (a type id; the source-read wrapper stamps it, and
-   * a module not yet restamped still stamps the display name); we translate the natural field to the internal id this instance's
-   * data is keyed by, against that type, through THIS instance's own resolver.
+   * a module not yet restamped still stamps the display name); we translate
+   * the natural field to the internal id this instance's data is keyed by,
+   * against that type, through THIS instance's own resolver.
    * Works for any position that carries its record inline. Adapters whose
    * records carry nested envelopes (Attio's `values` arrays, …) or
    * computed/aliased fields must override. Returns null when the position has
@@ -190,7 +177,8 @@ export abstract class BaseAdapter implements Adapter {
    * a position's type — the per-method first-line translation the interface
    * requires. The position's `recordType` is a type id (the source-read
    * wrapper stamps it; a module not yet restamped still stamps the display
-   * name), so the field resolves directly through this instance's own resolver; a miss throws drift (Decision #4). When the
+   * name), so the field resolves directly through this instance's own
+   * resolver; a miss throws drift (Decision #4). When the
    * position has no type to resolve against (a typeless inbound node) there is
    * nothing to translate — the natural name is used as-is.
    */

@@ -34,12 +34,13 @@
 //     conditional — a `manual`/`cron` stub and every test fake must describe
 //     what it exposes so its names resolve.
 //
-//   - NAME CLASHES ARE THE ADAPTER'S PROBLEM (Decision #5). The framework
-//     defines no collision policy. An adapter is responsible for exposing an
-//     unambiguous set; if it exposes two things with the same name the
-//     consequence is the adapter's / the data model's (this resolver simply
-//     keeps whichever it iterated last for that name — undefined behaviour we
-//     don't paper over).
+//   - A TYPE IS ITS ID; A NAME IS ONLY WHAT IS SHOWN. A reference that is an
+//     entry's typeId resolves to that entry. A display name one entry holds
+//     resolves to that entry. A display name two or more entries hold is
+//     refused, naming every id (`refuseRepeatedTypeName`), because choosing
+//     one would send a read or a write to another table, base or kind than
+//     the caller meant. Two fields or two edges of one type that share a name
+//     are still the adapter's own consequence (the last one wins).
 
 import type { SchemaEntryPoint, SchemaTypeDescriptor } from 'engine-contracts';
 import { RESOURCES_REFERENCE_FIELD_ID } from 'engine-contracts';
@@ -165,6 +166,47 @@ export function edgeNaturalName(ref: { name?: string; fieldId: string }): string
   return ref.name ?? ref.fieldId;
 }
 
+// ── Type identity: ids first, then a name one entry holds ───────────────────
+
+/** What the entries say about identity: every typeId, and the typeIds each
+ *  display name is held by (in entry order, each id once). */
+export interface TypeIdentities {
+  typeIds: ReadonlySet<string>;
+  typeIdsByDisplayName: ReadonlyMap<string, readonly string[]>;
+}
+
+export function typeIdentities(entries: readonly SchemaEntryPoint[]): TypeIdentities {
+  const typeIds = new Set<string>();
+  const typeIdsByDisplayName = new Map<string, string[]>();
+  for (const entry of entries) {
+    typeIds.add(entry.typeId);
+    const held = typeIdsByDisplayName.get(entry.displayName) ?? [];
+    if (!held.includes(entry.typeId)) held.push(entry.typeId);
+    typeIdsByDisplayName.set(entry.displayName, held);
+  }
+  return { typeIds, typeIdsByDisplayName };
+}
+
+/** The one text a repeated display name is refused with, wherever it is met. */
+export function repeatedTypeNameRefusal(name: string, heldBy: readonly string[]): string {
+  return `the name '${name}' is held by ${heldBy.length} types (${heldBy.map((id) => `'${id}'`).join(', ')}); name one by its type id.`;
+}
+
+/**
+ * The typeId a reference stands for: itself when it is an entry's typeId (the
+ * id is the identity, so it wins over a name another entry spells the same);
+ * the entry's typeId when exactly one entry shows it as a display name;
+ * undefined when no entry holds it. Throws when two or more do.
+ */
+export function entryTypeIdOf(identities: TypeIdentities, ref: string): string | undefined {
+  if (identities.typeIds.has(ref)) return ref;
+  const held = identities.typeIdsByDisplayName.get(ref);
+  if (held === undefined) return undefined;
+  const [only] = held;
+  if (only !== undefined && held.length === 1) return only;
+  throw new Error(repeatedTypeNameRefusal(ref, held));
+}
+
 // ── The resolver ─────────────────────────────────────────────────────────
 
 /** Per-type field/edge name maps — built lazily on first resolution against a
@@ -190,8 +232,7 @@ interface TypeNameMaps {
  * Every lookup throws `AdapterNameDriftError` on a name the introspection
  * doesn't publish (Decision #4) — including against an EMPTY introspection,
  * which has nothing to resolve and so drifts on everything. There is no
- * collision policy (Decision #5): a duplicated natural name resolves to
- * whichever entry the map last saw, the adapter's own consequence.
+ * ambiguity: a display name two entries hold is refused, naming both ids.
  */
 export function adapterNameResolver(
   introspection: AdapterIntrospection,
@@ -205,27 +246,25 @@ export function adapterNameResolver(
     describeAll?: () => Promise<void>;
   },
 ): AdapterNameResolver {
-  const typeIdByName = new Map<string, string>();
+  const identities = typeIdentities(introspection.entries);
   // Reverse is keyed by typeId, so it's unambiguous regardless of name
   // collisions — a position write's recordType is a specific typeId.
   const nameByTypeId = new Map<string, string>();
   for (const entry of introspection.entries) {
-    typeIdByName.set(entry.displayName, entry.typeId);
     if (!nameByTypeId.has(entry.typeId)) nameByTypeId.set(entry.typeId, entry.displayName);
   }
 
   const typeMaps = new Map<string, TypeNameMaps>();
   /** The per-type maps, or undefined when the type's name is unknown OR its
    *  describe() returned null (no fields/edges to resolve against). */
-  const mapsForType = (typeName: string): TypeNameMaps | undefined => {
-    const cached = typeMaps.get(typeName);
-    if (cached) return cached;
-    // Resolve a type by its NATURAL displayName — the one currency a position's
-    // recordType carries (every adapter stamps the pretty name; ids live only in
-    // each adapter's private structured-id cache, never on a position). A name
-    // not in the map is genuine schema drift.
-    const typeId = typeIdByName.get(typeName);
+  const mapsForType = (typeRef: string): TypeNameMaps | undefined => {
+    // Keyed by typeId: two types that show one name must not share a map. A
+    // reference no entry holds is genuine schema drift; one two entries hold
+    // is refused.
+    const typeId = entryTypeIdOf(identities, typeRef);
     if (typeId === undefined) return undefined;
+    const cached = typeMaps.get(typeId);
+    if (cached) return cached;
     const descriptor = introspection.descriptors.get(typeId);
     if (descriptor === undefined) return undefined;
     const fieldIdByName = new Map<string, string>();
@@ -247,7 +286,7 @@ export function adapterNameResolver(
       edgeWriteNameByName.set(edge, ref.name ?? ref.fieldId);
     }
     const maps: TypeNameMaps = { fieldIdByName, edgeReadIdByName, edgeWriteNameByName };
-    typeMaps.set(typeName, maps);
+    typeMaps.set(typeId, maps);
     return maps;
   };
 
@@ -265,7 +304,7 @@ export function adapterNameResolver(
   };
 
   return {
-    typeId: (n) => typeIdByName.get(n) ?? driftType(n),
+    typeId: (n) => entryTypeIdOf(identities, n) ?? driftType(n),
     // Reverse: an internal id with no known natural name still round-trips as
     // itself (it's already the adapter's own currency — not drift).
     naturalTypeName: (typeId) => nameByTypeId.get(typeId) ?? typeId,
@@ -275,7 +314,7 @@ export function adapterNameResolver(
     tryEdgeReadId: (t, e) => mapsForType(t)?.edgeReadIdByName.get(e),
     edgeWriteName: (t, e) => mapsForType(t)?.edgeWriteNameByName.get(e) ?? driftField(t, e, 'edge'),
     tryEdgeWriteName: (t, e) => mapsForType(t)?.edgeWriteNameByName.get(e),
-    collectionTypeId: (n) => typeIdByName.get(n) ?? driftType(n),
+    collectionTypeId: (n) => entryTypeIdOf(identities, n) ?? driftType(n),
   };
 }
 
@@ -379,10 +418,12 @@ export function memoizedResolver(introspect: {
       // its internal typeId — the same both-currencies rule `describe` itself
       // follows. An unknown name is not an error here: resolution decides
       // drift, and it does that loudly against the map it ends up with.
-      const typeIdByName = new Map(entries.map((e) => [e.displayName, e.typeId]));
+      // A name two entries hold is refused here too: describing only the last
+      // would leave the other's fields to be read from a type never asked for.
+      const identities = typeIdentities(entries);
       await Promise.all(
         scope.types
-          .map((name) => typeIdByName.get(name) ?? name)
+          .map((name) => entryTypeIdOf(identities, name) ?? name)
           .filter((typeId) => !descriptors.has(typeId))
           .map((typeId) => describeOnce(typeId)),
       );
