@@ -7,8 +7,8 @@
 //! 0.18.1 tool> cargo test --test listen_names`: the failing assertion
 //! printed the name its state file kept, and with the literals in place the
 //! same command passes. Without `LF_BIN` the test runs the tool this crate
-//! builds. A narrowed member's listen and one off a member with both a type
-//! id and a label had one name on 0.18.1, as printed.
+//! builds. A narrowed member's listen is one listen whether or not its
+//! members carry type ids of their own, so it has one name.
 //!
 //! `crm` is a module answered by hand over the wire. Each type's id is not
 //! the name it shows (`tblDeal` shows `Deal`), so a name made of ids would
@@ -248,7 +248,12 @@ fn a_listen_off_a_narrowed_member_keeps_the_name_0_18_1_gave_it() {
     assert_eq!(kept_under("narrowed", Some(Sheets::Labelled), ("c-[x:Spreadsheets WHERE x.Title == \"Pipeline Sheet\"]->-[r:Rows]-><Named>", "Named")), ["listen:m:f:c3da3a6c"]);
 }
 
+/// The walk above, over members that carry a type id of their own beside
+/// their label: the same program text, so the same listen, with one name on
+/// both releases. Program text cannot name a member's type id (0.18.1
+/// refuses `c-[x:sh1]->`: 'c' has no collection 'sh1'), so no walk tells
+/// the two module shapes apart, and each project keeps its own state.
 #[test]
-fn a_listen_off_a_member_with_a_type_id_and_a_label_keeps_the_name_0_18_1_gave_it() {
+fn the_narrowed_walk_over_members_with_type_ids_is_the_same_listen_and_keeps_its_name() {
     assert_eq!(kept_under("named", Some(Sheets::Named), ("c-[x:Spreadsheets WHERE x.Title == \"Pipeline Sheet\"]->-[r:Rows]-><Named>", "Named")), ["listen:m:f:c3da3a6c"]);
 }
