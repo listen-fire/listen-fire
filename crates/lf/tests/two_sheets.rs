@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 const RETIRED_CEILING: &str = "REMOTE_ADAPTER_MAX_CALLS_PER_RUN";
 
 /// The module on a loopback port of its own thread; its port.
-fn serve() -> u16 {
+fn serve(by_kind: bool) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -40,7 +40,7 @@ fn serve() -> u16 {
                 continue;
             }
             let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let reply = json!({ "ok": true, "result": sheets(request["method"].as_str().unwrap_or_default(), &request["params"]) }).to_string();
+            let reply = json!({ "ok": true, "result": sheets(request["method"].as_str().unwrap_or_default(), &request["params"], by_kind) }).to_string();
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
         }
     });
@@ -63,7 +63,9 @@ fn sheet(type_id: &str, board: &str) -> Value {
     })
 }
 
-fn sheets(method: &str, params: &Value) -> Value {
+/// `by_kind`: each Board's records are stamped with the kind the sheet's
+/// hop stamps its members with, `Table`, rather than the Board's own id.
+fn sheets(method: &str, params: &Value, by_kind: bool) -> Value {
     let at = &params["position"];
     let (kind, id) = (at["recordType"].as_str().unwrap_or_default(), at["identity"]["recordId"].as_str().unwrap_or_default());
     match method {
@@ -98,8 +100,8 @@ fn sheets(method: &str, params: &Value) -> Value {
                     position("shtP", "sh1", json!({ "Title": "Pipeline Sheet" })),
                     position("shtO", "sh2", json!({ "Title": "Other Sheet" })),
                 ]),
-                (_, "sh1", "Tables") => related(vec![position("brdP", "bP", json!({ "Name": "Board", "Owner": "ops" }))]),
-                (_, "sh2", "Tables") => related(vec![position("brdO", "bO", json!({ "Name": "Board", "Size": "large" }))]),
+                (_, "sh1", "Tables") => related(vec![position(if by_kind { "Table" } else { "brdP" }, "bP", json!({ "Name": "Board", "Owner": "ops" }))]),
+                (_, "sh2", "Tables") => related(vec![position(if by_kind { "Table" } else { "brdO" }, "bO", json!({ "Name": "Board", "Size": "large" }))]),
                 _ => json!([]),
             }
         }
@@ -142,7 +144,7 @@ const OTHER: &str = "s-[y:Spreadsheets WHERE y.Title == \"Other Sheet\"]->-[u:Ta
 /// other sheet's Board has, so a read of it there is refused by name.
 #[test]
 fn a_field_only_the_other_sheets_board_has_is_refused() {
-    let project = Project::new("refused", serve(), &format!("  o = {OTHER} {{ return u.Size }}\n  p = {PIPELINE} {{ return t.Size }}\n  return p"));
+    let project = Project::new("refused", serve(false),&format!("  o = {OTHER} {{ return u.Size }}\n  p = {PIPELINE} {{ return t.Size }}\n  return p"));
     let (code, checked) = project.lf(&["check"]);
     assert_ne!(code, 0, "{checked}");
     assert!(checked.contains("MOV_UNKNOWN_PROPERTY") && checked.contains("no field 'Size'"), "{checked}");
@@ -152,7 +154,18 @@ fn a_field_only_the_other_sheets_board_has_is_refused() {
 /// each hop on its own sheet's Board.
 #[test]
 fn each_sheets_board_read_by_its_own_field_checks_and_runs_on_its_own_records() {
-    let project = Project::new("runs", serve(), &format!("  p = {PIPELINE} {{ return t.Owner }}\n  o = {OTHER} {{ return u.Size }}\n  return [p, o]"));
+    checks_and_runs_on_its_own_records("runs", false);
+}
+
+/// A module that stamps each Board's records with the kind its sheet's hop
+/// stamps the Boards with: the hop on from a narrowed sheet keeps them.
+#[test]
+fn records_stamped_with_the_kind_the_sheets_hop_hands_over_are_kept() {
+    checks_and_runs_on_its_own_records("by-kind", true);
+}
+
+fn checks_and_runs_on_its_own_records(label: &str, by_kind: bool) {
+    let project = Project::new(label, serve(by_kind), &format!("  p = {PIPELINE} {{ return t.Owner }}\n  o = {OTHER} {{ return u.Size }}\n  return [p, o]"));
     let (code, checked) = project.lf(&["check"]);
     assert_eq!(code, 0, "{checked}");
     let (code, ran) = project.lf(&["run", "m", "--json"]);
