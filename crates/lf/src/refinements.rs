@@ -712,10 +712,10 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
     /// positions, and shows the member's label.
     async fn graft_member(&mut self, type_name: &str, selected: &str, synthetic: &str) -> Result<Option<String>, String> {
         let refined_name = format!("{type_name} \"{selected}\"");
-        let refined_shown = format!("{type_name} \"{}\"", self.input.walker.label_of(selected));
         if self.grafted.contains_key(&refined_name) {
             return Ok(Some(refined_name));
         }
+        let refined_shown = format!("{} \"{}\"", movement_checker::types::position::shown_name(&self.typed()?, type_name), self.input.walker.label_of(selected));
         if self.position(&refined_name).is_some() {
             return Ok(None);
         }
