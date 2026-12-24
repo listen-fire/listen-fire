@@ -1716,14 +1716,20 @@ pub type PluginPurity<'a> = &'a dyn Fn(&str) -> Option<bool>;
 /// Whether a listen's filter or a wait's WHERE can be judged on each
 /// arrival: `is_pure_predicate`, and a call too when what it calls gives the
 /// same answer for the same arguments and its arguments are judged alike,
-/// and a fold over what is judged alike (`count(o.Tags)`), which fetches
-/// nothing. Neither is ever pushed down to a module, so pushdown keeps
+/// a fold over what is judged alike (`count(o.Tags)`), which fetches
+/// nothing, and a record written in place of members judged alike. None of
+/// these is ever pushed down to a module, so pushdown keeps
 /// `is_pure_predicate`. The engine's judge evaluates exactly these
 /// (crates/movement-engine/tests/judged_folds.rs holds the two together).
 pub fn is_judgeable_predicate(expr: &Expression, purity: PluginPurity) -> bool {
     predicate_of(expr, &|call| match call {
         Expression::Function { fn_, args } => impurity_of(fn_, purity).is_none() && args.iter().all(|arg| is_judgeable_predicate(arg, purity)),
         Expression::Aggregate { fn_, expression, .. } => folds_a_value(*fn_) && is_judgeable_predicate(expression, purity),
+        // A record written in place (a plugin's options) is judged as a list is: by its members.
+        Expression::Object { entries } => entries.iter().all(|entry| match entry {
+            ObjectMember::Entry { value, .. } => is_judgeable_predicate(value, purity),
+            ObjectMember::Spread(s) => is_judgeable_predicate(&s.expression, purity),
+        }),
         _ => false,
     })
 }
@@ -1749,11 +1755,6 @@ fn predicate_of(expr: &Expression, call: &dyn Fn(&Expression) -> bool) -> bool {
             ListElement::Expression(e) => each(e),
             ListElement::Spread(s) => each(&s.expression),
         }),
-        // A record written in place (a plugin's options) is judged as a list is: by its members.
-        Expression::Object { entries } => entries.iter().all(|entry| match entry {
-            ObjectMember::Entry { value, .. } => each(value),
-            ObjectMember::Spread(s) => each(&s.expression),
-        }),
         Expression::Compare { left, right, .. } | Expression::Arithmetic { left, right, .. } => each(left) && each(right),
         Expression::Logical { operands, .. } => operands.iter().all(each),
         Expression::Not { expression } | Expression::Negate { expression } => each(expression),
@@ -1762,7 +1763,10 @@ fn predicate_of(expr: &Expression, call: &dyn Fn(&Expression) -> bool) -> bool {
         Expression::At { expression, index } => each(expression) && each(index),
         // A field of a call's answer is judged as the call is.
         Expression::Field { expression, .. } => each(expression),
-        Expression::Function { .. } | Expression::Aggregate { .. } => call(expr),
+        // A record written in place is judged on arrival and never sent: the
+        // engine's pushdown reads no record (movement-engine filter.rs
+        // `leaf_reads`), so only the judge's rule admits one.
+        Expression::Function { .. } | Expression::Aggregate { .. } | Expression::Object { .. } => call(expr),
         // The removed `ai(…)` is refused by its own rule
         // (`values::AI_REMOVED`), once: only what its prompt reads is judged.
         Expression::Llm { prompt_expression, .. } => prompt_expression.as_deref().is_none_or(each),

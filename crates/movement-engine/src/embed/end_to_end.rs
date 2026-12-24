@@ -1232,6 +1232,30 @@ fn a_wait_s_where_sends_a_pure_plugin_its_options() {
     assert_eq!(roll.asked, vec![Data::map([("q", Data::text("Ada")), ("guild", Data::text("north"))])]);
 }
 
+/// The options a wait's WHERE writes in place are sent on a resume too: the
+/// run parks with no reply, the reply arrives, and the WHERE is judged on it
+/// as on a first arrival.
+#[test]
+fn a_wait_s_where_sends_a_pure_plugin_its_options_on_a_resume() {
+    let body = "  t = write game-[:tickets]-> { Subject: monster.Name }
+  r = await new t-[r:Reply WHERE roll.isSlayerOf(r.Body, { guild: \"north\" })]->
+  write game-[:notes]-> { Title: r.Body }
+";
+    let source = movement("import { `@guild/roll` as roll } from plugins\n", body);
+    assert_eq!(errors(&source), vec![]);
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let mut roll = Roll { slayers: vec!["Ada"], asked: Vec::new() };
+    let parked = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks).modules(&mut roll), &input(&source))).unwrap();
+    assert!(matches!(&parked, Outcome::Parked(ran) if ran.parked_address.is_some()), "{parked:?}");
+    let (_, key) = parks.wait_on("Reply");
+    parks.reply_arrives(&key, "reply-1", "Ada");
+    let park = parks.wait_parks.remove(0);
+    let resumed = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks).modules(&mut roll), &input(&source), &park.state, Wake::Arrival)).unwrap();
+    assert!(matches!(resumed, Outcome::Finished(_)), "{resumed:?}");
+    assert_eq!(titles(&world), vec!["Ada"]);
+    assert_eq!(roll.asked, vec![Data::map([("q", Data::text("Ada")), ("guild", Data::text("north"))])]);
+}
+
 /// A plugin that answers the slayer of the guild's roll a name is, as a
 /// record, and no record for a name not on it.
 struct Ranks {

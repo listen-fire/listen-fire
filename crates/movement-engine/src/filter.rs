@@ -5,7 +5,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use movement_parser::lowering::expression::{AggregationFunction, ArithmeticOp, Expression, FilterOperator, ListElement, LogicalOp};
+use movement_parser::lowering::expression::{AggregationFunction, ArithmeticOp, Expression, FilterOperator, ListElement, LogicalOp, ObjectMember};
 
 use crate::eval::{EvalError, static_value};
 use crate::executor::ready;
@@ -238,6 +238,18 @@ async fn predicate_in_place<'p>(expr: &'p Expression, read: &'p dyn Fn(&str) -> 
             }
             Js::array(items)
         }
+        // A record written in place (a pure plugin's options): only the
+        // judge reads one (`judged_leaf_reads`), as a run evaluates it.
+        Expression::Object { entries } => {
+            let mut object = js::JsObject::new();
+            for member in entries {
+                match member {
+                    ObjectMember::Entry { key, value } => object.set(crate::js_string::of_program(key).into_owned(), eval(value).await?),
+                    ObjectMember::Spread(spread) => crate::eval::spread_keys(&eval(&spread.expression).await?, &mut object)?,
+                }
+            }
+            Js::object(object)
+        }
         Expression::Concat { parts } => {
             let mut text = String::new();
             for part in parts {
@@ -351,8 +363,8 @@ pub fn pure_leaf_reads(expr: &Expression) -> Option<Vec<&Expression>> {
 }
 
 /// `pure_leaf_reads`, the arguments of the calls a listen's filter may hold
-/// (a pure built-in's, a pure plugin's) and what its folds fold read too:
-/// what the judge reads. A predicate holding a call or a fold is never one
+/// (a pure built-in's, a pure plugin's), what its folds fold and the members
+/// of a record written in place read too: what the judge reads. A predicate holding a call or a fold is never one
 /// a module takes, so no other reader admits one.
 pub fn judged_leaf_reads(expr: &Expression) -> Option<Vec<&Expression>> {
     let mut leaves = Vec::new();
@@ -388,6 +400,12 @@ fn leaf_reads<'e>(expr: &'e Expression, into: &mut Vec<&'e Expression>, calls: b
         Expression::Not { expression } | Expression::Negate { expression } => leaf_reads(expression, into),
         Expression::At { expression, index } => leaf_reads(expression, into) && leaf_reads(index, into),
         Expression::Function { args, .. } if calls => all(args, into),
+        // A record written in place is never sent to a module: a call's
+        // options, read on arrival.
+        Expression::Object { entries } if calls => entries.iter().all(|entry| match entry {
+            ObjectMember::Entry { value, .. } => leaf_reads(value, into),
+            ObjectMember::Spread(spread) => leaf_reads(&spread.expression, into),
+        }),
         Expression::Field { expression, .. } if calls => leaf_reads(expression, into),
         Expression::Aggregate { fn_, expression, .. } if calls && *fn_ != AggregationFunction::Llm => leaf_reads(expression, into),
         _ => false,

@@ -1117,7 +1117,7 @@ fn members_of(value: &Js) -> Js {
 }
 
 /// `{...value}`: a map's keys, or a record's fields (`recordFields`).
-fn spread_keys(value: &Js, object: &mut JsObject) -> Result<(), EvalError> {
+pub(crate) fn spread_keys(value: &Js, object: &mut JsObject) -> Result<(), EvalError> {
     if let Some(record) = crate::record::binding_of(value) {
         for (key, item) in crate::record::fields_of(&record)?.entries() {
             object.set(key.clone(), item.clone());

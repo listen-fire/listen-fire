@@ -19,7 +19,9 @@ const CATALOG: &str = r#"{"adapters":{"shop":{"canFire":true,"constructionArgs":
   "Order":{"properties":{"Name":"text","Scores":{"kind":"list","of":"number"},"Tags":{"kind":"list","of":"text"}},
     "edges":{"Replies":{"target":"Order","readable":false,"listenable":true,"delivery":"connection"},"Items":{"target":"Order"}}}},
   "collections":{"Orders":{"target":"Order","listenable":true,"delivery":"connection"}},"writableRoots":{}}}}
-},"credentials":{},"plugins":{}}"#;
+},"credentials":{},"plugins":{
+  "@guild/roll/isSlayerOf":{"args":["q","guild"],"requiredArgs":["q"],"argTypes":{"q":"text","guild":"text"},"priced":false,"output":{"kind":"value","type":"boolean"},"package":"@guild/roll","name":"isSlayerOf","pure":true}
+}}"#;
 
 const PRELUDE: &str = "import { shop } from adapters\nco = connect shop\nfunction took(o: <co-[:Order]->>) { return 1 }\nlisten to co-[:Orders]-> fire took\n";
 
@@ -167,4 +169,40 @@ fn a_fold_is_never_pushed_to_a_module() {
         assert!(step.expression_filter.is_some(), "{filter}");
         assert_eq!(movement_engine::order_limit::hop_pushdown(step).where_, None, "{filter}: nothing is pushed");
     }
+}
+
+/// A record written in place (a pure plugin's options) is judged on each
+/// arrival, in a listen's filter as in a wait's WHERE: the host is asked
+/// the plugin with the record as written, and the answer decides.
+#[test]
+fn a_listen_s_filter_asks_a_pure_plugin_with_its_options_written_in_place() {
+    let head = "import { `@guild/roll` as roll } from plugins\n";
+    let (codes, plans) = checked(&format!("{head}{}", listen("roll.isSlayerOf(o.Name, { guild: \"north\" })")));
+    assert_eq!(codes, Vec::<String>::new());
+    let plan = plans.iter().find(|p| p.hops[0].alias.as_deref() == Some("o")).unwrap();
+    let question = movement_engine::listen_judge::PluginQuestion { plugin: "@guild/roll/isSlayerOf".into(), args: vec![json!("a"), json!({ "guild": "north" })] };
+    assert_eq!(judge_arrival(plan, &arrival(MATCHING), Judging { now_ms: 0.0, answers: &PluginAnswers::default() }), Verdict::Asks(vec![question.clone()]));
+    let mut answers = PluginAnswers::default();
+    answers.insert(&question, movement_engine::listen_judge::PluginAnswer::Value(json!(true)));
+    assert_eq!(serde_json::to_value(judge_arrival(plan, &arrival(MATCHING), Judging { now_ms: 0.0, answers: &answers })).unwrap(), json!({"fires": true}));
+    let (codes, _) = checked(&format!("{head}{}", wait("roll.isSlayerOf(o.Name, { guild: \"north\" })")));
+    assert_eq!(codes, Vec::<String>::new());
+}
+
+/// A record written in place is never pushed to a module: the engine's
+/// pushdown reads no record, so the checker does not call such a WHERE one
+/// it sends. Judged on arrival, the record is read as its members.
+#[test]
+fn a_record_written_in_place_is_never_pushed_to_a_module() {
+    let filter = "o.Name == \"a\" AND o.Meta == { a: 1 }";
+    let expr = lowered(filter);
+    assert!(!is_pure_predicate(&expr), "the checker says it is sent: {filter}");
+    assert!(movement_engine::filter::pure_leaf_reads(&expr).is_none(), "{filter}");
+    let walk = lowered(&format!("co-[o:Orders WHERE {filter}]->"));
+    let Expression::Traverse { steps, .. } = walk else { panic!("{filter}: not a walk") };
+    let [TraversalStep::Edge(step)] = steps.as_slice() else { panic!("{filter}: not one hop") };
+    assert_eq!(movement_engine::order_limit::hop_pushdown(step).where_, None, "{filter}: nothing is pushed");
+    let options = lowered("roll.isSlayerOf(o.Name, { guild: \"north\" })");
+    assert!(is_judgeable_predicate(&options, &|_| Some(true)));
+    assert!(movement_engine::filter::judged_leaf_reads(&options).is_some());
 }

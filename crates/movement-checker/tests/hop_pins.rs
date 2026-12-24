@@ -114,6 +114,16 @@ fn a_where_the_engine_cannot_send_to_the_source_is_refused_saying_so() {
     assert!(message.contains("`query` and `team`"), "{message}");
 }
 
+/// A record written in place is no WHERE the engine sends to the source
+/// (its pushdown reads no record), so the pins beside it are not stated
+/// to the source either: refused as any WHERE it cannot send is.
+#[test]
+fn a_where_holding_a_record_written_in_place_is_not_sent_to_the_source() {
+    let found = read("r.query == name AND r.team == \"ENG\" AND r.count > ({ least: 2 }).least");
+    let message = refused(&found);
+    assert!(message.contains("`query` and `team`"), "{message}");
+}
+
 #[test]
 fn a_type_with_no_pinned_fields_reads_as_before() {
     assert_eq!(errors_of("  return t-[:list_teams]-> {\n    return 1\n  }"), Vec::<String>::new());
