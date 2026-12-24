@@ -10,7 +10,7 @@ use movement_checker::families::names::spell_name;
 use movement_parser::listen_plan::{HopJudged, ListenPlan};
 
 use crate::json::Js;
-use crate::resolve::{ListenState, Resolution, counted, watched_count};
+use crate::resolve::{ListenState, Resolution, counted, shown_type, watched_count};
 use crate::routing::Listen;
 use crate::runs::{FileSet, Session};
 
@@ -144,8 +144,8 @@ fn path_of(listen: &Listen) -> String {
     let hops = first.hops.iter().enumerate().map(|(i, hop)| {
         let alias = hop.alias.as_deref();
         let filter = hop.filter().map(|filter| format!(" WHERE {}", spell(&filter, alias))).unwrap_or_default();
-        let mut landings: Vec<&str> = Vec::new();
-        for to in members.iter().filter_map(|member| member.hops.get(i)).filter(|hop| hop.member_of.is_some()).map(|hop| hop.to.as_str()) {
+        let mut landings: Vec<String> = Vec::new();
+        for to in members.iter().filter_map(|member| member.hops.get(i)).filter(|hop| hop.member_of.is_some()).map(|hop| shown_type(listen, &hop.to)) {
             if !landings.contains(&to) {
                 landings.push(to);
             }

@@ -32,6 +32,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use movement_checker::types::position::shown_name;
 use movement_parser::listen_plan::{HopJudged, ListenPlan, PlanHop};
 
 use crate::credential_calls::CallOrigin;
@@ -231,15 +232,17 @@ fn text(value: &Js, key: &str) -> Option<Option<String>> {
     }
 }
 
+/// The name the type keyed `key` in the listen's plan shows an author: its
+/// connection's own answer, the key itself where the schema is not at hand.
+pub fn shown_type(listen: &Listen, key: &str) -> String {
+    listen.schema.as_ref().map_or(key, |schema| shown_name(schema, key)).to_string()
+}
+
 /// The record type a listen's last edge hangs off: what its heads are. A
 /// listen over a union whose members' heads are of several types names
 /// them all (`Person or Company record`).
-pub fn shown_type(_listen: &Listen, key: &str) -> String {
-    key.to_string()
-}
-
 pub fn position_of(listen: &Listen) -> String {
-    let types = head_types(listen);
+    let types: Vec<String> = head_types(listen).iter().map(|key| shown_type(listen, key)).collect();
     match types.as_slice() {
         [one] => one.clone(),
         several => format!("{} record", several.join(" or ")),
@@ -277,7 +280,7 @@ pub fn watched_count(listen: &Listen, resolution: &Resolution) -> String {
             *n += resolution.watching(&listen.plan, member).heads.len();
         }
     }
-    by_type.iter().map(|(t, n)| counted(*n, t)).collect::<Vec<_>>().join(" and ")
+    by_type.iter().map(|(t, n)| counted(*n, &shown_type(listen, t))).collect::<Vec<_>>().join(" and ")
 }
 
 /// What a listen's earlier hops land on: its heads, and the records each
@@ -356,7 +359,7 @@ async fn walk_traversal(session: &Session, set: &FileSet, listen: &Listen, plan:
         let level = landed_by(hop).ok_or_else(|| ResolveFailure::Read(format!("the walk said nothing of what {} landed on", plan.hops[hop].edge)))?;
         let ids = distinct_heads(level)?.into_iter().map(|head| head.record_id).collect::<Vec<_>>();
         if ids.len() > limit {
-            return Err(ResolveFailure::OverLimit { limit, position: plan.hops[hop].to.clone() });
+            return Err(ResolveFailure::OverLimit { limit, position: shown_type(listen, &plan.hops[hop].to) });
         }
         parents.insert(edge.to_string(), ids);
         Ok(())
@@ -374,7 +377,7 @@ async fn walk_traversal(session: &Session, set: &FileSet, listen: &Listen, plan:
     }
     let heads = distinct_heads(&walked.landed)?;
     if heads.len() > limit {
-        let position = earlier.last().map(|hop| hop.to.clone()).unwrap_or_default();
+        let position = earlier.last().map(|hop| shown_type(listen, &hop.to)).unwrap_or_default();
         return Err(ResolveFailure::OverLimit { limit, position });
     }
     Ok((heads, parents))
