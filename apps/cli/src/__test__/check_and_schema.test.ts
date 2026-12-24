@@ -470,6 +470,49 @@ const INTROSPECTIONS: Record<string, unknown> = {
     entries: [entry('Notes', 'Notes', { readable: false })],
     descriptors: [['Notes', { typeId: 'Notes', displayName: 'Notes', fields: [field('title', 'string', { displayName: 'Title', writable: true })], references: [] }]],
   },
+  // Two bases' tables of one name are two types, each under the module's id.
+  'two types of one connection that share a name': {
+    adapterType: 'bases',
+    supportsInPlaceUpdate: false,
+    entries: [entry('tblA', 'Deals', { collectionName: 'Pipeline Deals' }), entry('tblB', 'Deals', { collectionName: 'Ops Deals' })],
+    descriptors: [
+      ['tblA', { typeId: 'tblA', displayName: 'Deals', fields: [field('stage', 'string', { displayName: 'Stage', writable: true })], references: [] }],
+      ['tblB', { typeId: 'tblB', displayName: 'Deals', fields: [field('amount', 'number', { displayName: 'Amount', writable: true })], references: [] }],
+    ],
+  },
+  'a type only written to, whose id is not its name': {
+    adapterType: 'writing',
+    supportsInPlaceUpdate: false,
+    entries: [entry('tblNote', 'Notes', { readable: false })],
+    descriptors: [['tblNote', { typeId: 'tblNote', displayName: 'Notes', fields: [field('title', 'string', { displayName: 'Title', writable: true })], references: [] }]],
+  },
+  'a union whose members\' ids are not their names': {
+    adapterType: 'linking',
+    supportsInPlaceUpdate: false,
+    entries: [entry('tblDeal', 'Deal'), entry('tblNote', 'Note', { readable: false, writable: false }), entry('tblTask', 'Task', { writable: false })],
+    descriptors: [
+      [
+        'tblDeal',
+        {
+          typeId: 'tblDeal',
+          displayName: 'Deal',
+          fields: [field('name', 'string', { displayName: 'Name', writable: true })],
+          references: [{ fieldId: 'about', name: 'About', targetTypeId: 'tblNote', targetTypeIds: ['tblNote', 'tblTask'], cardinality: 'many', direction: 'outgoing', writable: true }],
+        },
+      ],
+      ['tblNote', { typeId: 'tblNote', displayName: 'Note', fields: [field('text', 'string', { displayName: 'Text', writable: true })], references: [] }],
+      ['tblTask', { typeId: 'tblTask', displayName: 'Task', fields: [field('title', 'string', { displayName: 'Title', writable: true })], references: [] }],
+    ],
+  },
+  'a record field that holds a type whose id is not its name': {
+    adapterType: 'holding',
+    supportsInPlaceUpdate: false,
+    entries: [entry('tblDeal', 'Deal'), entry('tblMoney', 'money', { readable: false, writable: false })],
+    descriptors: [
+      ['tblDeal', { typeId: 'tblDeal', displayName: 'Deal', fields: [field('value', 'record', { displayName: 'Value', writable: true, record: { typeId: 'tblMoney' } })], references: [] }],
+      ['tblMoney', { typeId: 'tblMoney', displayName: 'money', fields: [field('amount', 'number')], references: [] }],
+    ],
+  },
 };
 
 /** What each introspection must make the projection say, so a parity over
@@ -482,6 +525,10 @@ const EXERCISES: Record<string, { members: string[]; notes: number }> = {
   'a walked instance: a root descriptor, reached types, a scoped describe': { members: ['capability', 'edgesCarryProperties', 'undescribed'], notes: 1 },
   'a type that declares refusals, written only and written and read': { members: ['refusals'], notes: 0 },
   'a type only written to, whose id is its name': { members: ['writableRoots'], notes: 0 },
+  'two types of one connection that share a name': { members: ['tblA', 'tblB', 'Pipeline Deals', 'Ops Deals', 'displayName'], notes: 0 },
+  'a type only written to, whose id is not its name': { members: ['tblNote', 'displayName'], notes: 0 },
+  'a union whose members\' ids are not their names': { members: ['unions', 'unionDisplayNames', 'createShapes', 'tblNote', 'tblTask', 'displayName'], notes: 0 },
+  'a record field that holds a type whose id is not its name': { members: ['tblMoney', 'heldOnly', 'displayName'], notes: 0 },
   'record fields that hold types marked not readable, and a union with a member marked not readable': { members: ['money', 'fx', 'unions', 'heldOnly'], notes: 0 },
   'a listening adapter: a listenable root, what edges say of their arrivals, owned scalars': {
     members: ['readable', 'listenable', 'capability', 'identity', 'cursor', 'bounded', 'boundedBy', 'delivery', 'pollEverySeconds', 'carries', 'attributes', 'addressed', 'membersChange', 'owner', 'allowPattern', 'format'],
