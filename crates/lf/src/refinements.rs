@@ -1128,6 +1128,36 @@ mod tests {
         assert!(schema.get("positions").and_then(|p| p.get(r#"tblSheet "sh1""#)).is_some(), "{}", schema.to_json());
     }
 
+    /// The workspace with the pipeline sheet's type keyed `shtPipeline`,
+    /// which differs from the name it shows.
+    struct KeyedMembers(Sheets);
+
+    impl Walk for KeyedMembers {
+        async fn edges_from(&self, position: &Js, cursor: Option<&Js>) -> Result<Js, String> {
+            let mut answer = self.0.edges_from(position, cursor).await?;
+            if let Js::Obj(answer) = &mut answer
+                && let Some(Js::Obj(descriptor)) = answer.get_mut("descriptor")
+                && descriptor.get("typeId").and_then(Js::as_str) == Some("Sheet — Pipeline Sheet")
+            {
+                descriptor.insert("typeId".into(), Js::str("shtPipeline"));
+            }
+            Ok(answer)
+        }
+    }
+
+    /// The member a WHERE selects is told apart from the type's other
+    /// members by the stamp its records carry, the member type's id, so the
+    /// schema files that id, not the name it shows.
+    #[test]
+    fn a_selected_member_is_filed_by_the_id_its_records_are_stamped_with() {
+        let keyed = KeyedMembers(Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: false, same_titles: false });
+        let walker = Walker::new(&keyed, "sheets");
+        let source = program(&format!("{SELECT}\n  write sheet-[:Companies]-> {{ Name: \"Acme\" }}"));
+        let found = chains(&source);
+        let schema = block_on(refine_instance_schema(schema(), &found.iter().collect::<Vec<_>>(), &Refining { adapter: "sheets", entries: &[], walker: &walker })).unwrap();
+        assert_eq!(map(&schema, "selectedMembers").iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["shtPipeline"], "{}", schema.to_json());
+    }
+
     /// The clashing workspace refined by the chains of several files at
     /// once, as a project's check gathers them, and what the walk asked.
     fn refined_clashing(files: &[&str]) -> (Js, Vec<String>) {
