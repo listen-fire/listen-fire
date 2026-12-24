@@ -14,6 +14,7 @@
 
 use std::rc::Rc;
 
+use movement_parser::catalog::types::InstanceSchema;
 use movement_parser::surface::phrase::spell_if;
 
 use super::position::{Position, UnionPosition, describe_position, position_ref_in};
@@ -85,11 +86,19 @@ pub fn member_only(members: &[Position], offers: impl Fn(&Position) -> bool, sub
     let landed = describe_position(&Position::OneOf(members.to_vec()));
     let edge = spell_name(&past.edge);
     let narrowing = match subject {
-        Some(Subject { name, step }) => {
-            let shown = crate::types::position::shown_name(&offering.instance.schema, &offering.position);
-            let test = spell_if(&format!("{name} IS <{}-[:{}]->>", past.instance, spell_name(shown)));
-            format!("Narrow it first (`{test} {{ … {step} … }}`)")
-        }
+        Some(Subject { name, step }) => match written_type(&offering.instance.schema, &offering.position, &past) {
+            Some(address) => {
+                let test = spell_if(&format!("{name} IS <{address}>"));
+                format!("Narrow it first (`{test} {{ … {step} … }}`)")
+            }
+            None => {
+                let shown = crate::types::position::shown_name(&offering.instance.schema, &offering.position);
+                format!(
+                    "Narrow it first (no test names it: more than one type of '{}' shows '{shown}', and no walk from '{}' reaches only this one)",
+                    past.instance, past.instance
+                )
+            }
+        },
         None => match crate::types::position::name_written_for(&offering.instance.schema, &past.from[0]) {
             Some(shown) => {
                 let test = spell_if(&format!("x IS <{}-[:{}]->>", past.instance, spell_name(shown)));
@@ -102,4 +111,12 @@ pub fn member_only(members: &[Position], offers: impl Fn(&Position) -> bool, sub
         },
     };
     Some(MemberOnly { since: format!("since 0.14, what '-[:{edge}]->' off {} lands is {landed} (0.13 checked nothing there)", past.union), narrowing })
+}
+
+/// The type keyed `key`, written as program text the checker reads as that
+/// type alone, without its brackets: by the name it shows where that name
+/// is its alone. A suggestion is put back in a program, so it must check.
+fn written_type(schema: &InstanceSchema, key: &str, past: &PastUnion) -> Option<String> {
+    let graph = spell_name(&past.instance);
+    crate::types::position::name_written_for(schema, key).map(|shown| format!("{graph}-[:{}]->", spell_name(shown)))
 }
