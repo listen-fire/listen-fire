@@ -489,7 +489,7 @@ reads every declaration from it, the listen declarations included.
   fires.
 - Fields and references pass through with whatever extra keys you declare.
   On a writable field Listen-Fire reads `functions`: the functions the field
-  offers as its value (Slack's `SLACK_MESSAGE`), each by its `name`. A program
+  offers as its value, each by its `name`. A program
   calls one by that name, in any letter case, inside the value it writes to
   that field, and the run answers it with `invokeFieldFunction`; the check
   refuses the name anywhere else.
