@@ -97,6 +97,10 @@ jobs:
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}
       - name: Crate tests
         run: cargo test --locked -p listen-fire-parser -p listen-fire-engine -p rust-fragments-example
+      # The sweep is off by default; with it on, a message or offered edit that
+      # prints a type's key instead of the name it shows fails the job.
+      - name: Checker tests with the key sweep
+        run: cargo test --locked --manifest-path crates/movement-checker/Cargo.toml --features key-sweep
       - uses: pnpm/action-setup@v3
         with:
           version: 9

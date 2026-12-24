@@ -45,6 +45,9 @@ Gates everything accumulated on local main since the last gate.
      `?sslmode=disable`: the container has no TLS, and an address without that
      mode requires it.
    - `cargo test --locked --workspace` (the crates' own suites and corpora).
+   - `cargo test --locked --manifest-path crates/movement-checker/Cargo.toml --features key-sweep`
+     (the sweep is off by default; with it on, a message or offered edit that
+     prints a type's key instead of the name it shows fails).
    - The wasm rebuild check: `./scripts/build-movement-wasm.sh`, then
      `git status --short packages/movement-lang/wasm` must be empty (the
      `rebuild-matches-committed` job in movement-wasm.yml).
