@@ -220,6 +220,38 @@ fn a_record_field_of_a_landing_a_node_this_run_built_holds_is_held_to_the_record
     assert!(missing.contains("missing the key 'currency'"), "{missing}");
 }
 
+/// A record a write gave back reads its record field as the record's type,
+/// as a walked record reads it: `d.Value.nonexistent` and `v: <number> = d.Value`
+/// are refused as they are off the walked `deal`, and `d.Value.amount` is a
+/// number. Each way a write gives a record back that reads the field: along
+/// a landing of a node this run built, and, where the write's result shape
+/// names the field, created at the root too (a result shape without it is
+/// read through, `MOV_READ_THROUGH_FIELD`).
+#[test]
+fn a_record_a_write_gave_back_reads_its_record_field_as_the_record_s_type() {
+    let landed = "  built = node { deals: <c-[:Deal]->> }\n  d = write built-[:deals]-> { Name: \"a\", Value: { amount: 7, currency: \"USD\" } }";
+    let created = "  d = write c-[:Deals]-> { Name: \"a\", Value: { amount: 7, currency: \"USD\" } }";
+    let named_result = |body: &str| {
+        let shape = format!(r#""writableRoots":{{"Deal":{{"fields":{FIELDS},"requiredFields":["Name"],"resultShape":{FIELDS}}}}}"#);
+        let json = CATALOG.replace("WRITES", &shape).replace("MONEY", MONEY).replace("CURRENCY", "\"text\"");
+        let source = src(body);
+        check_source(&source, &CatalogSnapshot::load(&json).unwrap(), options()).unwrap().into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect::<Vec<_>>()
+    };
+    for read in ["x = {}.Value.nonexistent", "v: <number> = {}.Value"] {
+        let walked = codes(Writes::Root, &format!("  {}", read.replace("{}", "deal")));
+        assert!(!walked.is_empty(), "{read} off the walked deal is refused");
+        let read = read.replace("{}", "d");
+        assert_eq!(codes(Writes::Root, &format!("{landed}\n  {read}")), walked, "{landed}\n  {read}");
+        for write in [landed, created] {
+            assert_eq!(named_result(&format!("{write}\n  {read}")), walked, "{write}\n  {read}, its result shape naming Value");
+        }
+    }
+    clean(Writes::Root, &format!("{landed}\n  v: <number> = d.Value.amount"));
+    for write in [landed, created] {
+        assert_eq!(named_result(&format!("{write}\n  v: <number> = d.Value.amount")), Vec::<String>::new(), "{write}");
+    }
+}
+
 /// A deal filed under the key `tblDeal`, showing `Deal`, whose `Value`
 /// holds `VALUE`; `MORE`, the catalog's other types; `UNIONS`, its unions;
 /// `WRITTEN`, the fields a deal is written with.
