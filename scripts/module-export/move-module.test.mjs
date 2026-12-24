@@ -3150,6 +3150,9 @@ test('gate: the facts printed for the modules list are counted from the module\'
   const [printed, ...more] = listedEntries({ manifest: { name: '@listen-fire/mod', version: '1.0.0', engines: { node: '>=24.20.0 <25' } }, shrinkwrap, integrity: SRI('m'), bytes: 10, hosts: ['api.example.com'], starts: [{ file: 'lf-external.yaml', slot: 'ocr' }], source: 'https://github.com/acme/mod', revision: 'abc1234' });
   assert.equal(more.length, 0);
   assert.deepEqual(printed, { role: 'ocr', entry: { hosts: ['api.example.com'], node: { package: '@listen-fire/mod', start: 'lf-external.yaml', versions: { '1.0.0': { integrity: SRI('m'), engines: '>=24.20.0 <25', packages: pinned, installedBytes: 10, installScripts: ['fsevents@2.3.3', 'leaf@1.0.5'], source: 'https://github.com/acme/mod', revision: 'abc1234' } } } } });
+  // The capabilities an install entry declares are its entry's, from that one source; one that declares none writes no member.
+  const declaring = listedEntries({ manifest: { name: '@listen-fire/mod', version: '1.0.0', engines: { node: '>=24' } }, shrinkwrap, integrity: SRI('m'), bytes: 10, hosts: [], starts: [{ file: 'lf-external.yaml', slot: 'judge', capabilities: ['models'] }, { file: 'lf-external.ocr.yaml', slot: 'ocr', capabilities: [] }] });
+  assert.deepEqual(declaring.map(({ entry }) => Object.values(entry.node.versions)[0].capabilities), [['models'], undefined]);
   for (const range of ['>=24', '>=24.20.0 <25', '^24 || ^26', '~24.1', '=24.0.0']) assert.ok(isEngines(range), range);
   for (const range of [undefined, '', '24', '>= 24', 'latest', '>=24 ||']) assert.equal(isEngines(range), false, String(range));
 });
@@ -3261,6 +3264,7 @@ test('gate: an install entry is held to what a start of the module checks (node_
   };
   assert.deepEqual(problems(entry(['# a comment', 'settings:', '  - { name: a, label: "b: c" }', 'env:', '  GOOGLE_CLOUD_QUIET: "1"'])), []);
   assert.deepEqual(problems(entry(['env: { LANG: C }']), 'lf-external.ocr.yaml'), []);
+  assert.deepEqual(problems(entry(['capabilities: [models]'])), []);
   for (const [text, pattern] of [
     [entry([]).replace('kind: core', 'kind: adapter'), /says it is a "adapter", not a module that fills a role.*NODE_MODULE_ROLE_DIFFERS/],
     [entry([]).replace('slot: ocr\n', ''), /says it is a core module with no slot.*NODE_MODULE_ROLE_DIFFERS/],
@@ -3276,6 +3280,8 @@ test('gate: an install entry is held to what a start of the module checks (node_
     [entry([]).replace('command: [node, node_modules/@listen-fire/mod/dist/serve.js]', 'url: http://127.0.0.1:1/'), /gives no `command` of the form/],
     [entry(['url: http://127.0.0.1:1/']), /needs exactly one of `command`, `url`, `module` or `component`/],
     [entry([]).replace('name: mod\n', ''), /gives no `name`/],
+    [entry(['capabilities: [models, bogus]']), /lf\.capabilities names "bogus", which this listen-fire does not lend \(it lends: state, connect, models, files\).*MODULE_CAPABILITY_NOT_LENT/],
+    [entry(['capabilities:', '  - models']), /cannot be read by this check: `capabilities` is not one flow list/],
     // Rust's Path::join replaces the folder with an absolute path, so listen-fire reads the path from the root of the machine.
     [entry([]).replace('[node, node_modules/', '[node, /node_modules/'), /starts "\/node_modules\/@listen-fire\/mod\/dist\/serve\.js", which is not there when read as listen-fire reads an absolute path, from the root of this machine.*NODE_MODULE_START_UNREADABLE/],
   ]) {

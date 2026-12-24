@@ -356,6 +356,9 @@ export function lfNodeOf(manifest) {
   return { hosts };
 }
 
+/** The capabilities listen-fire lends, as Capability::LENT names them (capabilities.rs). */
+export const LENT_CAPABILITIES = ['state', 'connect', 'models', 'files'];
+
 // The install entry fields this check reads. Every entry the export writes gives them as plain top-level lines, `command` as one flow list.
 const ENTRY_KEY = /^([A-Za-z_][A-Za-z0-9_]*):(?:[ \t]+(.*?))?[ \t]*$/;
 const unquoted = (text) => {
@@ -367,11 +370,11 @@ const unquoted = (text) => {
 
 /**
  * An install entry (lf-external*.yaml) read for the fields a start of the module checks: `name`, `kind`, `slot`, `command`, `url`, `module`,
- * `component` and the names `env` sets. Returns the fields, or { problem } when the text gives one of them in a form this check does not read
+ * `component`, the names `env` sets and the `capabilities` it declares (each once, as written). Returns the fields, or { problem } when the text gives one of them in a form this check does not read
  * (a block list or a multi-line value); listen-fire's YAML reader reads more forms, so such an entry is refused here, not judged.
  */
 export function installEntryFields(text) {
-  const fields = { env: [] };
+  const fields = { env: [], capabilities: [] };
   const lines = text.split('\n');
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
@@ -388,6 +391,12 @@ export function installEntryFields(text) {
           const pair = /^[ \t]+([^:#]+):/.exec(lines[inner]);
           if (pair !== null) fields.env.push(unquoted(pair[1]));
         }
+      continue;
+    }
+    if (name === 'capabilities') {
+      const flow = /^\[(.*)\]$/.exec(unquoted(value));
+      if (flow === null) return { problem: '`capabilities` is not one flow list such as [models]' };
+      fields.capabilities = [...new Set(flow[1].split(',').map(unquoted).filter((part) => part !== ''))];
       continue;
     }
     if (!['name', 'kind', 'slot', 'command', 'url', 'module', 'component'].includes(name)) continue;
@@ -444,15 +453,24 @@ export function startProblems({ folder, name }) {
       if (!real.startsWith(`${fs.realpathSync(packageAt)}${path.sep}`) || !fs.statSync(real).isFile()) problems.push(asListenFire('NODE_MODULE_START_OUTSIDE', `${where} starts ${shown(fields.command[1])}, which leads to ${path.relative(folder, real)}, outside its package's folder node_modules/${name}`));
       const refused = fields.env.find((env) => !maySet(env));
       if (refused !== undefined) problems.push(asListenFire('NODE_MODULE_ENV_REFUSED', `${where} sets ${shown(refused)} in \`env\`: a Node module's install entry may not set a variable that changes what node or the system loads (NODE_*, LD_*, DYLD_*) or one listen-fire gives the process itself`));
+      const unlent = fields.capabilities.find((capability) => !LENT_CAPABILITIES.includes(capability));
+      if (unlent !== undefined) problems.push(asListenFire('MODULE_CAPABILITY_NOT_LENT', `${where}: lf.capabilities names ${shown(unlent)}, which this listen-fire does not lend (it lends: ${LENT_CAPABILITIES.join(', ')})`));
     }
   }
   return problems;
 }
 
-/** Each install entry at the top of the placed package with the slot it fills, for the entries the check prints. */
+/** Each install entry at the top of the placed package with the slot it fills and the capabilities it declares, for the entries the check prints. */
 function startsOf({ folder, name }) {
   const packageAt = path.join(folder, 'node_modules', name);
-  return fs.readdirSync(packageAt).filter((file) => /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/.test(file)).sort().map((file) => ({ file, slot: installEntryFields(fs.readFileSync(path.join(packageAt, file), 'utf8')).slot }));
+  return fs
+    .readdirSync(packageAt)
+    .filter((file) => /^lf-external(?:\.[a-z0-9_-]+)?\.yaml$/.test(file))
+    .sort()
+    .map((file) => {
+      const { slot, capabilities } = installEntryFields(fs.readFileSync(path.join(packageAt, file), 'utf8'));
+      return { file, slot, capabilities };
+    });
 }
 
 /**
@@ -587,14 +605,17 @@ export const isEngines = (text) =>
 
 /**
  * The parts of a modules list entry this check knows for each install entry of the package, as JSON a maintainer puts in the entry: `hosts`
- * (from lfNode, when it names them) and `node`, the package, the install entry as `start`, and this version's facts. The list entry's name,
+ * (from lfNode, when it names them) and `node`, the package, the install entry as `start`, and this version's facts, with the `capabilities` that
+ * install entry declares. The list entry's name,
  * its role (the install entry's slot, given beside each), `holdsKey` and, for a module that reaches any host, the `reachesAnyHost` sentence are
  * the maintainer's. `source` and `revision` are those given, else none.
  */
 export function listedEntries({ manifest, shrinkwrap, integrity, bytes, hosts, starts, source, revision }) {
   const { packages, installScripts } = listedCounts(shrinkwrap, manifest);
   const facts = { integrity, engines: manifest.engines?.node, packages, installedBytes: bytes, installScripts, ...(source === undefined ? {} : { source }), ...(revision === undefined ? {} : { revision }) };
-  return starts.map(({ file, slot }) => ({ role: slot, entry: { ...(hosts === undefined ? {} : { hosts }), node: { package: manifest.name, start: file, versions: { [manifest.version]: facts } } } }));
+  // An entry that names no capabilities declares none, so the member is written only when the install entry declares one.
+  const declared = (capabilities = []) => (capabilities.length === 0 ? {} : { capabilities });
+  return starts.map(({ file, slot, capabilities }) => ({ role: slot, entry: { ...(hosts === undefined ? {} : { hosts }), node: { package: manifest.name, start: file, versions: { [manifest.version]: { ...facts, ...declared(capabilities) } } } } }));
 }
 
 /** The environment npm runs in: none of this machine user's npm settings, no token; `settings` are written as its user config. */
