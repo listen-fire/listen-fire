@@ -491,6 +491,29 @@ mod tests {
         names.iter().map(|(name, key)| (name.to_string(), key.to_string())).collect()
     }
 
+    /// A module whose types are keyed by its own ids, which differ from the
+    /// names they show.
+    fn keyed_schema() -> Js {
+        Js::parse(
+            br#"{"positions":{
+              "tblBoard":{"displayName":"Board","description":"A board. More.","properties":{"Owner":"text"},"fieldIds":{"Owner":"fOwner"},"edges":{}},
+              "tblNote":{"displayName":"Note","properties":{"Text":"text"},"edges":{}}},
+             "collections":{},"writableRoots":{}}"#,
+        )
+        .unwrap()
+    }
+
+    /// A record's stamp is the key its module gives its type, or, from a
+    /// module not yet released for ids, the name that type shows.
+    #[test]
+    fn a_stamp_names_the_type_whether_it_is_the_types_key_or_its_name() {
+        let declared = declared_in(&keyed_schema(), &["tblBoard", "Note", "Missing"]);
+        assert_eq!(declared.keys().map(String::as_str).collect::<Vec<_>>(), ["Note", "tblBoard"]);
+        assert_eq!(declared["tblBoard"].fields, fields(&[("Owner", "fOwner")]));
+        assert_eq!(declared["tblBoard"].about.as_deref(), Some("A board."));
+        assert_eq!(declared["Note"].fields, fields(&[("Text", "Text")]));
+    }
+
     fn typed() -> Typing {
         let mut types = BTreeMap::new();
         types.insert("InvoiceChange".to_string(), Declared { about: None, fields: fields(&[("Id", "Id"), ("Kind", "Kind")]) });
