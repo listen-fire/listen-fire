@@ -688,13 +688,39 @@ pub fn type_name_among(name: &str, types: &[(&str, &str)]) -> TypeName {
     }
 }
 
+/// The name a type shows, which a program writes for it; a type that shows
+/// none is shown by its key.
+pub fn shown_name<'s>(schema: &'s InstanceSchema, key: &'s str) -> &'s str {
+    schema.positions.get(key).and_then(|p| p.display_name.as_deref()).unwrap_or(key)
+}
+
 /// `type_name_among` over everything a connection's schema holds: its
 /// positions, each by the name it shows, and its unions, each by its key
 /// (a union is the tool's grouping of an edge's targets, not a module's type).
 pub fn type_name_in(schema: &InstanceSchema, name: &str) -> TypeName {
     let unions = schema.unions.iter().flat_map(|u| u.keys()).map(|key| (key.as_str(), key.as_str()));
-    let positions = schema.positions.iter().map(|(key, p)| (key.as_str(), p.display_name.as_deref().unwrap_or(key)));
+    let positions = schema.positions.keys().map(|key| (key.as_str(), shown_name(schema, key)));
     type_name_among(name, &unions.chain(positions).collect::<Vec<_>>())
+}
+
+/// What a message lists as the types a connection has: each name a program
+/// may write, once, in the order `type_name_in` reads them.
+pub fn written_type_names(schema: &InstanceSchema) -> Vec<&str> {
+    let unions = schema.unions.iter().flat_map(|u| u.keys()).map(String::as_str);
+    let mut names: Vec<&str> = Vec::new();
+    for name in unions.chain(schema.positions.keys().map(|key| shown_name(schema, key))) {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// The name a program writes for the type keyed `key`, where that name
+/// stands for it alone: what a fix may offer to write.
+pub fn name_written_for<'s>(schema: &'s InstanceSchema, key: &'s str) -> Option<&'s str> {
+    let shown = shown_name(schema, key);
+    (type_name_in(schema, shown) == TypeName::Stands(key.to_string())).then_some(shown)
 }
 
 /// `type_name_among` over the types an edge lands on: its target and, where
@@ -704,7 +730,7 @@ pub fn type_name_on_edge(schema: &InstanceSchema, target: &str, name: &str) -> T
     let variants = schema.unions.as_ref().and_then(|u| u.get(target)).into_iter().flatten().map(String::as_str);
     let types: Vec<(&str, &str)> = std::iter::once(target)
         .chain(variants)
-        .map(|key| (key, schema.positions.get(key).and_then(|p| p.display_name.as_deref()).unwrap_or(key)))
+        .map(|key| (key, shown_name(schema, key)))
         .collect();
     type_name_among(name, &types)
 }

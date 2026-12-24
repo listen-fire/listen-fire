@@ -756,7 +756,8 @@ impl Checker<'_> {
                             .as_ref()
                             .and_then(|names| names.get(&edge.target).cloned())
                             .unwrap_or_else(|| edge.target.clone());
-                        format!("'{edge_name}' targets {shown} ({}) — '{explicit}' is not one of its types", variants.join(" | "))
+                        let types: Vec<&str> = variants.iter().map(|key| crate::types::position::shown_name(&instance.schema, key)).collect();
+                        format!("'{edge_name}' targets {shown} ({}) — '{explicit}' is not one of its types", types.join(" | "))
                     }
                     None => format!("'{}' has no position type '{explicit}'", instance.name),
                 };

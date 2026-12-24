@@ -466,13 +466,14 @@ impl Checker<'_> {
             .and_then(|key| schema.writable_roots.get(key).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(key))))
             .map(|r| &r.fields);
         if readable.is_none() && writable.is_none() {
-            let mut available: Vec<&String> = schema.writable_roots.keys().collect();
-            for key in schema.positions.keys() {
-                if !available.contains(&key) {
-                    available.push(key);
+            let mut available: Vec<&str> = Vec::new();
+            for key in schema.writable_roots.keys().chain(schema.positions.keys()) {
+                let shown = crate::types::position::shown_name(&schema, key);
+                if !available.contains(&shown) {
+                    available.push(shown);
                 }
             }
-            let listed = if available.is_empty() { String::new() } else { format!(" — it has: {}", available.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")) };
+            let listed = if available.is_empty() { String::new() } else { format!(" — it has: {}", available.join(", ")) };
             return Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_ROOT, format!("'{graph}' has no '{root}' to borrow from (a borrowed type names the record){listed}")));
         }
         let mut fields: Vec<(&String, &SchemaFieldType)> = readable.into_iter().flat_map(|p| p.iter()).collect();

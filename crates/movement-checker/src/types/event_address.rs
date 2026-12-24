@@ -8,7 +8,7 @@ use movement_parser::lowering::expression::{Expression, LogicalOp, StaticValue, 
 
 use crate::families::walks::is_pure_predicate;
 
-use super::position::{InstanceRef, Position, position_ref_in};
+use super::position::{InstanceRef, Position, name_written_for, position_ref_in, shown_name, type_name_in, written_type_names};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventAddress {
@@ -150,25 +150,22 @@ pub fn address_absence(instance: &InstanceRef, hops_raw: &str) -> Absence {
         let landing = crate::families::listens::settings_become::walked_landing(&instance.schema, &format!("__movement_path_root__{}", hops_raw.trim()))
             .map(|(landing, _)| landing)
             .filter(|landing| position_ref_in(instance, landing).is_some());
-        return match landing {
-            Some(landing) => {
-                let replacement = instead(&landing);
-                Absence { message: format!("{written}; its walk lands on '{landing}', so write `<{replacement}>`"), replacement: Some(replacement) }
+        let Some(landing) = landing else { return Absence { message: written, replacement: None } };
+        // Offered only where the name the landing shows stands for it alone.
+        return match name_written_for(&instance.schema, &landing) {
+            Some(name) => {
+                let replacement = instead(name);
+                Absence { message: format!("{written}; its walk lands on '{name}', so write `<{replacement}>`"), replacement: Some(replacement) }
             }
-            None => Absence { message: written, replacement: None },
+            None => Absence { message: format!("{written}; its walk lands on '{}'", shown_name(&instance.schema, &landing)), replacement: None },
         };
     };
     let schema = &instance.schema;
-    let mut available: Vec<&str> = schema.unions.iter().flat_map(|u| u.keys()).map(String::as_str).collect();
-    for name in schema.positions.keys() {
-        if !available.contains(&name.as_str()) {
-            available.push(name);
-        }
-    }
+    let available = written_type_names(schema);
     let has = if available.is_empty() { String::new() } else { format!(" — it has: {}", available.join(", ")) };
     let written = format!("'{graph}' has no position type '{edge}'{has}");
     match available.as_slice() {
-        [only] => {
+        [only] if type_name_in(schema, only).key().is_some() => {
             let replacement = instead(only);
             Absence { message: format!("{written}; write `<{replacement}>`"), replacement: Some(replacement) }
         }

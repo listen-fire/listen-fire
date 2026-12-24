@@ -2186,12 +2186,7 @@ impl crate::checker::Checker<'_> {
         if crate::types::position::type_name_in(&instance.schema, position).key().is_some() {
             return;
         }
-        let mut available: Vec<&str> = instance.schema.unions.iter().flat_map(|u| u.keys()).map(String::as_str).collect();
-        for name in instance.schema.positions.keys() {
-            if !available.contains(&name.as_str()) {
-                available.push(name);
-            }
-        }
+        let available = crate::types::position::written_type_names(&instance.schema);
         let message = format!("'{}' has no position type '{position}'{}", reference.graph, it_has(&available));
         self.report(codes::UNKNOWN_POSITION, message, reference.span);
     }
@@ -2390,12 +2385,7 @@ impl crate::checker::Checker<'_> {
         if let (Some(instance), Some(position)) = (&instance, &type_.position)
             && crate::types::position::type_name_in(&instance.schema, position) == crate::types::position::TypeName::Unknown
         {
-            let mut available: Vec<&str> = instance.schema.unions.iter().flat_map(|u| u.keys()).map(String::as_str).collect();
-            for name in instance.schema.positions.keys() {
-                if !available.contains(&name.as_str()) {
-                    available.push(name);
-                }
-            }
+            let available = crate::types::position::written_type_names(&instance.schema);
             let message = format!("'{}' has no position type '{position}'{}", type_.graph, it_has(&available));
             self.report(codes::UNKNOWN_POSITION, message, span);
         }
