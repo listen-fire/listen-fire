@@ -243,7 +243,7 @@ fn two_tables_the_module_gives_one_id_and_one_description_are_one_type() {
     assert_eq!(code, 0, "{checked}");
 }
 
-const HEADER: &str ="import { crm, money } from adapters\n\nc = connect crm\nm = connect money\n\nfunction total(g: <m-[:Ledgers]->>) {\n  return g.Total\n}\n\n";
+const HEADER: &str = "import { crm, money } from adapters\n\nc = connect crm\nm = connect money\n\nfunction total(g: <m-[:Ledgers]->>) {\n  return g.Total\n}\n\n";
 const WALKED: &str = "function stages() {\n  pipeline = only(c-[x:Bases WHERE x.Name == \"Pipeline\"]->)\n  if (pipeline == null) { fail(\"none\") }\n  p = pipeline-[d:Deals]-> { return d.Stage }\n}\n\n";
 const NAMED: &str = "function score(d: <c-[:Deals]->>) {\n  return d.Stage\n}\n";
 
