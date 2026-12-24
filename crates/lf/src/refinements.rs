@@ -716,7 +716,9 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
             return Ok(None);
         }
         let Some(descriptor) = self.input.walker.describe_member(selected).await? else { return Ok(None) };
-        let member_type = descriptor.get("displayName").and_then(Js::as_str).unwrap_or_default().to_string();
+        // The engine tells a type's members apart by the stamp their records
+        // carry, which is the member type's id.
+        let member_type = descriptor.get("typeId").and_then(Js::as_str).unwrap_or_default().to_string();
         let landings = self.landings_of(selected, &descriptor).await?;
         let projected = project_refined(self.input, &Refined { shown: &refined_shown, synthetic: &format!("{type_name}::{synthetic}"), descriptor: &descriptor, landings: &landings })?;
         let Some(Js::Obj(mut position)) = projected.position else { return Ok(None) };
