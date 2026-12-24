@@ -271,7 +271,7 @@ describe('verifyInstalled', () => {
     await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({ code: 'MODULE_KIND_NOT_INSTALLABLE' });
   });
 
-  it('a Node adapter from the lock is refused by name, saying what starts it', async () => {
+  it('a Node adapter from the lock is not ready by its kind, saying what starts it, and loadInstalledModules checks its folder as that start does', async () => {
     const dir = freshFolder();
     const entry = {
       listed: true,
@@ -280,11 +280,15 @@ describe('verifyInstalled', () => {
       version: '1.0.0',
     };
     writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 2, modules: { '@acme/crm': entry } }));
-    await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({
-      code: 'MODULE_KIND_NOT_INSTALLABLE',
-      message:
-        '@acme/crm 1.0.0 runs as a Node process (runs: node, npm package @acme/crm-module). loadInstalledModules loads only components. Start it with startInstalledNodeModule. (MODULE_KIND_NOT_INSTALLABLE)',
+    expect((await verifyProject(dir)).get('@acme/crm')).toMatchObject({
+      refused: {
+        code: 'MODULE_KIND_NOT_INSTALLABLE',
+        message:
+          '@acme/crm 1.0.0 runs as a Node process (runs: node, npm package @acme/crm-module). loadInstalledModules loads only components. Start it with startInstalledNodeModule. (MODULE_KIND_NOT_INSTALLABLE)',
+      },
     });
+    // No lf-modules folder: the start's first check of the folder refuses it.
+    await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({ code: 'NODE_MODULE_NOT_INSTALLED_HERE' });
   });
 
   it('a protocol this package does not speak names the remedy for its direction', async () => {

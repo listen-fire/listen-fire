@@ -150,6 +150,12 @@ function supervised(input: { first: Running; again: () => Promise<Running>; name
 
 // ── The checks before a start ──────────────────────────────────────────────
 
+/** The checks `startInstalledNodeModule` makes before anything runs, made alone: `loadInstalledModules` checks a Node
+ *  module it leaves as it checks every entry's file. */
+export async function checkNodeStart(start: { project: string; name: string }): Promise<void> {
+  await checkedStart(start);
+}
+
 /** The install entry as the tool reads it (`ExternalManifest`), each field its default when absent. */
 interface InstallEntry {
   name: string;

@@ -6,13 +6,14 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 import { BUDGET_SPENT_MESSAGE } from 'engine-contracts';
 import type { ModuleLog } from 'module-kit';
 
-import { budgetRefusal, createEmbeddedHost, modelsRefusal, startInstalledNodeModule, startedModuleOf, type NodeModuleStart, type StartedNodeModule } from '..';
+import { budgetRefusal, createEmbeddedHost, loadInstalledModules, modelsRefusal, nodeModulesIn, startInstalledNodeModule, startedModuleOf, type NodeModuleStart, type StartedNodeModule } from '..';
 
 jest.setTimeout(60_000);
 
@@ -444,4 +445,85 @@ test('a call deadline that cannot be waited is refused before anything runs', as
   nodeProject({ project: at, installEntry: crmEntry(join(at.scratch, 'crm.json')), startFile: `require('node:fs').writeFileSync(${JSON.stringify(ran)}, 'ran');` });
   await expect(start({ project: at.project, name: '@acme/crm', callDeadlineMs: 0 })).rejects.toThrow('callDeadlineMs must be a whole number of milliseconds from 1 to 2147483647; this is 0');
   expect(existsSync(ran)).toBe(false);
+});
+
+describe('a project that holds both a component and a Node module', () => {
+  const KEEPER = '@lf/keeper';
+  const KEEPER_WASM = readFileSync(resolve(__dirname, '../../module-kit/__test__/fixtures/keeper/keeper.wasm'));
+
+  /** The keeper component placed beside what `nodeProject` placed, as listen-fire install places it. */
+  function withKeeper(at: Placed): void {
+    const manifest = { name: KEEPER, protocol: 2, runs: 'component', version: '0.1.0', capabilities: ['state'] };
+    const lockPath = join(at.project, 'lf.lock');
+    const lock = JSON.parse(readFileSync(lockPath, 'utf8'));
+    lock.modules[KEEPER] = {
+      checksum: `sha256:${createHash('sha256').update(KEEPER_WASM).digest('hex')}`,
+      digest: `sha256:${'a'.repeat(64)}`,
+      manifest,
+      range: '0.1',
+      source: 'ghcr.io/listen-fire/modules/keeper',
+      version: '0.1.0',
+    };
+    writeFileSync(lockPath, JSON.stringify(lock));
+    const folder = join(at.project, 'lf-modules/@lf/keeper');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'lf-module.json'), JSON.stringify(manifest, null, 2));
+    writeFileSync(join(folder, 'module.wasm'), KEEPER_WASM);
+  }
+
+  const BOTH = `import { \`${KEEPER}\` as keeper } from adapters
+import { north, k1 } from credentials
+
+far = connect keeper using k1
+crm = connect \`@acme/crm\` using north
+
+function both(run: <manual-[:Invocations]->>) {
+  listed = far-[r:Notes]-> {
+    return r.Text
+  }
+  write crm-[:Company]-> { Name: "Acme" }
+  return listed
+}
+
+listen to manual-[:Invocations]-> fire both
+`;
+
+  test('loadInstalledModules loads the component and leaves the Node module, which nodeModulesIn names for startInstalledNodeModule', async () => {
+    const at = nodeProject({ installEntry: '', startFile: '' });
+    const state = join(at.scratch, 'crm.json');
+    nodeProject({ project: at, installEntry: crmEntry(state), startFile: crmStart(join(at.scratch, 'pid')) });
+    withKeeper(at);
+    const loaded = await loadInstalledModules(join(at.project, 'lf-modules'));
+    expect(loaded.map((each) => each.package)).toEqual([KEEPER]);
+    const names = await nodeModulesIn(join(at.project, 'lf-modules'));
+    expect(names).toEqual(['@acme/crm']);
+    const crm = await start({ project: at.project, name: '@acme/crm' });
+    const keeper = loaded[0];
+    if (keeper === undefined || !('module' in keeper)) throw new Error('the keeper is not an adapter');
+    const host = createEmbeddedHost({ modules: [keeper, crm.module], moduleHost: () => ({ log: SILENT }) });
+    await host.connect('acme', { name: 'north', module: crm.module.module, credential: { token: 'dev-token' } });
+    await host.connect('acme', { name: 'k1', module: keeper.module, credential: { token: 'one' } });
+    expect(await host.save('acme', { name: 'both', source: BOTH })).toEqual({ saved: true, listens: 1 });
+    const [ran] = await host.run('acme', { program: 'both' });
+    expect(ran?.outcome).toMatchObject({ ok: true, parked: false });
+    expect(stateIn(state)).toMatchObject({ companies: [{ fields: { Name: 'Acme' } }] });
+  });
+
+  test('a Node module held in a role is still refused, saying so', async () => {
+    const at = { project: freshFolder(), scratch: freshFolder() };
+    nodeProject({ project: at, name: 'ocr=@acme/crm', installEntry: crmEntry(join(at.scratch, 'crm.json')), startFile: '' });
+    withKeeper(at);
+    await expect(loadInstalledModules(join(at.project, 'lf-modules'))).rejects.toMatchObject({
+      code: 'MODULE_KIND_NOT_INSTALLABLE',
+      message: `ocr=@acme/crm 1.0.0 runs as a Node process (runs: node, npm package ${PACKAGE}). @listen-fire/embed does not start a Node module that fills a role. (MODULE_KIND_NOT_INSTALLABLE)`,
+    });
+  });
+
+  test("a Node module whose folder does not match the lock is refused, as every entry's file is checked", async () => {
+    const at = nodeProject({ installEntry: '', startFile: '' });
+    nodeProject({ project: at, installEntry: crmEntry(join(at.scratch, 'crm.json')), startFile: '' });
+    withKeeper(at);
+    rmSync(join(at.project, 'lf-modules/@acme/crm/node_modules/.package-lock.json'));
+    await expect(loadInstalledModules(join(at.project, 'lf-modules'))).rejects.toMatchObject({ code: 'NODE_MODULE_NOT_INSTALLED_HERE' });
+  });
 });

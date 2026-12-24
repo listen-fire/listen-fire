@@ -18,6 +18,7 @@ import { loadRoleBytes } from 'module-kit/component_role_host';
 
 import type { PackagedModule } from '.';
 import type { PackagedPlugin } from './plugins';
+import { checkNodeStart } from './node_module';
 import { packagedRole, type PackagedRole } from './roles';
 
 import {
@@ -104,15 +105,37 @@ export interface RoleChoice {
 
 /** Every module `listen-fire install` placed, ready for `createEmbeddedHost`, in byte order of names: an adapter
  *  module, a plugin module that offers functions, and a module that fills the models, judge, files or OCR role. The
- *  first refused module throws before any component loads, and each is loaded from the bytes that were checked. */
+ *  first refused module throws before any component loads, and each is loaded from the bytes that were checked.
+ *  A Node module that fills no role is left for `startInstalledNodeModule` (`nodeModulesIn` names each): it is
+ *  checked as its start checks it, and nothing of it runs. A Node module held in a role is refused. */
 export async function loadInstalledModules(folder: string, options: InstalledLoading = {}): Promise<Array<PackagedModule | PackagedPlugin | PackagedRole>> {
   const verdicts = await verifyInstalled(folder);
+  const project = dirname(resolve(folder));
+  const left = new Set(await nodeModulesIn(folder));
   const ready: VerifiedModule[] = [];
-  for (const verdict of verdicts.values()) {
+  for (const [name, verdict] of verdicts) {
+    if (left.has(name)) {
+      await checkNodeStart({ project, name });
+      continue;
+    }
     if ('refused' in verdict) throw verdict.refused;
     ready.push(verdict.ready);
   }
   return loadReady(ready, options);
+}
+
+/** The names lf.lock in the project of `folder` (its lf-modules folder) holds a Node module under that fills no role,
+ *  in byte order: each is started with `startInstalledNodeModule({ project, name })`, and `loadInstalledModules` leaves it. */
+export async function nodeModulesIn(folder: string): Promise<string[]> {
+  const absolute = resolve(folder);
+  if (basename(absolute) !== MODULES_FOLDER) {
+    throw new InstalledModuleRefused({
+      code: 'MODULES_FOLDER_INVALID',
+      text: `${shown(absolute)} is not an lf-modules folder. Pass the lf-modules folder that listen-fire install wrote, such as ./lf-modules.`,
+    });
+  }
+  const lock = readLock(await readLockBytes({ project: dirname(absolute), modulesFolder: absolute }));
+  return lock.modules.filter((locked) => locked.runs === 'node' && locked.role === undefined).map((locked) => locked.name);
 }
 
 /** Loads entries that `verifyLockEntry` or `verifyInstalled` answered ready, as `loadInstalledModules` loads what it checked: the roles are chosen first, then each component loads from the bytes that were checked. */

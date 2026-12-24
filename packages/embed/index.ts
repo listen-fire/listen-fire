@@ -171,6 +171,7 @@ export {
   loadInstalledModules,
   loadVerifiedModules,
   lockEntryText,
+  nodeModulesIn,
   verifyLockEntry,
   type InstalledLoading,
   type InstalledRefusalCode,
