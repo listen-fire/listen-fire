@@ -46,6 +46,29 @@ const crmStart = (pidFile: string): string => `require('node:fs').writeFileSync(
 import(${JSON.stringify(pathToFileURL(CRM).href)});
 `;
 
+/** The start file: it notes each pid it runs as and each start, then runs the fake CRM in this process; the CRM
+ *  declares no poll or webhook of its own, so what the manifest it answers gains is `declared`, with `listed`
+ *  among its methods. */
+const crmStartDeclaring = (input: { pids: string; declared?: Record<string, unknown>; listed?: string[] }): string => `const http = require('node:http'); const fs = require('node:fs');
+fs.appendFileSync(${JSON.stringify(input.pids)}, process.pid + '\\n');
+const serve = http.createServer;
+http.createServer = (handler) => serve((req, res) => {
+  let body = '';
+  req.on('data', (chunk) => (body += chunk));
+  const end = res.end.bind(res);
+  res.end = (chunk) => {
+    if (JSON.parse(body).method !== 'manifest') return end(chunk);
+    const answer = JSON.parse(chunk);
+    Object.assign(answer.result, ${JSON.stringify(input.declared ?? {})});
+    answer.result.methods.push(...${JSON.stringify(input.listed ?? [])});
+    return end(JSON.stringify(answer));
+  };
+  handler(req, res);
+});
+require('node:module').syncBuiltinESMExports();
+import(${JSON.stringify(pathToFileURL(CRM).href)});
+`;
+
 /** An adapter install entry that runs the start file, is sent the connection's `token` as its bearer (as the tool's
  *  test entry is), keeps the CRM's state at `state`, with `more` lines after it. */
 const crmEntry = (state: string, more = ''): string =>
@@ -482,6 +505,61 @@ test('a module whose manifest declares periodic tasks is refused at its start, a
     message: '@acme/crm declares periodic tasks (periodic: sweep), which @listen-fire/embed does not yet serve to a Node module it starts. It was not started. (NODE_MODULE_NOT_SERVED)',
   });
   expect(gone(pidIn(pidFile))).toBe(true);
+});
+
+test('two calls that arrive together after the process ended start it once, and no process is left behind', async () => {
+  const at = nodeProject({ installEntry: '', startFile: '' });
+  const pids = join(at.scratch, 'pids');
+  nodeProject({ project: at, installEntry: crmEntry(join(at.scratch, 'crm.json')), startFile: crmStartDeclaring({ pids }) });
+  const crm = await start({ project: at.project, name: '@acme/crm' });
+  expect(await runMake(crm)).toMatchObject({ ok: true });
+  const [first] = readFileSync(pids, 'utf8').trim().split('\n').map(Number);
+  if (first === undefined) throw new Error('the first process noted no pid');
+  process.kill(first, 'SIGKILL');
+  await until(() => gone(first));
+  const together = await Promise.all([runMake(crm), runMake(crm)]);
+  expect(together).toMatchObject([{ ok: true }, { ok: true }]);
+  const noted = readFileSync(pids, 'utf8').trim().split('\n').map(Number);
+  expect(noted).toHaveLength(2);
+  await crm.stop();
+  for (const pid of noted) expect(gone(pid)).toBe(true);
+});
+
+test("two connections of one started module, used at once, each send their own settings with every call", async () => {
+  const at = nodeProject({ installEntry: '', startFile: '' });
+  const state = join(at.scratch, 'crm.json');
+  const declared = JSON.stringify([{ name: 'refused_write_wait_seconds' }, { name: 'region', optional: true }]);
+  nodeProject({ project: at, installEntry: crmEntry(state, `  ACME_CRM_SETTINGS: ${JSON.stringify(declared)}\n`), startFile: crmStart(join(at.scratch, 'pid')) });
+  const crm = await start({ project: at.project, name: '@acme/crm' });
+  const outcomes = await Promise.all([
+    runMake(crm, {}, { refused_write_wait_seconds: '0', region: 'eu' }),
+    runMake(crm, {}, { refused_write_wait_seconds: '7', region: 'us' }),
+  ]);
+  expect(outcomes).toMatchObject([{ ok: true }, { ok: true }]);
+  const sent: unknown = stateIn(state);
+  expect(sent).toMatchObject({ settingsSent: expect.arrayContaining([{ refused_write_wait_seconds: '0', region: 'eu' }, { refused_write_wait_seconds: '7', region: 'us' }]) });
+  expect(Reflect.get(Object(sent), 'settingsSent')).toHaveLength(2);
+});
+
+test('a module whose manifest declares a poll is refused at its start, and its process is stopped', async () => {
+  const at = nodeProject({ installEntry: '', startFile: '' });
+  const pids = join(at.scratch, 'pids');
+  nodeProject({ project: at, installEntry: crmEntry(join(at.scratch, 'crm.json')), startFile: crmStartDeclaring({ pids, declared: { poll: { intervalSeconds: 300 } }, listed: ['poll'] }) });
+  await expect(start({ project: at.project, name: '@acme/crm' })).rejects.toMatchObject({
+    code: 'NODE_MODULE_NOT_SERVED',
+    message: '@acme/crm declares a poll (poll), which @listen-fire/embed does not yet serve to a Node module it starts. It was not started. (NODE_MODULE_NOT_SERVED)',
+  });
+  for (const pid of readFileSync(pids, 'utf8').trim().split('\n').map(Number)) expect(gone(pid)).toBe(true);
+});
+
+test("a module whose manifest declares a webhook is started, not refused, and its other calls work", async () => {
+  const at = nodeProject({ installEntry: '', startFile: '' });
+  const state = join(at.scratch, 'crm.json');
+  const inbound = { providerKey: 'acme', scheme: 'attio', signatureHeaders: ['attio-signature'] };
+  nodeProject({ project: at, installEntry: crmEntry(state), startFile: crmStartDeclaring({ pids: join(at.scratch, 'pids'), declared: { inbound } }) });
+  const crm = await start({ project: at.project, name: '@acme/crm' });
+  expect(await runMake(crm)).toMatchObject({ ok: true, parked: false });
+  expect(stateIn(state)).toMatchObject({ companies: [{ fields: { Name: 'Acme' } }] });
 });
 
 test('a call deadline that cannot be waited is refused before anything runs', async () => {
