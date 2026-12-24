@@ -580,6 +580,7 @@ limits: {
 - `costCapMicrodollars` is the most a run may spend on model calls and priced plugins. Once it is reached, the engine makes no further priced call: the run stops there, parked, and `tick` doesn't continue it. One call already under way can go over by its own cost. There is no cap unless you set one.
 - `maxSegmentSeconds` is how long one segment of a run, the part between two waits, may take, including the time your modules take (default 900, or `MOVEMENT_MAX_SEGMENT_SECONDS`). The host keeps this clock, since the engine reads none. Past it, the calls already under way finish, nothing more is asked, and the run fails with `MOVENG_LIMIT_WALL_CLOCK`.
 - Your modules' own calls aren't priced. A module that pays for a service counts against the cap only if it reports the cost.
+- A model ask a module makes is missed by the cap when the module's call then fails or times out, or when the ask is made outside a step; [the models slot](contracts/models-slot.md) says which.
 
 [run-limits.md](contracts/run-limits.md) has the full table.
 
