@@ -243,24 +243,28 @@ fn holder(value: &str, more: &str, unions: &str, written: &str) -> Result<Catalo
 fn a_record_field_of_a_type_the_catalog_does_not_describe_is_refused_at_load() {
     let money = r#"{"kind":"record","position":{"kind":"position","position":"tblMoney"}}"#;
     let refused = holder(money, "", "{}", r#"{"Name":"text"}"#).expect_err("a field holding an undescribed type");
-    assert_eq!(refused, r#"adapters.crm.schemas[""] type Deal: its field Value holds a record of type tblMoney, which the catalog does not describe: describe the type"#);
+    assert_eq!(refused, format!(r#"adapters.crm.schemas[""]: the module crm describes type Deal, whose field Value holds a record of type tblMoney, which the catalog does not describe: {LIST_IT}"#));
     let written = holder("\"text\"", "", "{}", &format!(r#"{{"Name":"text","Value":{money}}}"#)).expect_err("a written field holding an undescribed type");
-    assert_eq!(written, r#"adapters.crm.schemas[""] type Deal written: its field Value holds a record of type tblMoney, which the catalog does not describe: describe the type"#);
+    assert_eq!(written, format!(r#"adapters.crm.schemas[""]: the module crm describes the write of type Deal, whose field Value holds a record of type tblMoney, which the catalog does not describe: {LIST_IT}"#));
     let listed = holder(&format!(r#"{{"kind":"maybeAbsent","of":{{"kind":"list","of":{money}}}}}"#), "", "{}", r#"{"Name":"text"}"#).expect_err("a list of them");
     assert!(listed.contains("its field Value holds a record of type tblMoney"), "{listed}");
     let described = holder(money, MONEY_TYPE, "{}", &format!(r#"{{"Name":"text","Value":{money}}}"#));
     assert!(described.is_ok(), "{described:?}");
 }
 
+/// What the module's author is told to do about a type it holds and never describes.
+const LIST_IT: &str = "its author lists the type among the module's entry points (marked not readable where no program reads it), so it is described; a catalog built by hand describes it among its types";
+
 /// A record of a union is refused likewise when the union, or one of its
-/// members, is not described.
+/// members, is not described. The union is shown by the name the catalog
+/// gives it, where it gives one.
 #[test]
 fn a_record_field_of_a_union_with_a_member_the_catalog_does_not_describe_is_refused_at_load() {
     let either = r#"{"kind":"record","position":{"kind":"union","union":"priced"}}"#;
-    let member = holder(either, MONEY_TYPE, r#"{"priced":["tblMoney","gone"]}"#, r#"{"Name":"text"}"#).expect_err("a missing member");
-    assert_eq!(member, r#"adapters.crm.schemas[""] type Deal: its field Value holds a record of the union priced, whose member gone the catalog does not describe: describe the type"#);
+    let member = holder(either, MONEY_TYPE, r#"{"priced":["tblMoney","gone"]},"unionDisplayNames":{"priced":"money | gone"}"#, r#"{"Name":"text"}"#).expect_err("a missing member");
+    assert_eq!(member, format!(r#"adapters.crm.schemas[""]: the module crm describes type Deal, whose field Value holds a record of the union money | gone, whose member gone the catalog does not describe: {LIST_IT}"#));
     let union = holder(either, MONEY_TYPE, "{}", r#"{"Name":"text"}"#).expect_err("a missing union");
-    assert_eq!(union, r#"adapters.crm.schemas[""] type Deal: its field Value holds a record of the union priced, which the catalog does not describe: describe the union"#);
+    assert_eq!(union, r#"adapters.crm.schemas[""]: the module crm describes type Deal, whose field Value holds a record of the union priced, which the catalog does not describe: describe the union"#);
     let described = holder(either, MONEY_TYPE, r#"{"priced":["tblMoney"]}"#, r#"{"Name":"text"}"#);
     assert!(described.is_ok(), "{described:?}");
 }

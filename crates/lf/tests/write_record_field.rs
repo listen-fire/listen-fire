@@ -132,6 +132,20 @@ impl Project {
         let catalog: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
         catalog["adapters"]["deals"].to_string()
     }
+
+    /// What `listen-fire check` and `listen-fire run` of a clean program say
+    /// when they stop: each exit code and error.
+    fn stopped(&self) -> Vec<(Option<i32>, String)> {
+        std::fs::write(self.0.join("movements/m.mvt"), "import { deals } from adapters\nd = connect deals\n\nlisten to manual-[:Invocations]-> fire m\n\nfunction m() {\n  x = d-[:Deal]->\n}\n").unwrap();
+        [&["check", "--json"][..], &["run", "m", "--dry-run", "--json"][..]]
+            .iter()
+            .map(|args| {
+                let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(*args).current_dir(&self.0).output().unwrap();
+                let said: Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+                (out.status.code(), said["error"].as_str().map_or_else(|| String::from_utf8_lossy(&out.stdout).into_owned(), String::from))
+            })
+            .collect()
+    }
 }
 
 impl Drop for Project {
@@ -207,4 +221,21 @@ fn a_type_held_only_by_a_record_field_is_named_and_listed_as_on_0_18_1() {
         }
     }
     assert!(differ.is_empty(), "{}\n{}", differ.join("\n"), held.catalog());
+}
+
+/// A module whose deal's `Value` holds a `money` it never lists cannot have
+/// `money` described, so a value written there could be anything. The
+/// catalog is refused where it loads, as its other faults are: the check
+/// and the run of the whole project stop, as they do for a module whose
+/// record field names no type. The refusal names the module, the type and
+/// the field, and says what the module's author does.
+#[test]
+fn a_record_field_of_a_type_the_module_never_lists_stops_the_project_as_the_catalog_s_other_faults_do() {
+    let unlisted = Project::new(serve(Deals { money_unlisted: true, ..Deals::default() })).stopped();
+    let said = r#"the catalog does not load: adapters.deals.schemas[""]: the module deals describes type Deal, whose field Value holds a record of type money, which the catalog does not describe: its author lists the type among the module's entry points (marked not readable where no program reads it), so it is described; a catalog built by hand describes it among its types"#;
+    assert_eq!(unlisted[0], (Some(1), said.to_string()));
+    let unnamed = Project::new(serve(Deals { value_names_no_type: true, ..Deals::default() })).stopped();
+    assert!(unnamed[0].1.contains("declares no 'record.typeId'"), "{unnamed:?}");
+    // The run stops before it starts, the catalog unread, either way.
+    assert_eq!([unlisted[0].0, unlisted[1].0, unnamed[0].0, unnamed[1].0], [Some(1); 4], "{unlisted:?} {unnamed:?}");
 }
