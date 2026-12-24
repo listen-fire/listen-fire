@@ -42,6 +42,7 @@ use movement_parser::lowering::expression::{Expression, ListElement, ObjectMembe
 use crate::json::{Js, Obj};
 use crate::member_walk::{Walk, Walker};
 use crate::obj;
+use crate::schema::one_type_per_id;
 use crate::secrets::{Construction, construction_of};
 
 /// One hop chain the program walks from a constructed instance
@@ -572,7 +573,7 @@ pub async fn refine_instance_schema<W: Walk>(schema: Js, chains: &[&InstanceChai
     if chains.is_empty() {
         return Ok(Js::Obj(schema));
     }
-    let mut refining = Grafting { input, schema, attempted: HashSet::new(), grafted: IndexMap::new() };
+    let mut refining = Grafting { input, schema, attempted: HashSet::new(), grafted: IndexMap::new(), landed: IndexMap::new() };
     // What the connection holds before any walk: a name only members hold is
     // searched among them all, so a walk grafted earlier cannot decide it.
     let unwalked = refining.clone_positions();
@@ -612,6 +613,9 @@ struct Grafting<'a, 'i, 'w, W> {
     attempted: HashSet<String>,
     /// The refined positions this pass grafted, each with the member type it lands.
     grafted: IndexMap<String, String>,
+    /// Each node a grafted member's edges landed on, by its key: the member
+    /// it landed from and what the module described there.
+    landed: IndexMap<String, (String, Js)>,
 }
 
 impl<W: Walk> Grafting<'_, '_, '_, W> {
@@ -736,6 +740,9 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         for (target, landing) in projected.landings {
             positions_mut(&mut self.schema).insert(target, landing);
         }
+        for (target, landing) in landings {
+            self.landed.entry(target).or_insert_with(|| (selected.to_string(), landing));
+        }
         for (target, shape) in projected.create_shapes {
             self.entry("createShapes").entry(target).or_insert(shape);
         }
@@ -785,20 +792,31 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
     /// for, each walked to along the path the hop before it handed over, by
     /// the name its edge targets; and on from each landing the same way, so
     /// a landing's own edges land too (a table's changes, and the row each
-    /// change holds).
+    /// change holds). A node another member already landed on under the
+    /// same key is that one type only where the module describes it alike:
+    /// two descriptions under one key are refused, as the catalog refuses two
+    /// entries under one id, since keeping either would check a program
+    /// against the other's fields.
     async fn landings_of(&self, member: &str, descriptor: &Js) -> Result<Vec<(String, Js)>, String> {
         let mut landings: Vec<(String, Js)> = Vec::new();
         let mut to_walk: Vec<(String, Js)> = vec![(member.to_string(), descriptor.clone())];
         while let Some((from, descriptor)) = to_walk.pop() {
             for reference in descriptor.get("references").and_then(Js::as_array).unwrap_or_default() {
                 let Some(target) = reference.get("targetTypeId").and_then(Js::as_str) else { continue };
-                if self.position(target).is_some() || landings.iter().any(|(t, _)| t == target) {
+                let earlier = self.landed.get(target);
+                if (self.position(target).is_some() && earlier.is_none()) || landings.iter().any(|(t, _)| t == target) {
                     continue;
                 }
-                if let Some(landing) = self.input.walker.describe_member_landing(&from, target).await? {
-                    landings.push((target.to_string(), landing.clone()));
-                    to_walk.push((target.to_string(), landing));
+                let Some(landing) = self.input.walker.describe_member_landing(&from, target).await? else { continue };
+                if let Some((holder, earlier)) = earlier {
+                    if let Some(why) = one_type_per_id(&[earlier.clone(), landing.clone()]) {
+                        let walker = self.input.walker;
+                        return Err(format!("{} and {} each hold a type '{}', and the module {why}", walker.label_of(holder), walker.label_of(member), shown(target, &landing)));
+                    }
+                    continue;
                 }
+                landings.push((target.to_string(), landing.clone()));
+                to_walk.push((target.to_string(), landing));
             }
         }
         Ok(landings)
@@ -1146,6 +1164,7 @@ mod tests {
             Ok(answer)
         }
     }
+
 
     /// The member a WHERE selects is told apart from the type's other
     /// members by the stamp its records carry, the member type's id, so the
