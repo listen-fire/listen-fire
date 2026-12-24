@@ -58,8 +58,9 @@ impl<'a, W: Walk> Walker<'a, W> {
     }
 
     /// `filePaths`: every hop teaches the paths on from it. A named edge's
-    /// node is known by its `targetTypeId`; a polymorphic edge's member by
-    /// the label the module minted onto it.
+    /// node is known by its `targetTypeId`; a polymorphic edge's labelled
+    /// member by the key the module hands it over under, since two members
+    /// may show one label (two bases both called `Ops`).
     fn file_paths(&self, hop: &Js) {
         let Some(Js::Obj(positions)) = hop.get("targetPositions") else { return };
         let references = hop.get("descriptor").and_then(|d| d.get("references")).and_then(Js::as_array).unwrap_or_default();
@@ -68,10 +69,16 @@ impl<'a, W: Walk> Walker<'a, W> {
         };
         let mut paths = self.paths.borrow_mut();
         for (field_id, position) in positions {
-            if let Some(name) = target_of(field_id).or_else(|| position_label(position)) {
-                paths.insert(name.to_string(), position.clone());
+            if let Some(key) = target_of(field_id).or_else(|| position_label(position).map(|_| field_id.as_str())) {
+                paths.insert(key.to_string(), position.clone());
             }
         }
+    }
+
+    /// What the member the walk files under `key` shows an author: its
+    /// label, else the key.
+    pub(crate) fn label_of(&self, key: &str) -> String {
+        self.paths.borrow().get(key).and_then(position_label).unwrap_or(key).to_string()
     }
 
     /// `membersOf`: the members of kind `record_type` the walk has been

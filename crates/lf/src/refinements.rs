@@ -679,8 +679,8 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
             Selection::Selected { member, by } => (member, by),
             Selection::NotPolymorphic | Selection::Undecidable | Selection::Several => return Ok(None),
             Selection::NoMatch => {
-                let names = members.iter().map(|(name, _)| name.as_str());
-                self.entry("unselected").insert(key, Js::strings(names));
+                let labels: Vec<String> = members.iter().map(|(member, _)| self.input.walker.label_of(member)).collect();
+                self.entry("unselected").insert(key, Js::strings(labels.iter().map(String::as_str)));
                 return Ok(None);
             }
         };
@@ -695,9 +695,12 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
 
     /// `selected`, a member of `type_name`, grafted as its refined position
     /// with the nodes its edges land on, once however many selections or
-    /// names reach it. `synthetic` names it to the projection.
+    /// names reach it. `synthetic` names it to the projection. It is keyed
+    /// by the member's own key, so two members of one label are two
+    /// positions, and shows the member's label.
     async fn graft_member(&mut self, type_name: &str, selected: &str, synthetic: &str) -> Result<Option<String>, String> {
         let refined_name = format!("{type_name} \"{selected}\"");
+        let refined_shown = format!("{type_name} \"{}\"", self.input.walker.label_of(selected));
         if self.grafted.contains_key(&refined_name) {
             return Ok(Some(refined_name));
         }
@@ -707,7 +710,7 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         let Some(descriptor) = self.input.walker.describe_member(selected).await? else { return Ok(None) };
         let member_type = descriptor.get("displayName").and_then(Js::as_str).unwrap_or_default().to_string();
         let landings = self.landings_of(selected, &descriptor).await?;
-        let projected = project_refined(self.input, &Refined { name: &refined_name, synthetic: &format!("{type_name}::{synthetic}"), descriptor: &descriptor, landings: &landings })?;
+        let projected = project_refined(self.input, &Refined { shown: &refined_shown, synthetic: &format!("{type_name}::{synthetic}"), descriptor: &descriptor, landings: &landings })?;
         let Some(Js::Obj(mut position)) = projected.position else { return Ok(None) };
         // The member is still one of the type, and the WHERE that picked it
         // ranges over the type: the type's own fields are read as the type
@@ -807,7 +810,8 @@ fn positions_mut(schema: &mut Obj) -> &mut Obj {
 
 /// A walked member to project, and the nodes its edges land on.
 struct Refined<'a> {
-    name: &'a str,
+    /// What the refined position shows: its type and its member's label.
+    shown: &'a str,
     synthetic: &'a str,
     descriptor: &'a Js,
     landings: &'a [(String, Js)],
@@ -826,7 +830,7 @@ struct Projected {
 fn project_refined<W>(input: &Refining<'_, '_, W>, refined: &Refined) -> Result<Projected, String> {
     let entry = |type_id: &str, name: &str| Js::Obj(obj! { "typeId" => Js::str(type_id), "displayName" => Js::str(name), "readable" => Js::Bool(true), "writable" => Js::Bool(false) });
     let mut entries = input.entries.to_vec();
-    entries.push(entry(refined.synthetic, refined.name));
+    entries.push(entry(refined.synthetic, refined.shown));
     let mut descriptors: IndexMap<String, Js> = [(refined.synthetic.to_string(), refined.descriptor.clone())].into_iter().collect();
     for (target, descriptor) in refined.landings {
         entries.push(entry(target, shown(target, descriptor)));
@@ -844,9 +848,9 @@ fn project_refined<W>(input: &Refining<'_, '_, W>, refined: &Refined) -> Result<
         lazily_walked: false,
     });
     let of = |map: &str, name: &str| projected.schema.get(map).and_then(|m| m.get(name)).cloned();
-    // The projection keys the member by its synthetic id, showing its refined
-    // name; it is grafted under that name, so a message about a type it holds
-    // can say which member holds it.
+    // The projection keys the member by its synthetic id, showing its type
+    // and label; it is grafted under the member's key, and a message about a
+    // type it holds can say which member holds it.
     Ok(Projected {
         position: of("positions", refined.synthetic),
         landings: refined.landings.iter().filter_map(|(target, _)| Some((target.clone(), of("positions", target)?))).collect(),
@@ -1126,7 +1130,9 @@ mod tests {
         let source = program(&format!("{SELECT}\n  write sheet-[:Companies]-> {{ Name: \"Acme\" }}"));
         let (schema, asked) = refined(&source);
         let refinements = map(&schema, "refinements");
-        assert_eq!(refinements.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), [r#"Spreadsheet "Pipeline Sheet""#]);
+        assert_eq!(refinements.iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), [r#"Spreadsheet "sh1""#], "keyed by the member's own key");
+        let shown = schema.get("positions").and_then(|p| p.get(r#"Spreadsheet "sh1""#)).and_then(|p| p.get("displayName")).map(Js::to_json);
+        assert_eq!(shown.as_deref(), Some(r#""Spreadsheet \"Pipeline Sheet\"""#), "shown by its label");
         assert_eq!(map(&schema, "selectedMembers").iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["Sheet — Pipeline Sheet"], "the TYPE the member lands, not its addressing name");
         assert_eq!(schema.get("narrowBy").map(Js::to_json).as_deref(), Some(r#"{"Spreadsheet":["Title","Owner"]}"#));
         // The root, the selected sheet, its one table: never the sheet it did not select.
@@ -1181,7 +1187,7 @@ mod tests {
             let (schema, _) = refined(&source);
             let mut found: Vec<String> = map(&schema, "refinements").into_iter().map(|(_, v)| v).collect();
             found.sort();
-            assert_eq!(found, [r#"Spreadsheet "Other Sheet""#, r#"Spreadsheet "Pipeline Sheet""#], "{write}");
+            assert_eq!(found, [r#"Spreadsheet "sh1""#, r#"Spreadsheet "sh2""#], "{write}");
         }
     }
 
@@ -1223,16 +1229,16 @@ mod tests {
     #[test]
     fn a_conjunction_a_field_that_names_no_type_and_a_second_spelling_each_narrow() {
         for (where_, sheet) in [
-            ("x.Title == \"Pipeline Sheet\" AND x.Owner == \"ops\"", "Pipeline Sheet"),
-            ("x.Owner == \"sales\"", "Other Sheet"),
-            ("x.Title == \"Pipeline Sheet\" AND x.Rows >= 5", "Pipeline Sheet"),
+            ("x.Title == \"Pipeline Sheet\" AND x.Owner == \"ops\"", "sh1"),
+            ("x.Owner == \"sales\"", "sh2"),
+            ("x.Title == \"Pipeline Sheet\" AND x.Rows >= 5", "sh1"),
         ] {
             let (schema, _) = refined(&program(&format!("  y = s-[x:Spreadsheet WHERE {where_}]->")));
             assert_eq!(map(&schema, "refinements").iter().map(|(_, v)| v.clone()).collect::<Vec<_>>(), [format!("Spreadsheet \"{sheet}\"")], "{where_}");
         }
         let (schema, asked) = refined(&program("  a = s-[x:Spreadsheet WHERE x.Title == \"Pipeline Sheet\"]->\n  b = s-[x:Spreadsheet WHERE \"Pipeline Sheet\" == x.Title]->"));
         assert_eq!(map(&schema, "refinements").len(), 2, "two keys");
-        assert!(map(&schema, "refinements").iter().all(|(_, v)| v == r#"Spreadsheet "Pipeline Sheet""#), "one position");
+        assert!(map(&schema, "refinements").iter().all(|(_, v)| v == r#"Spreadsheet "sh1""#), "one position");
         assert_eq!(asked.iter().filter(|a| a.starts_with("Spreadsheet:")).count(), 1, "one walk");
     }
 
@@ -1302,7 +1308,7 @@ mod tests {
         let source = "import { sheets } from adapters\ns = connect sheets\n\nfunction g(n: <s-[:`Company Note`]->>) {\n  return n.Text\n}\n";
         let (schema, asked) = refined(source);
         assert_eq!(checked(&schema, source), Vec::<(String, String)>::new(), "{}", schema.to_json());
-        assert!(schema.get("positions").and_then(|p| p.get("Spreadsheet \"Pipeline Sheet\"")).is_some(), "{}", schema.to_json());
+        assert!(schema.get("positions").and_then(|p| p.get("Spreadsheet \"sh1\"")).is_some(), "{}", schema.to_json());
         assert_eq!(map(&schema, "refinements"), Vec::<(String, String)>::new(), "no WHERE selected it");
         assert_eq!(asked, ["meta:", "Spreadsheet:sh1", "Table:tblC", "Note:tblC", "Person:p1", "Spreadsheet:sh2", "Table:tblD"]);
         let misspelled = source.replace("n.Text", "n.Txt");
