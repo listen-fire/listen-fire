@@ -1139,6 +1139,16 @@ mod tests {
         assert_eq!(map(&schema, "refinements").iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), [r#"tblSheet "sh1""#], "{}", schema.to_json());
     }
 
+    /// An author reads a narrowed member by the name its type shows and the
+    /// member's label, never by the type's key.
+    #[test]
+    fn a_narrowed_member_shows_its_types_name_and_its_label() {
+        let source = program(&format!("{SELECT}\n  return sheet.Nope"));
+        let schema = refined_keyed(&source);
+        let shown = schema.get("positions").and_then(|p| p.get(r#"tblSheet "sh1""#)).and_then(|p| p.get("displayName")).and_then(Js::as_str).map(str::to_string);
+        assert_eq!(shown.as_deref(), Some(r#"Spreadsheet "Pipeline Sheet""#), "{}", schema.to_json());
+    }
+
     /// The members the root hands over are read as the types their stamps
     /// name when a name only they hold is searched.
     #[test]
