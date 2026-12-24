@@ -1166,6 +1166,51 @@ mod tests {
     }
 
 
+    /// The clashing workspace with each sheet's `Deals` keyed `Deals`, the
+    /// id its name is, as a module gives a table its name for its id.
+    struct OneId(Sheets);
+
+    impl Walk for OneId {
+        async fn edges_from(&self, position: &Js, cursor: Option<&Js>) -> Result<Js, String> {
+            let one_id = |at: &mut Obj, key: &str| {
+                if matches!(at.get(key).and_then(Js::as_str), Some("tblE" | "tblD")) {
+                    at.insert(key.into(), Js::str("Deals"));
+                }
+            };
+            let mut answer = self.0.edges_from(position, cursor).await?;
+            if let Js::Obj(answer) = &mut answer
+                && let Some(Js::Obj(descriptor)) = answer.get_mut("descriptor")
+            {
+                one_id(descriptor, "typeId");
+                if let Some(Js::Arr(references)) = descriptor.get_mut("references") {
+                    for reference in references {
+                        if let Js::Obj(reference) = reference {
+                            one_id(reference, "targetTypeId");
+                        }
+                    }
+                }
+            }
+            Ok(answer)
+        }
+    }
+
+    /// The review's C1 beside the review's I1: the name both sheets hold,
+    /// with keys equal to names, is refused naming both sheets, whether it
+    /// is named alone or two walks each reach one sheet's `Deals`.
+    #[test]
+    fn two_sheets_whose_deals_the_module_gives_one_id_are_refused_naming_both() {
+        let header = "import { sheets } from adapters\ns = connect sheets\n\n";
+        let named = format!("{header}function score(d: <s-[:Deals]->>) {{\n  return d.Stage\n}}\n");
+        let walked = program(&format!("  p = {PIPELINE_DEALS} {{ return d.Stage }}\n  o = {OTHER_DEALS} {{ return e.Amount }}"));
+        for source in [named, walked] {
+            let walk = OneId(Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: true, same_titles: false });
+            let walker = Walker::new(&walk, "sheets");
+            let found = chains(&source);
+            let refused = block_on(refine_instance_schema(schema(), &found.iter().collect::<Vec<_>>(), &Refining { adapter: "sheets", entries: &[], walker: &walker })).unwrap_err();
+            assert!(refused.contains("Pipeline Sheet and Other Sheet each hold a type 'Deals', and the module lists two different types under the id 'Deals'"), "{source}: {refused}");
+        }
+    }
+
     /// The member a WHERE selects is told apart from the type's other
     /// members by the stamp its records carry, the member type's id, so the
     /// schema files that id, not the name it shows.
