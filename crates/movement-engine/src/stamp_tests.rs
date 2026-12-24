@@ -354,3 +354,14 @@ fn a_field_type_borrowed_by_path_is_found_by_the_name_its_type_shows() {
     assert!(ran.completed(), "{}", ran.done);
     assert_eq!(ran.sent("createRecord")[0]["fields"]["Text"], json!("Seed, Series A"), "{}", ran.done);
 }
+
+/// A root write's explicit type is read as the checker reads it, among the
+/// types the collection lands on, and the module is handed the key: the
+/// notes type is keyed `note` and shows `Note`.
+#[test]
+fn a_root_writes_explicit_type_is_sent_to_the_module_as_the_key_it_stands_for() {
+    let ran = run(&catalog(&[deals("tblA", Some("Deals"))], "tblA"), "tblA", "  write crm0-[:Notes]-><Note> { Text: \"x\" }\n", None);
+    assert!(ran.completed(), "{}", ran.done);
+    let created: Vec<&Json> = ran.sent("createRecord").iter().map(|args| &args["recordType"]).collect();
+    assert_eq!(created, [&json!("note")], "{}", ran.done);
+}
