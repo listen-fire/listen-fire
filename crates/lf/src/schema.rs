@@ -365,6 +365,19 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
     let mut refusals = Obj::new();
     let mut writable_targets: IndexSet<String> = IndexSet::new();
     let mut type_id_by_name: HashMap<String, String> = HashMap::new();
+    // A type a record field holds is described, even one marked not
+    // readable, so a value written to the field can be held to it. A
+    // position gives it no collection: nothing walks to, lists or listens on
+    // it that could not before. By the name the field's position is written
+    // with, as a record field's type is projected.
+    let held_names: HashSet<String> = input
+        .descriptors
+        .values()
+        .flat_map(|descriptor| items(descriptor.get("fields")))
+        .filter(|field| field.get("kind").and_then(Js::as_str) == Some("record"))
+        .filter_map(|field| field.get("record")?.get("typeId").and_then(Js::as_str))
+        .map(|type_id| display_of(type_id).unwrap_or_else(|| type_id.to_string()))
+        .collect();
 
     for entry in input.entries.iter().chain(input.reached) {
         let name = key(entry.get("displayName"));
@@ -381,7 +394,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
 
         let readable = truthy(entry.get("readable"));
         let listenable = Js::is_true(entry.get("listenable"));
-        let positioned = readable || listenable || Js::is_true(entry.get("fires")) || edge_target_names.contains(&name);
+        let positioned = readable || listenable || Js::is_true(entry.get("fires")) || edge_target_names.contains(&name) || held_names.contains(&name);
         if meta_edge_type_ids.contains(&type_id) && (readable || truthy(entry.get("writable")) || listenable) {
             let collection_name = nullish_or(entry.get("collectionName"), None).map(|c| key(Some(c))).unwrap_or_else(|| name.clone());
             if !leave_out_artificial_edge(adapter_type, &collection_name, &mut notes) {
@@ -1658,6 +1671,34 @@ mod tests {
         assert_eq!(docs.get("Secret").and_then(Js::as_str), Some("Read it on the Notes edge."));
         assert!(docs.get("Tag").is_none(), "an empty description says nothing");
         assert_eq!(company.get("edges").and_then(|e| e.get("Notes")).and_then(|e| e.get("description")).and_then(Js::as_str), Some("What people wrote."));
+    }
+
+    /// A type a record field holds is described though marked not readable,
+    /// and so is one a member of it holds: a value written to the field is
+    /// held to them. Neither gets a collection to walk to.
+    #[test]
+    fn every_type_a_record_field_holds_is_described() {
+        let entries = [
+            js(r#"{ "typeId": "Deal", "displayName": "Deal", "writable": true, "readable": true }"#),
+            js(r#"{ "typeId": "money", "displayName": "money", "writable": false, "readable": false }"#),
+            js(r#"{ "typeId": "fx", "displayName": "fx", "writable": false, "readable": false }"#),
+            js(r#"{ "typeId": "unheld", "displayName": "unheld", "writable": false, "readable": false }"#),
+        ];
+        let described = |type_id: &str, fields: &str| js(&format!(r#"{{ "typeId": "{type_id}", "displayName": "{type_id}", "fields": [{fields}], "references": [] }}"#));
+        let descriptors: IndexMap<String, Js> = [
+            ("Deal".to_string(), described("Deal", r#"{ "fieldId": "Value", "displayName": "Value", "kind": "record", "record": { "typeId": "money" }, "writable": true }"#)),
+            ("money".to_string(), described("money", r#"{ "fieldId": "rate", "displayName": "rate", "kind": "record", "record": { "typeId": "fx" }, "writable": false }"#)),
+            ("fx".to_string(), described("fx", r#"{ "fieldId": "to", "displayName": "to", "kind": "string", "writable": false }"#)),
+            ("unheld".to_string(), described("unheld", "")),
+        ]
+        .into_iter()
+        .collect();
+        let schema = describe_external_schema("crm", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        let positions = schema.get("positions").unwrap();
+        assert_eq!(positions.get("money").and_then(|p| p.get("properties")).unwrap().to_json(), r#"{"rate":{"kind":"record","position":{"kind":"position","position":"fx"}}}"#);
+        assert_eq!(positions.get("fx").and_then(|p| p.get("properties")).unwrap().to_json(), r#"{"to":"text"}"#);
+        assert!(positions.get("unheld").is_none(), "a type nothing holds is left out as before");
+        assert_eq!(schema.get("collections").unwrap().to_json(), r#"{"Deal":{"target":"Deal"}}"#);
     }
 
     fn described_with(refusals: &str) -> Js {
