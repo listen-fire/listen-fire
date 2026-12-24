@@ -99,3 +99,16 @@ fn a_walk_s_where_through_its_alias_and_bare_name_one_type() {
     let between = checked(&format!("function score(d: <{OPS}>) {{\n  return d.Amount\n}}\nfunction pass(d: <{bare}>) {{\n  return score(d)\n}}\nfunction back(d: <{OPS}>) {{\n  p: <{bare}> = d\n  return p.Amount\n}}\n"));
     assert_eq!(codes(&between), CLEAN, "{between:#?}");
 }
+
+/// The body's walk and the type, each through a WHERE that selects no base:
+/// one refusal, word for word.
+#[test]
+fn a_walk_whose_where_selects_no_base_is_refused_as_the_body_walk_is() {
+    let walk = "pipeline-[b:Bases WHERE b.Name == \"Opz\"]->-[:Deals]->";
+    let typed = checked(&format!("function score(d: <{walk}>) {{\n  return 1\n}}\n"));
+    assert_eq!(codes(&typed), ["MOV_UNKNOWN_POSITION"], "{typed:#?}");
+    let body = checked("function go() {\n  pipeline-[b:Bases WHERE b.Name == \"Opz\"]->-[d:Deals]-> { x = 1 }\n}\n");
+    assert_eq!(codes(&body), ["MOV_UNKNOWN_POSITION"], "{body:#?}");
+    assert_eq!(typed[0].message, body[0].message);
+    assert!(typed[0].message.starts_with("'pipeline' has no Base whose Name is \"Opz\""), "{}", typed[0].message);
+}
