@@ -734,4 +734,15 @@ mod tests {
         assert!(error.contains("runs.openFired"), "the count names the missing method: {error}");
         assert!(store.runs_fired_by("run-1").unwrap().is_empty(), "no fire can start a run against it, so it has no children");
     }
+
+    /// A listen whose name 0.18.1 gave it is the one it has now: nothing
+    /// could need carrying, so a store module released before 0.18.2 opens
+    /// the project as before.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_store_module_without_the_carry_opens_a_project_none_of_whose_listens_changed_name() {
+        let mut listen = crate::routing::tests::deals_listen("tblB");
+        listen.plan.hops[0].to = "tblB".into();
+        assert_eq!(crate::carried_names::carry(&store_module_that_predates_fire(), &[listen]), Ok(Vec::new()));
+    }
 }
