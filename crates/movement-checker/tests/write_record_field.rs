@@ -205,3 +205,48 @@ fn a_link_field_is_not_held_to_the_record_s_type() {
         assert_eq!(codes(Writes::Root, &format!("  write c-[:Deals]-> {{ Name: \"a\", Owner: {value} }}")), Vec::<String>::new(), "{value}");
     }
 }
+
+/// A deal filed under the key `tblDeal`, showing `Deal`, whose `Value`
+/// holds `VALUE`; `MORE`, the catalog's other types; `UNIONS`, its unions;
+/// `WRITTEN`, the fields a deal is written with.
+const HOLDER: &str = r#"{"adapters":{"crm":{"canFire":true,"constructionArgs":[],"schemas":{"":{
+  "positions":{"tblDeal":{"displayName":"Deal","properties":{"Name":"text","Value":VALUE},"edges":{}}MORE},
+  "unions":UNIONS,
+  "collections":{"Deals":{"target":"tblDeal"}},
+  "writableRoots":{"tblDeal":{"fields":WRITTEN,"resultShape":{"externalId":"text"}}}}}}},"credentials":{},"plugins":{}}"#;
+
+const MONEY_TYPE: &str = r#","tblMoney":{"displayName":"money","properties":{"amount":"number"},"edges":{}}"#;
+
+fn holder(value: &str, more: &str, unions: &str, written: &str) -> Result<CatalogSnapshot, String> {
+    CatalogSnapshot::load(&HOLDER.replace("VALUE", value).replace("MORE", more).replace("UNIONS", unions).replace("WRITTEN", written))
+}
+
+/// A field that holds a record of a type the catalog does not describe
+/// could be given anything (`Value: 7` checked clean): the catalog is
+/// refused where it is loaded, as TypeScript refuses a reference to a type
+/// nobody declared. The holder is named by the name it shows.
+#[test]
+fn a_record_field_of_a_type_the_catalog_does_not_describe_is_refused_at_load() {
+    let money = r#"{"kind":"record","position":{"kind":"position","position":"tblMoney"}}"#;
+    let refused = holder(money, "", "{}", r#"{"Name":"text"}"#).expect_err("a field holding an undescribed type");
+    assert_eq!(refused, r#"adapters.crm.schemas[""] type Deal: its field Value holds a record of type tblMoney, which the catalog does not describe: describe the type"#);
+    let written = holder("\"text\"", "", "{}", &format!(r#"{{"Name":"text","Value":{money}}}"#)).expect_err("a written field holding an undescribed type");
+    assert_eq!(written, r#"adapters.crm.schemas[""] type Deal written: its field Value holds a record of type tblMoney, which the catalog does not describe: describe the type"#);
+    let listed = holder(&format!(r#"{{"kind":"maybeAbsent","of":{{"kind":"list","of":{money}}}}}"#), "", "{}", r#"{"Name":"text"}"#).expect_err("a list of them");
+    assert!(listed.contains("its field Value holds a record of type tblMoney"), "{listed}");
+    let described = holder(money, MONEY_TYPE, "{}", &format!(r#"{{"Name":"text","Value":{money}}}"#));
+    assert!(described.is_ok(), "{described:?}");
+}
+
+/// A record of a union is refused likewise when the union, or one of its
+/// members, is not described.
+#[test]
+fn a_record_field_of_a_union_with_a_member_the_catalog_does_not_describe_is_refused_at_load() {
+    let either = r#"{"kind":"record","position":{"kind":"union","union":"priced"}}"#;
+    let member = holder(either, MONEY_TYPE, r#"{"priced":["tblMoney","gone"]}"#, r#"{"Name":"text"}"#).expect_err("a missing member");
+    assert_eq!(member, r#"adapters.crm.schemas[""] type Deal: its field Value holds a record of the union priced, whose member gone the catalog does not describe: describe the type"#);
+    let union = holder(either, MONEY_TYPE, "{}", r#"{"Name":"text"}"#).expect_err("a missing union");
+    assert_eq!(union, r#"adapters.crm.schemas[""] type Deal: its field Value holds a record of the union priced, which the catalog does not describe: describe the union"#);
+    let described = holder(either, MONEY_TYPE, r#"{"priced":["tblMoney"]}"#, r#"{"Name":"text"}"#);
+    assert!(described.is_ok(), "{described:?}");
+}
