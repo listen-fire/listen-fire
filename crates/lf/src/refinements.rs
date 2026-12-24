@@ -29,6 +29,7 @@ use std::collections::{BTreeMap, HashSet};
 use indexmap::IndexMap;
 use movement_checker::slots::{expression_of_slot, expression_of_text};
 use movement_checker::types::event_address::conjuncts;
+use movement_checker::types::position::{TypeName, type_name_among};
 use movement_parser::ast::{
     ArmExpression, AwaitExpression, AwaitSource, CallArg, CallbackSubject, ClosureExpression, CollectionOpExpression, CombinatorArms, CombinatorExpression,
     ExprSlot, FireStatement, LinkTarget, MovementParam, NodeEntry, NodeLiteral, ParamTypeRef, PathHead, PathRoot, RValue, Statement, TypeRef, UniqueClause, UntilCondition,
@@ -47,8 +48,9 @@ use crate::secrets::{Construction, construction_of};
 pub struct InstanceChain {
     pub construction: Construction,
     pub steps: Vec<TraversalStep>,
-    /// The position the chain starts at, when it starts at a typed
-    /// parameter rather than the connection's root.
+    /// The type the chain starts at, when it starts at a typed parameter
+    /// rather than the connection's root: its name as the program writes it,
+    /// which stands for a position's key only through `type_name_among`.
     pub start_position: Option<String>,
 }
 
@@ -571,10 +573,16 @@ pub async fn refine_instance_schema<W: Walk>(schema: Js, chains: &[&InstanceChai
     let mut refining = Grafting { input, schema, attempted: HashSet::new(), grafted: IndexMap::new() };
     for chain in chains {
         let mut current = chain.start_position.clone();
-        if let Some(named) = &current
-            && refining.position(named).is_none()
-        {
-            refining.ground_named(named).await?;
+        if let Some(named) = &chain.start_position {
+            if refining.type_named(named) == TypeName::Unknown {
+                refining.ground_named(named).await?;
+            }
+            match refining.type_named(named) {
+                TypeName::Stands(key) => current = Some(key),
+                // The checker refuses the name where it is written.
+                TypeName::Ambiguous(_) => continue,
+                TypeName::Unknown => {}
+            }
         }
         for step in &chain.steps {
             let TraversalStep::Edge(edge) = step else { break };
@@ -604,6 +612,16 @@ struct Grafting<'a, 'i, 'w, W> {
 impl<W: Walk> Grafting<'_, '_, '_, W> {
     fn position(&self, name: &str) -> Option<&Js> {
         self.schema.get("positions").and_then(|p| p.get(name))
+    }
+
+    /// What a type name the program writes stands for among the positions
+    /// the schema holds so far: the checker's own rule.
+    fn type_named(&self, name: &str) -> TypeName {
+        let positions = match self.schema.get("positions") {
+            Some(Js::Obj(positions)) => positions.iter().map(|(key, p)| (key.as_str(), shown(key, p))).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        type_name_among(name, &positions)
     }
 
     fn entry(&mut self, map: &str) -> &mut Obj {
@@ -718,7 +736,8 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
             }
             let Some(descriptor) = self.input.walker.describe_member(&member).await.map_err(failed)? else { continue };
             let landings = self.landings_of(&member, &descriptor).await.map_err(failed)?;
-            if landings.iter().any(|(target, _)| target == named) {
+            let shown: Vec<(&str, &str)> = landings.iter().map(|(target, landing)| (target.as_str(), shown(target, landing))).collect();
+            if type_name_among(named, &shown) != TypeName::Unknown {
                 landing_on.push((member, type_name));
             }
         }
@@ -750,6 +769,11 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         }
         Ok(landings)
     }
+}
+
+/// The name a position or a described type shows, else its key.
+fn shown<'a>(key: &'a str, described: &'a Js) -> &'a str {
+    described.get("displayName").and_then(Js::as_str).unwrap_or(key)
 }
 
 fn positions_mut(schema: &mut Obj) -> &mut Obj {
@@ -894,6 +918,8 @@ mod tests {
     struct Sheets {
         asked: RefCell<Vec<String>>,
         failing: bool,
+        /// The pipeline sheet holds a `Deals` table too, with fields of its own.
+        clashing: bool,
     }
 
     fn member(kind: &str, id: &str, data: Js) -> Js {
@@ -929,10 +955,15 @@ mod tests {
                         "sh2" => member("Spreadsheet", "sh2", data("Other Sheet", "sales")),
                     }),
                 }),
+                ("Spreadsheet", "sh1") if self.clashing => Js::Obj(obj! {
+                    "descriptor" => descriptor("Sheet — Pipeline Sheet", vec![], vec![table_edge("tblE", "Deals")]),
+                    "targetPositions" => Js::Obj(obj! { "tblE" => member("Table", "tblE", Js::Obj(obj! { "Name" => Js::str("Deals") })) }),
+                }),
                 ("Spreadsheet", "sh1") => Js::Obj(obj! {
                     "descriptor" => descriptor("Sheet — Pipeline Sheet", vec![], vec![table_edge("tblC", "Companies")]),
                     "targetPositions" => Js::Obj(obj! { "tblC" => member("Table", "tblC", Js::Obj(obj! { "Name" => Js::str("Companies") })) }),
                 }),
+                ("Table", "tblE") => Js::Obj(obj! { "descriptor" => descriptor("Deals", vec![text_field("Stage")], vec![]) }),
                 ("Spreadsheet", "sh2") => Js::Obj(obj! {
                     "descriptor" => descriptor("Sheet — Other Sheet", vec![], vec![table_edge("tblD", "Deals")]),
                     "targetPositions" => Js::Obj(obj! { "tblD" => member("Table", "tblD", Js::Obj(obj! { "Name" => Js::str("Deals") })) }),
@@ -979,8 +1010,19 @@ mod tests {
     }
 
     fn refined(source: &str) -> (Js, Vec<String>) {
-        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: false };
+        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: false };
         let schema = refined_with(&walk, source).expect("the walk answers");
+        (schema, walk.asked.into_inner())
+    }
+
+    /// The clashing workspace refined by the chains of several files at
+    /// once, as a project's check gathers them, and what the walk asked.
+    fn refined_clashing(files: &[&str]) -> (Js, Vec<String>) {
+        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: true };
+        let walker = Walker::new(&walk, "sheets");
+        let found: Vec<InstanceChain> = files.iter().flat_map(|file| chains(file)).collect();
+        let schema = block_on(refine_instance_schema(schema(), &found.iter().collect::<Vec<_>>(), &Refining { adapter: "sheets", entries: &[], walker: &walker }))
+            .expect("the walk answers");
         (schema, walk.asked.into_inner())
     }
 
@@ -1149,7 +1191,7 @@ mod tests {
 
     #[test]
     fn a_walk_the_module_fails_fails_the_refinement() {
-        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: true };
+        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: true, clashing: false };
         let failed = refined_with(&walk, &program(SELECT)).unwrap_err();
         assert!(failed.contains("the sheet is gone"), "{failed}");
     }
@@ -1232,5 +1274,34 @@ mod tests {
             })
             .collect();
         assert_eq!(found, [vec![], vec!["Spreadsheet?".to_string(), "Companies".to_string()]], "the parameter's type, then the listen's hops");
+    }
+
+    /// The review's I1: a type named by its name alone has one verdict,
+    /// whatever else the project walks. Both sheets hold a `Deals`. `a.mvt`
+    /// names `Deals` alone beside a walk to the pipeline sheet's; `b.mvt`
+    /// walks the other sheet's. The check of `a.mvt` alone (the chains of
+    /// its file only, as the check of one program by its path gathers them)
+    /// and the project's check (both files' chains) say the same of `a.mvt`,
+    /// in either order of its statements.
+    ///
+    /// It fails today: the tool files each landing under its name, so the
+    /// first sheet's `Deals` grafted is the only `Deals`, and with the other
+    /// file walked first the pipeline sheet's `Deals` reads the other's
+    /// fields. Once the tool files each table under its own id, the verdict
+    /// both must agree on is `MOV_TYPE_NAME_AMBIGUOUS`.
+    #[test]
+    #[ignore = "held for the tool keying each type by its module's id (stage 4 of the type id fix)"]
+    fn a_type_named_alone_has_one_verdict_whatever_else_the_project_walks() {
+        let header = "import { sheets } from adapters\ns = connect sheets\n\n";
+        let named = "function score(d: <s-[:Deals]->>) {\n  return d.Stage\n}\n";
+        let walked = "function m() {\n  sheet = only(s-[x:Spreadsheet WHERE x.Title == \"Pipeline Sheet\"]->)\n  if (sheet == null) { fail(\"none\") }\n  p = sheet-[d:Deals]-> { return d.Stage }\n}\n";
+        let b = format!("{header}function o() {{\n  sheet = only(s-[y:Spreadsheet WHERE y.Title == \"Other Sheet\"]->)\n  if (sheet == null) {{ fail(\"none\") }}\n  q = sheet-[e:Deals]-> {{ return e.Amount }}\n}}\n");
+        for a in [format!("{header}{named}\n{walked}"), format!("{header}{walked}\n{named}")] {
+            let alone = checked(&refined_clashing(&[&a]).0, &a);
+            let project = checked(&refined_clashing(&[&a, &b]).0, &a);
+            let project_b_first = checked(&refined_clashing(&[&b, &a]).0, &a);
+            assert_eq!(project, alone, "{a}");
+            assert_eq!(project_b_first, alone, "{a}");
+        }
     }
 }
