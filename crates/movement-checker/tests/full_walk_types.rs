@@ -156,3 +156,26 @@ fn a_type_s_where_reads_only_its_hops_and_literals() {
     assert_eq!(codes(&found), ["MOV_TYPE_WHERE_NOT_LITERAL"], "{found:#?}");
     assert!(found[0].message.contains("'base'"), "{}", found[0].message);
 }
+
+/// Each place a type is written takes the walk, and each reads the field
+/// only the `Ops` base's `Deals` has; reading the other base's is refused,
+/// so each is typed, not left open.
+#[test]
+fn every_place_a_type_is_written_takes_the_walk() {
+    let places = [
+        ("a return", format!("function pick(d: <{OPS}>): <{OPS}> {{\n  return d\n}}\nfunction read(d: <{OPS}>) {{\n  return pick(d).FIELD\n}}\n")),
+        ("a typed variable", format!("function read(d: <{OPS}>) {{\n  e: <{OPS}> = d\n  return e.FIELD\n}}\n")),
+        ("a type alias", format!("type OpsDeal = <{OPS}>\nfunction read(d: <OpsDeal>) {{\n  return d.FIELD\n}}\n")),
+        ("a list of records", format!("function read(ds: <{OPS}[]>) {{\n  return map(ds, (d) => d.FIELD)\n}}\n")),
+        ("a union member and an IS test", format!("function read(d: <{OPS} | {TRACKER}>) {{\n  if (d is <{OPS}>) {{\n    return d.FIELD\n  }}\n  return \"\"\n}}\n")),
+    ];
+    for (place, source) in &places {
+        let reads = checked(&source.replace("FIELD", "Amount"));
+        assert_eq!(codes(&reads), CLEAN, "{place}: {reads:#?}");
+        let refused = checked(&source.replace("FIELD", "Stage"));
+        assert!(!refused.is_empty(), "{place}: the other base's field is refused");
+    }
+    // Outside the test, the union holds both bases' `Deals`.
+    let untested = checked(&format!("function read(d: <{OPS} | {TRACKER}>) {{\n  return d.Amount\n}}\n"));
+    assert!(!untested.is_empty(), "{untested:#?}");
+}
