@@ -57,6 +57,13 @@ impl Project {
         format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
     }
 
+    /// The state file made by this release is made as 0.18.1 left it: the
+    /// listen's state this release's first open writes under the name it
+    /// gives the listen now, which 0.18.1 never wrote, is taken out.
+    fn forget_this_release(&self) {
+        self.db().execute("delete from listen_state where pipeline = ?1", [LISTEN_NOW]).unwrap();
+    }
+
     fn rows(&self, sql: &str) -> Vec<String> {
         self.db().prepare(sql).unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
     }
@@ -65,6 +72,7 @@ impl Project {
     fn kept_by_0_18_1(&self, state: &str) {
         if !self.0.join(".lf/state.db").exists() {
             self.listens();
+            self.forget_this_release();
         }
         self.db().execute("insert into listen_state (pipeline, state) values (?1, ?2)", [LISTEN_0_18_1, state]).unwrap();
     }
@@ -77,6 +85,7 @@ impl Project {
 fn a_tick_0_18_1_ran_is_not_run_again_after_an_upgrade() {
     let project = Project::new();
     assert!(project.poll().contains("armed"), "the first poll arms the listen");
+    project.forget_this_release();
     let db = project.db();
     db.execute("update inbound_checkpoint set checkpoint = json_set(checkpoint, '$.cursor', '2026-12-24T10:00:30.000Z')", []).unwrap();
     db.execute("insert into event_receipt (team_id, listen, key, received_at) values ('local', ?1, ?2, '2026-12-24T11:00:01.000Z')", rusqlite::params![LISTEN_0_18_1, TICK]).unwrap();
