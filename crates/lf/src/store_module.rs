@@ -474,7 +474,18 @@ impl RunHostStore for ProcessStore {
     }
     fn carry_listen(&self, from: &str, to: &[String]) -> Result<Vec<String>> {
         const METHOD: &str = "listens.carry";
-        let answer = self.call_requests(METHOD, obj! { "from" => s(from), "to" => Js::strings(to.to_vec()) })?;
+        // Asked only for a listen whose name changed in 0.18.2, so a module
+        // released before it still opens every other project.
+        let answer = match self.client.call(METHOD, obj! { "from" => s(from), "to" => Js::strings(to.to_vec()) }) {
+            Ok(answer) => answer,
+            Err(error) if error.code == METHOD_NOT_IMPLEMENTED_CODE => {
+                return Err(StoreError::Backend(format!(
+                    "{} does not answer {METHOD}, which listen-fire 0.18.2 needs to move what a listen kept on 0.18.1 to the name the listen has now: update the store module",
+                    self.client.label
+                )));
+            }
+            Err(error) => return Err(self.refused(METHOD, error)),
+        };
         answer.as_array().and_then(|names| names.iter().map(|name| name.as_str().map(str::to_string)).collect()).ok_or_else(|| self.malformed(METHOD, &answer))
     }
     fn ledger_write(&self, write: &crate::loop_breaker::LedgerWrite, forget_before: &str) -> Result<()> {
