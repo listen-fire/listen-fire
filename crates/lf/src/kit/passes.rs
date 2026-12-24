@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use super::compare::{first_difference, RunResult};
 use super::facts::SlowDownAnswer;
-use super::programs::Refusals;
+use super::programs::{Declaration, Refusals};
 use super::proxy::{Answered, Call, Exchange, Side, Trouble};
 use super::tool::CREDENTIAL;
 use crate::json::Js;
@@ -177,8 +177,11 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
 /// A declared kind is judged as any write that was not applied.
 fn refused_undeclared(observed: &Observed<'_>) -> Option<String> {
     let refused = observed.run.write_refused.as_ref()?;
-    let declared = observed.refusals.declares(&refused.record_type, &refused.kind);
-    (!declared).then(|| format!("`{}` refused a write of `{}` as `{}`, which it never declares", observed.module, refused.record_type, refused.kind))
+    match observed.refusals.declares(&refused.record_type, &refused.kind) {
+        Declaration::Declared => None,
+        Declaration::Undeclared { shown } => Some(format!("`{}` refused a write of `{shown}` as `{}`, which it never declares", observed.module, refused.kind)),
+        Declaration::Ambiguous(why) => Some(why),
+    }
 }
 
 /// A write whose whole effect is the module's state is judged by what the kit can see: that state, and the requests that reached the vendor.

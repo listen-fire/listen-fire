@@ -15,6 +15,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
+use movement_checker::types::position::shown_name;
+use movement_engine::stamp::{Stamped, stamped};
 use movement_parser::catalog::types::{InstanceSchema, read_catalog};
 
 use crate::json::Js;
@@ -42,6 +44,16 @@ pub struct Refusals {
     schema: Option<InstanceSchema>,
 }
 
+/// What a module's description says of a refusal it answered a write with.
+#[derive(Debug, PartialEq)]
+pub enum Declaration {
+    Declared,
+    /// Not declared, for the type shown by this name.
+    Undeclared { shown: String },
+    /// The stamp is a name two types show, so which type it is cannot be said: the engine's message.
+    Ambiguous(String),
+}
+
 impl Refusals {
     pub fn new() -> Self {
         Self::default()
@@ -51,10 +63,16 @@ impl Refusals {
         Refusals { schema: Some(schema) }
     }
 
-    /// Whether the module declares a refusal of `kind` for the record type `record_type` names.
-    pub fn declares(&self, record_type: &str, kind: &str) -> bool {
-        let declared = self.schema.as_ref().and_then(|schema| schema.refusals.as_ref()?.get(record_type));
-        declared.is_some_and(|refusals| refusals.iter().any(|refusal| refusal.kind == kind))
+    /// Whether the module declares a refusal of `kind` for the type `stamp` names, the stamp read as the engine reads one.
+    pub fn declares(&self, stamp: &str, kind: &str) -> Declaration {
+        let Some(schema) = &self.schema else { return Declaration::Undeclared { shown: stamp.to_string() } };
+        let key = match stamped(schema, stamp) {
+            Stamped::Key(key) => key,
+            Stamped::NoType => stamp,
+            Stamped::Ambiguous(ambiguous) => return Declaration::Ambiguous(ambiguous.message()),
+        };
+        let declared = schema.refusals.as_ref().and_then(|refusals| refusals.get(key)).is_some_and(|refusals| refusals.iter().any(|refusal| refusal.kind == kind));
+        if declared { Declaration::Declared } else { Declaration::Undeclared { shown: shown_name(schema, key).to_string() } }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -842,8 +860,9 @@ mod tests {
             "writableRoots":{"Request":{"fields":{},"resultShape":{}}},
             "refusals":{"Deal":[{"kind":"LegalHold","fields":{}}],"Request":[{"kind":"Blocked","fields":{}}]}}}}}}"#;
         let refusals = refusals_of_catalog(&show(snapshot), "deals").unwrap();
-        assert!(refusals.declares("Request", "Blocked") && !refusals.declares("Request", "LegalHold"));
-        assert!(refusals.declares("Deal", "LegalHold") && !refusals.declares("Deal", "Blocked"));
+        let declared = |stamp, kind| refusals.declares(stamp, kind) == Declaration::Declared;
+        assert!(declared("Request", "Blocked") && !declared("Request", "LegalHold"));
+        assert!(declared("Deal", "LegalHold") && !declared("Deal", "Blocked"));
         let none = r#"{"adapters":{"deals":{"schemas":{"":{"positions":{},"collections":{},"writableRoots":{}}}}}}"#;
         assert!(refusals_of_catalog(&show(none), "deals").unwrap().is_empty());
     }
