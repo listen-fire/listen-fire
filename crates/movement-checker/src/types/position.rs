@@ -1318,13 +1318,14 @@ pub fn refine_selected(target: &Position, filter: &movement_parser::lowering::ex
 }
 
 /// The members a hop's WHERE selected none of, when the host evaluated it
-/// over them and found it selects nothing: the type and its members.
+/// over them and found it selects nothing: the type, by the name it shows,
+/// and its members.
 pub fn unselected_members<'p>(target: &'p Position, filter: &movement_parser::lowering::expression::Expression) -> Option<(&'p str, &'p [String])> {
     let Position::Position(p) = target else { return None };
     let unselected = p.instance.schema.unselected.as_ref()?;
     let filter = serde_json::to_value(filter).ok()?;
     let key = movement_parser::catalog::helpers::refinement_key(&p.position, &filter);
-    unselected.get(&key).map(|members| (p.position.as_str(), members.as_slice()))
+    unselected.get(&key).map(|members| (shown_name(&p.instance.schema, &p.position), members.as_slice()))
 }
 
 /// The `@`-prefixed edges a write handle carries (`-[:@old]->`).
