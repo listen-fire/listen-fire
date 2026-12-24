@@ -48,7 +48,11 @@ const SUPPRESS_SELF_KEY: &str = "suppress_self";
 fn listen_hops_for(schema: Option<&movement_parser::catalog::types::InstanceSchema>, written: &str) -> Option<String> {
     let Some(schema) = schema else { return Some(written.to_string()) };
     let single = written.strip_prefix("-[:").and_then(|rest| rest.strip_suffix("]->")).map(|name| name.trim_matches('`'));
-    let Some(record_type) = single.filter(|name| !schema.collections.contains_key(*name) && schema.positions.contains_key(*name)) else {
+    let record_type = single
+        .filter(|name| !schema.collections.contains_key(*name))
+        .and_then(|name| crate::types::position::type_name_in(schema, name).key())
+        .filter(|key| schema.positions.contains_key(key));
+    let Some(record_type) = record_type else {
         return Some(written.to_string());
     };
     let hop = |edge: &str| format!("-[:{}]->", spell_name(edge));
