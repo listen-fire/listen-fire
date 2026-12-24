@@ -90,10 +90,16 @@ pub fn member_only(members: &[Position], offers: impl Fn(&Position) -> bool, sub
             let test = spell_if(&format!("{name} IS <{}-[:{}]->>", past.instance, spell_name(shown)));
             format!("Narrow it first (`{test} {{ … {step} … }}`)")
         }
-        None => {
-            let test = spell_if(&format!("x IS <{}-[:{}]->>", past.instance, spell_name(&past.from[0])));
-            format!("Narrow the record you walk from first (`{test} {{ x-[:{edge}]-> … }}`)")
-        }
+        None => match crate::types::position::name_written_for(&offering.instance.schema, &past.from[0]) {
+            Some(shown) => {
+                let test = spell_if(&format!("x IS <{}-[:{}]->>", past.instance, spell_name(shown)));
+                format!("Narrow the record you walk from first (`{test} {{ x-[:{edge}]-> … }}`)")
+            }
+            None => {
+                let shown = crate::types::position::shown_name(&offering.instance.schema, &past.from[0]);
+                format!("Narrow the record you walk from first (no test names it: more than one type of '{}' shows '{shown}')", past.instance)
+            }
+        },
     };
     Some(MemberOnly { since: format!("since 0.14, what '-[:{edge}]->' off {} lands is {landed} (0.13 checked nothing there)", past.union), narrowing })
 }
