@@ -989,6 +989,8 @@ export function instanceSchemaFromDescriptors(input: {
           ? { uniquenessAuthorable: false }
           : {}),
         ...(writeUnion !== undefined ? { writeUnion } : {}),
+        // A type only written to has no position to carry the name.
+        ...shownAs(typeId, name),
       };
       shapeByKey[typeId] = shape;
       if (entry.writable) writableRoots[typeId] = shape;
