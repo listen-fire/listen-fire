@@ -185,9 +185,9 @@ test('the embedded host refuses a record with a member the function does not hav
     const answer = await host.save('acme', { name: 'wrong', source: WRONG_MEMBER });
     assert.equal(answer.saved, false);
     const problem = answer.saved ? '' : answer.problems.join('\n');
-    const said = (text: string) => /MOV_THROUGH_BAD_ARG(?: \(line \d+\))?:? ([^\n]*extra[^\n]*)/.exec(text)?.[1] ?? assert.fail(`no MOV_THROUGH_BAD_ARG naming extra in ${text}`);
+    const said = (text: string) => /MOV_CALL_ARG_TYPE(?: \(line \d+\))?:? ([^\n]*extra[^\n]*)/.exec(text)?.[1] ?? assert.fail(`no MOV_CALL_ARG_TYPE naming extra in ${text}`);
     assert.equal(said(problem), said(checked.out), 'the same words for the same refusal');
-    assert.match(said(problem), /'pdf\.render' does not accept an argument 'extra'/);
+    assert.match(said(problem), /'pdf\.render' expects .* for 'options' \(argument 2\), which has no key 'extra'/);
   } finally {
     await world.close();
     await installed.close();
