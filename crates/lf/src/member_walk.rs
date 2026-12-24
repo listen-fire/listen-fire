@@ -19,6 +19,17 @@ const MAX_WALK_PAGES: usize = 100;
 /// `META_RECORD_TYPE`: the root a walk starts from.
 const META_RECORD_TYPE: &str = "meta";
 
+/// The key the walk files a labelled member under: the field id it was
+/// handed under, beside the key of the member that handed it, since two
+/// parents may hand members under one field id (a tab id that starts again
+/// in every spreadsheet). A member the root hands is keyed by its field id.
+fn handed_key(parent: Option<&str>, field_id: &str) -> String {
+    match parent {
+        Some(parent) => Js::strings([parent, field_id]).to_json(),
+        None => field_id.to_string(),
+    }
+}
+
 fn member_label(data: &Js) -> Option<&str> {
     let Js::Obj(data) = data else { return None };
     let named = ["Title", "Name", "name", "title"].iter().find_map(|k| data.get(*k).and_then(Js::as_str).filter(|v| !v.is_empty()));
@@ -54,26 +65,32 @@ impl<'a, W: Walk> Walker<'a, W> {
         }
         let hop = self.drain_hop(position).await?;
         if let Some(hop) = &hop {
-            self.file_paths(hop);
+            self.file_paths(position, hop);
         }
         self.hops.borrow_mut().insert(at, hop.clone());
         Ok(hop)
     }
 
-    /// `filePaths`: every hop teaches the paths on from it. A named edge's
-    /// node is known by its `targetTypeId`; a polymorphic edge's labelled
-    /// member by the key the module hands it over under, since two members
-    /// may show one label (two bases both called `Ops`).
-    fn file_paths(&self, hop: &Js) {
+    /// `filePaths`: every hop teaches the paths on from it, the hop at `at`.
+    /// A named edge's node is known by its `targetTypeId`; a polymorphic
+    /// edge's labelled member by the key the module hands it over under
+    /// (`handed_key`), since two members may show one label (two bases both
+    /// called `Ops`).
+    fn file_paths(&self, at: &Js, hop: &Js) {
         let Some(Js::Obj(positions)) = hop.get("targetPositions") else { return };
         let references = hop.get("descriptor").and_then(|d| d.get("references")).and_then(Js::as_array).unwrap_or_default();
         let target_of = |field_id: &str| {
             references.iter().find(|r| r.get("fieldId").and_then(Js::as_str) == Some(field_id)).and_then(|r| r.get("targetTypeId")).and_then(Js::as_str)
         };
         let mut paths = self.paths.borrow_mut();
+        let parent = paths.iter().find(|(_, path)| *path == at).map(|(key, _)| key.clone());
         for (field_id, position) in positions {
-            if let Some(key) = target_of(field_id).or_else(|| position_label(position).map(|_| field_id.as_str())) {
-                paths.insert(key.to_string(), position.clone());
+            let key = match target_of(field_id) {
+                Some(target) => Some(target.to_string()),
+                None => position_label(position).map(|_| handed_key(parent.as_deref(), field_id)),
+            };
+            if let Some(key) = key {
+                paths.insert(key, position.clone());
             }
         }
     }
@@ -116,7 +133,7 @@ impl<'a, W: Walk> Walker<'a, W> {
         Ok(positions
             .iter()
             .filter(|(field_id, position)| !named(field_id) && position.get("recordType").and_then(Js::as_str) == Some(kind) && position_label(position).is_some())
-            .map(|(field_id, position)| (field_id.clone(), position_data(position).cloned().unwrap_or(Js::Null)))
+            .map(|(field_id, position)| (handed_key(Some(member), field_id), position_data(position).cloned().unwrap_or(Js::Null)))
             .collect())
     }
 
