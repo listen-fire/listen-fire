@@ -459,14 +459,17 @@ const LOGIT: (&str, &str) = ("import { `luminance/logit` as logit } from plugins
 fn a_call_of_a_plugin_that_hands_nothing_back_is_told_what_a_functions_is() {
     const ADD_RETURN: &str = "Add a 'return' to 'logit', or call it as a statement.";
     const STATEMENT: &str = "Call it as a statement.";
-    // Not a closure's concise body: there the twin's call is not refused
-    // (its closure then hands back nothing, unrefused where it is used),
-    // and the plugin's is. Which is right is open.
-    let places = places("", "logit(t)").into_iter().filter(|(place, _)| *place != "inside a closure's body");
+    // In a closure's concise body the call runs as a statement, as
+    // TypeScript's `() => g()` is `void` when `g` is, and the closure's call
+    // is the one whose answer is used.
+    let places = places("", "logit(t)").into_iter();
     for (place, source) in places.chain([("an argument", "function go(t: <text>): <number> {\n  x = convert(logit(t))\n  return 1\n}\nfunction convert(s: <text>): <number> { return 1 }\n".to_string())]) {
         let (plugin, twin) = both_of(LOGIT, &source);
         let twin: Said = twin.into_iter().map(|(code, error, message, at, fix)| (code, error, message.replace(ADD_RETURN, STATEMENT), at, fix)).collect();
         assert!(codes(&twin).contains(&"MOV_CALL_RETURNS_NOTHING"), "{place}: {twin:?}");
+        if place == "inside a closure's body" {
+            assert!(twin.iter().any(|said| said.2 == "'g' returns nothing, so there is no value to bind — a call's value is what it returns. Add a 'return' to 'g', or call it as a statement."), "{twin:?}");
+        }
         assert_eq!(plugin, twin, "{place}");
     }
 }

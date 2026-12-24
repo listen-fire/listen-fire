@@ -266,9 +266,30 @@ impl Checker<'_> {
     pub fn note_closure_returns(&mut self, name: &str, value: &RValue, scope: ScopeId) {
         let RValue::Closure { closure } = value else { return };
         if let Some(id) = self.scopes.scope(scope).symbols.get(name).copied() {
-            let returns = closure.return_type.is_some() || body_returns(&closure.body);
+            let returns = closure.return_type.is_some() || (body_returns(&closure.body) && !self.concise_body_returns_nothing(closure, scope));
             self.function_returns.insert(id, returns);
         }
+    }
+
+    /// `(k) => g(k)` where `g` returns nothing returns nothing, as
+    /// TypeScript's `() => g()` is `void` when `g` is: its one call runs as a
+    /// statement (`check_return`). A parameter of the callee's name is
+    /// another value, read where the body is.
+    fn concise_body_returns_nothing(&mut self, closure: &ClosureExpression, scope: ScopeId) -> bool {
+        let [Statement::Return(statement)] = closure.body.as_slice() else { return false };
+        if !statement.concise {
+            return false;
+        }
+        let callee = match &statement.value {
+            RValue::Call { call } => call.callee.to_string(),
+            RValue::Construct { construct } => construct.callee.to_string(),
+            _ => return false,
+        };
+        let head = callee.split('.').next().unwrap_or_default();
+        if closure.params.iter().any(|param| param.name == head) {
+            return false;
+        }
+        self.concise_call_returns_nothing(&statement.value, scope)
     }
 
     fn report_fixed(&mut self, code: &str, message: String, span: Span, edits: Vec<serde_json::Value>) {

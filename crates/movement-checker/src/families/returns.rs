@@ -172,7 +172,7 @@ impl Checker<'_> {
 
     /// `conciseCallReturnsNothing`: is this concise body's call one whose
     /// callee is known to return nothing?
-    fn concise_call_returns_nothing(&mut self, value: &RValue, scope: ScopeId) -> bool {
+    pub(crate) fn concise_call_returns_nothing(&mut self, value: &RValue, scope: ScopeId) -> bool {
         let written = match value {
             RValue::Call { call } => &call.callee,
             RValue::Construct { construct } => &construct.callee,
@@ -183,6 +183,11 @@ impl Checker<'_> {
         let symbol = self.scopes.symbol(id);
         if symbol.kind == crate::scope::SymbolKind::Movement {
             return !self.movement_return(id).returns;
+        }
+        // A plugin is called exactly as a function is: one that declares no
+        // output returns nothing.
+        if symbol.kind == crate::scope::SymbolKind::Plugin {
+            return self.plugin_without_output(&callee, scope);
         }
         self.called_closure(id).is_some_and(|closure| !closure.returns.returns) && !self.selves.undeclared.contains(&id)
     }
