@@ -1,0 +1,4 @@
+---
+"@listen-fire/movement-lang": patch
+---
+A type test with a WHERE holds of a record the same walk lands on: `c is <crm-[d:Deals WHERE d.Stage == "Won"]->>` is true of a won Deal and false of any other record, where from 0.13.0 to 0.18.1 it was false of every record. The hop lands on the type its name stands for, else what the root collection of that name holds; its WHERE is decided as a walk's WHERE is, and a field it reads that the module could not read stops the run. The checker types the WHERE as a walk's (an unknown field is `MOV_UNKNOWN_PROPERTY`), refuses a hop that names no type and a test of more than one hop (`MOV_UNKNOWN_POSITION`), narrows the value inside the arm to the record the hop lands on, and warns of each such test for this release (`MOV_IS_WHERE_MATCHES`). The event address an `IS` test once compared, which no run has made since 0.13.0, is removed from the engine.
