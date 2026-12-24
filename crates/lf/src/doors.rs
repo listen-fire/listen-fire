@@ -295,7 +295,10 @@ impl<R: Reader> LfDoors<'_, R> {
                     owed.extend(awaits.own.iter().map(|edge| (run_id.clone(), edge.as_str(), caller, index, at)));
                 }
                 for (place, parent) in arrival.parents.iter().enumerate() {
-                    let Some(edges) = parent.get("recordType").and_then(Js::as_str).and_then(|record_type| awaits.carried.get(record_type)) else { continue };
+                    let edges = listen.awaited_off(parent)?;
+                    if edges.is_empty() {
+                        continue;
+                    }
                     let Some(head) = head_of_landing(parent) else { continue };
                     let at = head_of(HandedAt::Carried(index, place), head);
                     owed.extend(edges.iter().map(|edge| (run_id.clone(), edge.as_str(), caller, index, at)));

@@ -219,6 +219,13 @@ impl Listen {
         Some(arrival_as_read(&reported, Reading { schema: self.schema.as_ref(), field_ids: &self.field_ids }).map_err(|reason| Verdict::Undecided { reason: UndecidedReason::Unjudgeable(reason) }))
     }
 
+    /// The edges a run of this listen waits on off `parent`, a record its
+    /// arrival carries (`TriggerAwaits::carried`); none owed, empty.
+    pub fn awaited_off(&self, parent: &Js) -> Result<&[String], String> {
+        let owed = parent.get("recordType").and_then(Js::as_str).and_then(|record_type| self.trigger_awaits.carried.get(record_type));
+        Ok(owed.map_or(&[], Vec::as_slice))
+    }
+
     /// What of an arrival's landing does not fit the node the listen states
     /// it is (`-[:Requests]-><Payment>`), one line each; empty when it fits,
     /// or the listen states none.
@@ -605,6 +612,22 @@ pub(crate) mod tests {
         let read = listens_across(&Parsed::each(&files, &[]), &js(&catalog));
         assert_eq!(read.unwatched, Vec::<String>::new());
         read.listens.into_iter().next().unwrap()
+    }
+
+    /// A wait a run opens off a record its arrival carries is owed by the
+    /// type the record's stamp names: the check keys what is owed by the
+    /// type's key, `tblA`, and a parent an older module stamped `Deals` owes
+    /// it. Where two types show `Deals` it is owed under neither, and says so.
+    #[test]
+    fn a_wait_off_a_parent_stamped_with_a_name_is_owed_by_the_type_it_names() {
+        let parent = js(r#"{"recordId":"deal-1","recordType":"Deals","fields":{"id":"deal-1"}}"#);
+        let mut listen = deals_listen("Stages");
+        listen.trigger_awaits.carried.insert("tblA".into(), vec!["Comments".into()]);
+        assert_eq!(listen.awaited_off(&parent), Ok(["Comments".to_string()].as_slice()));
+        let mut listen = deals_listen("Deals");
+        listen.trigger_awaits.carried.insert("tblA".into(), vec!["Comments".into()]);
+        let Err(reason) = listen.awaited_off(&parent) else { panic!("owed under one of two types") };
+        assert!(reason.contains("a record's type is 'Deals'"), "{reason}");
     }
 
     /// Where both types show `Deals`, which fields are lists depends on which
