@@ -254,6 +254,19 @@ mod tests {
         assert_eq!(file.receipts(), sorted(vec![listen.pipeline(), name_0_18_1(&listen)]));
     }
 
+    /// A listen 0.18.1 kept nothing for, opened twice: the first open
+    /// settles that the listen has one name, so the second reads no old one
+    /// (a row put under the old name between the two stays where it is).
+    #[test]
+    fn a_listen_with_nothing_under_either_name_reads_its_old_name_at_the_first_open_only() {
+        let listen = deals_listen("Stages");
+        let file = StateFile::new();
+        assert_eq!(carry(&file.1, &[listen.clone()]).unwrap(), Vec::<String>::new());
+        file.kept_under(&name_0_18_1(&listen));
+        assert_eq!(carry(&file.1, &[listen.clone()]).unwrap(), Vec::<String>::new());
+        assert_eq!(file.receipts(), vec![name_0_18_1(&listen)], "the second open read no old name");
+    }
+
     #[test]
     fn a_poll_that_armed_the_old_name_names_the_new_one() {
         let listen = deals_listen("Stages");
