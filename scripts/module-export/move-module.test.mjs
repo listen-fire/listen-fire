@@ -101,6 +101,7 @@ function makeMainCheckout() {
   put(main, 'modules/foo/__test__/adapter.unit.test.ts', "import { it } from 'module-kit';\n");
   put(main, 'modules/foo/kit-writes/create.mvt', 'write\n');
   put(main, 'modules/foo/jest.config.cjs', "module.exports = require('../../jest.config.base.cjs')(__dirname);\n");
+  put(main, 'jest.config.base.cjs', 'main jest.config.base.cjs\n');
   put(main, 'modules/foo/bench/run.ts', "import 'module-kit';\n");
   put(main, 'modules/foo/CHANGELOG.md', '# foo\n');
   put(main, 'modules/bar/package.json', JSON.stringify({ name: '@listen-fire/bar', version: '1.0.0' }));
@@ -417,6 +418,51 @@ test('the move writes the recipe\'s folder, from the commit, with one commit and
   const message = git(target, 'log', '-1', '--format=%B');
   assert.ok(message.includes(fixture.first), 'the commit message names the main commit');
   assert.ok(!message.includes(fixture.second));
+});
+
+// An audit override can install a release jest cannot load as it is (domutils 4, ES modules only); the same commit of the main
+// repository teaches its tests to transpile it, in the root's jest.config.base.cjs and the module's jest.config.cjs.
+const TRANSPILING_BASE = "module.exports = (rootDir) => ({ rootDir });\nmodule.exports.transpilingPackages = (rootDir, packageNames) => ({ rootDir, packageNames });\n";
+const TRANSPILING_MODULE_CONFIG = "const base = require('../../jest.config.base.cjs');\n\nmodule.exports = base.transpilingPackages(__dirname, ['domutils']);\n";
+
+function transpilingCheckout() {
+  const fixture = makeMainCheckout();
+  put(fixture.main, 'jest.config.base.cjs', TRANSPILING_BASE);
+  put(fixture.main, 'modules/foo/jest.config.cjs', TRANSPILING_MODULE_CONFIG);
+  git(fixture.main, 'add', '.');
+  git(fixture.main, 'commit', '--quiet', '-m', 'the tests transpile domutils');
+  const transpiling = git(fixture.main, 'rev-parse', 'HEAD').trim();
+  // Working files that are not the commit.
+  put(fixture.main, 'jest.config.base.cjs', 'half written\n');
+  put(fixture.main, 'modules/foo/jest.config.cjs', 'half written\n');
+  return { ...fixture, first: transpiling };
+}
+
+test('the moved repository\'s jest.config.base.cjs is the main repository\'s root copy at the commit, not the template\'s, so a package the root transpiles is transpiled there too', () => {
+  const fixture = transpilingCheckout();
+  const target = path.join(scratch(), 'out');
+  moveModule(options(fixture, makeTemplate(), target), quiet);
+  assert.equal(fs.readFileSync(path.join(target, 'jest.config.base.cjs'), 'utf8'), TRANSPILING_BASE);
+  const older = path.join(scratch(), 'older');
+  moveModule(options(makeMainCheckout(), makeTemplate(), older), quiet);
+  assert.equal(fs.readFileSync(path.join(older, 'jest.config.base.cjs'), 'utf8'), 'main jest.config.base.cjs\n', 'read at the commit given');
+});
+
+test('a moved module keeps its own jest.config.cjs at the commit, where it differs from the template\'s Airtable copy', () => {
+  const fixture = transpilingCheckout();
+  const target = path.join(scratch(), 'out');
+  moveModule(options(fixture, makeTemplate(), target), quiet);
+  assert.equal(fs.readFileSync(path.join(target, 'modules/foo/jest.config.cjs'), 'utf8'), TRANSPILING_MODULE_CONFIG);
+  assert.equal(fs.readFileSync(path.join(target, 'modules/foo/tsconfig.json'), 'utf8'), 'template tsconfig.json\n', 'tsconfig.json is still the template\'s');
+});
+
+test('the move refuses a commit whose root has no jest.config.base.cjs, and writes nothing', () => {
+  const fixture = makeMainCheckout();
+  git(fixture.main, 'rm', '--quiet', 'jest.config.base.cjs');
+  git(fixture.main, 'commit', '--quiet', '-m', 'no base');
+  const target = path.join(scratch(), 'out');
+  refusal(() => moveModule(options({ ...fixture, first: git(fixture.main, 'rev-parse', 'HEAD').trim() }, makeTemplate(), target), quiet), /has no jest\.config\.base\.cjs at its root/);
+  assert.ok(!fs.existsSync(target), 'nothing was written');
 });
 
 test('a moved WebAssembly adapter holds no tsconfig.build.json, and nothing in its package.json names one', () => {

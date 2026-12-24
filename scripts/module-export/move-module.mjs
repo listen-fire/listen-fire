@@ -90,15 +90,18 @@ export const ROOT_FILES = [
   '.github/workflows/publish.yml',
   '.nvmrc',
   '.gitignore',
-  'jest.config.base.cjs',
   'pnpm-workspace.yaml',
   'LICENSE',
 ];
+// Root files read from the main repository at the commit, as its audit overrides are: an override can install a release the
+// tests load only through a setting of this file (domutils 4 is transpiled), so the two travel together.
+export const ROOT_FILES_AT_THE_COMMIT = ['jest.config.base.cjs'];
 // `scripts/` is copied whole, except what only the move itself uses.
 export const SCRIPTS_NOT_COPIED = [/^scripts\/move-module\.mjs$/, /^scripts\/move-module\.test\.mjs$/, /^scripts\/templates\//];
-// An adapter and a process module take these from the template. A module that fills a role keeps its own tsconfig.json and
-// jest.config.cjs, which can differ (judge-model's jest reads its prompts as text).
-export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json', 'jest.config.cjs'];
+// An adapter and a process module take these from the template. A module that fills a role keeps its own tsconfig.json.
+// Every module keeps its own jest.config.cjs, which can differ (judge-model's jest reads its prompts as text, gmail's
+// transpiles what an audit override installs).
+export const MODULE_FILES_FROM_TEMPLATE = ['tsconfig.json'];
 // A process module is an npm package, and builds it with these settings, kept beside its release workflow (templates/publish-npm.yml).
 export const NPM_BUILD_SETTINGS = 'tsconfig.build.json';
 export const TEMPLATE_MODULE = 'airtable';
@@ -1202,8 +1205,12 @@ export function moveModule(options, log = console.log) {
   const fillsRole = typeof mainPackage.lf?.role === 'string';
   // A module with a Cargo.toml is Rust, and the TypeScript rules do not apply to its scripts.
   const isTypeScript = gitText(checkout, ['ls-tree', '--name-only', commit, `${sourceDir}/Cargo.toml`]).trim() === '';
-  refuseScriptsThatLeave(mainPackage, { moduleDir, file: `${sourceDir}/package.json`, text: mainPackageText, repositoryFiles: new Set([...ROOT_FILES, ...copiedScripts]), replacesScripts: isTypeScript });
+  refuseScriptsThatLeave(mainPackage, { moduleDir, file: `${sourceDir}/package.json`, text: mainPackageText, repositoryFiles: new Set([...ROOT_FILES, ...ROOT_FILES_AT_THE_COMMIT, ...copiedScripts]), replacesScripts: isTypeScript });
   refuseOwnInstallScripts(mainPackage, { file: `${sourceDir}/package.json`, text: mainPackageText });
+  const rootFilesAtTheCommit = new Map(ROOT_FILES_AT_THE_COMMIT.map((file) => {
+    if (gitText(checkout, ['ls-tree', '--name-only', commit, file]).trim() !== file) throw new Refusal(`${checkout} has no ${file} at its root at commit ${commit.slice(0, 12)}; the move takes the moved repository's copy from there.`);
+    return [file, git(checkout, ['show', `${commit}:${file}`])];
+  }));
 
   // Read the module at the commit into a scratch folder through git archive.
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'move-module-'));
@@ -1273,6 +1280,7 @@ export function moveModule(options, log = console.log) {
       else written.set(file, file.startsWith('scripts/') ? readScript(file) : fromTemplate(file));
       if (file.startsWith('scripts/')) modes.set(file, fs.statSync(path.join(folderOfThisScript, path.basename(file))).mode & 0o777);
     }
+    for (const [file, content] of rootFilesAtTheCommit) written.set(file, content);
     const rootPkg = JSON.parse(fromTemplate('package.json').toString('utf8'));
     rootPkg.name = `listen-fire-module-${name}`;
     // Always written, empty or not: an empty list runs no install script, and the template's own root names none.
