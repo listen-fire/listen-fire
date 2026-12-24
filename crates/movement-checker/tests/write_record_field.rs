@@ -206,6 +206,20 @@ fn a_link_field_is_not_held_to_the_record_s_type() {
     }
 }
 
+/// A node the run builds whose edge lands on a deal: a value written to
+/// the landing's `Value` is held to `money` as a write to the module's deal
+/// is (before, the landing's fields were typed with no graph, and
+/// `Value: 7` checked clean).
+#[test]
+fn a_record_field_of_a_landing_a_node_this_run_built_holds_is_held_to_the_record_s_type() {
+    let body = |fields: &str| format!("  n = node {{ deals: <c-[:Deal]->> }}\n  write n-[:deals]-> {{ Name: \"a\", {fields} }}");
+    clean(Writes::Root, &body("Value: { amount: 7, currency: \"USD\" }"));
+    let number = refused_on(Writes::Root, &body("Value: 7"), "7");
+    assert!(number.contains("'Value' on 'deals' on a node this run built is"), "{number}");
+    let missing = refused_on(Writes::Root, &body("Value: { amount: 7 }"), "{ amount: 7 }");
+    assert!(missing.contains("missing the key 'currency'"), "{missing}");
+}
+
 /// A deal filed under the key `tblDeal`, showing `Deal`, whose `Value`
 /// holds `VALUE`; `MORE`, the catalog's other types; `UNIONS`, its unions;
 /// `WRITTEN`, the fields a deal is written with.
