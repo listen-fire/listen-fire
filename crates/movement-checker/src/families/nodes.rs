@@ -452,7 +452,7 @@ impl Checker<'_> {
         let Some(schema) = self.graph_schema(id) else { return Ok(None) };
         let (key, readable) = match crate::types::position::type_name_borrowed(&schema, root) {
             crate::types::position::TypeName::Stands(key) => {
-                let readable = schema.positions.get(&key).map(|p| &p.properties);
+                let readable = crate::types::position::named_position(&schema, &key).map(|p| &p.properties);
                 (Some(key), readable)
             }
             crate::types::position::TypeName::Unknown => (None, None),
@@ -466,7 +466,8 @@ impl Checker<'_> {
             .map(|r| &r.fields);
         if readable.is_none() && writable.is_none() {
             let mut available: Vec<&str> = Vec::new();
-            for key in schema.writable_roots.keys().chain(schema.positions.keys()) {
+            let named = schema.positions.iter().filter(|(_, p)| p.named_by_programs()).map(|(key, _)| key);
+            for key in schema.writable_roots.keys().chain(named) {
                 let shown = crate::types::position::shown_name(&schema, key);
                 if !available.contains(&shown) {
                     available.push(shown);

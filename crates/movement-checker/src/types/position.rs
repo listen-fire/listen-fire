@@ -517,11 +517,11 @@ impl HandlePosition {
         let WriteLanding { written_type, root, written } = landing;
         let result_shape = match root {
             Some(root) => root.result_shape.iter().map(|(k, v)| (k.clone(), Ty::from_schema(v))).collect(),
-            None => instance.schema.positions.get(written_type).map(|p| p.properties.iter().map(|(k, v)| (k.clone(), Ty::from_schema(v))).collect()).unwrap_or_default(),
+            None => named_position(&instance.schema, written_type).map(|p| p.properties.iter().map(|(k, v)| (k.clone(), Ty::from_schema(v))).collect()).unwrap_or_default(),
         };
         HandlePosition {
             instance: instance.clone(),
-            position: instance.schema.positions.contains_key(written_type).then(|| written_type.to_string()),
+            position: named_position(&instance.schema, written_type).is_some().then(|| written_type.to_string()),
             written_type: written_type.to_string(),
             result_shape,
             edges: root.and_then(|r| r.edges.clone()),
@@ -701,10 +701,17 @@ pub fn type_name_in(schema: &InstanceSchema, name: &str) -> TypeName {
     type_name_among(name, &read_types(schema).collect::<Vec<_>>())
 }
 
+/// The type keyed `key`, where a program may name it: never one described
+/// only for a record field that holds it (`named_by_programs`).
+pub fn named_position<'s>(schema: &'s InstanceSchema, key: &str) -> Option<&'s PositionSchema> {
+    schema.positions.get(key).filter(|position| position.named_by_programs())
+}
+
 /// Each type a record is read as, by its key beside the name it shows.
 fn read_types(schema: &InstanceSchema) -> impl Iterator<Item = (&str, &str)> {
     let unions = schema.unions.iter().flat_map(|u| u.keys()).map(|key| (key.as_str(), key.as_str()));
-    unions.chain(schema.positions.keys().map(|key| (key.as_str(), shown_name(schema, key))))
+    let named = schema.positions.iter().filter(|(_, position)| position.named_by_programs());
+    unions.chain(named.map(|(key, _)| (key.as_str(), shown_name(schema, key))))
 }
 
 /// `type_name_in`, and each type only written to (a writable root or an
@@ -712,7 +719,7 @@ fn read_types(schema: &InstanceSchema) -> impl Iterator<Item = (&str, &str)> {
 /// catalog entry carries no name it shows, so its key is what it shows.
 pub fn type_name_borrowed(schema: &InstanceSchema, name: &str) -> TypeName {
     let shapes = schema.writable_roots.keys().chain(schema.update_shapes.iter().flat_map(|u| u.keys()));
-    let written_only = shapes.filter(|key| !schema.positions.contains_key(*key)).map(|key| (key.as_str(), key.as_str()));
+    let written_only = shapes.filter(|key| named_position(schema, key).is_none()).map(|key| (key.as_str(), key.as_str()));
     type_name_among(name, &read_types(schema).chain(written_only).collect::<Vec<_>>())
 }
 
@@ -760,7 +767,9 @@ pub fn written_type_along(schema: &InstanceSchema, edge: &EdgeSchema, name: &str
 /// what the root collection of that name holds. A name two types show
 /// names none; where it is written, the checker says so.
 pub fn position_named(instance: &InstanceRef, name: &str) -> Option<Position> {
-    position_ref_in(instance, &type_landed_by(&instance.schema, name).key()?)
+    let key = type_landed_by(&instance.schema, name).key()?;
+    let held_only = instance.schema.positions.get(&key).is_some_and(|position| !position.named_by_programs());
+    if held_only { None } else { position_ref_in(instance, &key) }
 }
 
 /// The key of the type one hop off the system named `name` lands on, by the
@@ -786,7 +795,7 @@ impl Ambiguity {
                 // An edge reaches the type when it targets it, or a union of which it is one.
                 let lands_on = |target: &str| target == key || schema.unions.as_ref().and_then(|u| u.get(target)).is_some_and(|variants| variants.contains(key));
                 let from_root = schema.collections.iter().filter(|(_, c)| lands_on(&c.target)).map(|(edge, _)| format!("{}-[:{}]->", spell_name(graph), spell_name(edge)));
-                let held = schema.positions.iter().flat_map(|(_, holder)| {
+                let held = schema.positions.iter().filter(|(_, holder)| holder.named_by_programs()).flat_map(|(_, holder)| {
                     let of = holder.display_name.as_ref().map_or_else(|| "another record type".to_string(), |shown| format!("'{shown}'"));
                     holder.edges.iter().filter(|(_, e)| lands_on(&e.target)).map(move |(edge, _)| format!("the edge '{edge}' of {of}"))
                 });

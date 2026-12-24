@@ -158,10 +158,11 @@ pub fn connection_root(name: impl Into<String>, schema: Rc<InstanceSchema>) -> P
 }
 
 /// Each record type a connection's schema holds, by the name its module shows,
-/// with where to describe it. A type nothing has looked at has nothing to say.
+/// with where to describe it. A type nothing has looked at has nothing to say,
+/// and one no program names is not listed.
 pub fn described_record_types(connection: &Position) -> Vec<(String, Position)> {
     let Position::Meta { instance } = connection else { return Vec::new() };
-    instance.schema.positions.iter().filter(|(_, schema)| schema.undescribed != Some(true)).map(|(name, _)| (display_name_of(instance, name), Position::record(instance.clone(), name))).collect()
+    instance.schema.positions.iter().filter(|(_, schema)| schema.undescribed != Some(true) && schema.named_by_programs()).map(|(name, _)| (display_name_of(instance, name), Position::record(instance.clone(), name))).collect()
 }
 
 /// What is at `landing`.

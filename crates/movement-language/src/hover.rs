@@ -217,7 +217,7 @@ fn contains(outer: &movement_parser::ast::Span, at: Loc) -> bool {
 
 /// "Holds: Company, Comment": the record types an instance schema names.
 fn holds_line(schema: &InstanceSchema) -> Option<String> {
-    let names = schema.positions.iter().map(|(key, p)| written_name(p.display_name.as_deref().unwrap_or(key)));
+    let names = schema.positions.iter().filter(|(_, p)| p.named_by_programs()).map(|(key, p)| written_name(p.display_name.as_deref().unwrap_or(key)));
     Some(format!("Holds: {}", listed_first(names)?))
 }
 
@@ -226,7 +226,7 @@ fn holds_line(schema: &InstanceSchema) -> Option<String> {
 /// once.
 fn listen_to_line(schema: &InstanceSchema) -> Option<String> {
     let roots = schema.collections.iter().filter(|(_, c)| c.listenable == Some(true)).map(|(name, _)| name.as_str());
-    let off_records = schema.positions.iter().flat_map(|(_, p)| p.edges.iter().filter(|(_, e)| e.listenable == Some(true)).map(|(name, _)| name.as_str()));
+    let off_records = schema.positions.iter().filter(|(_, p)| p.named_by_programs()).flat_map(|(_, p)| p.edges.iter().filter(|(_, e)| e.listenable == Some(true)).map(|(name, _)| name.as_str()));
     let mut named: Vec<&str> = Vec::new();
     for name in roots.chain(off_records) {
         if !named.contains(&name) {

@@ -234,6 +234,7 @@ fn items_for(service: &Service, source: &str, pos: Pos, context: Context) -> Vec
             let mut items: Vec<Item> = schema
                 .positions
                 .iter()
+                .filter(|(_, p)| p.named_by_programs())
                 .map(|(name, p)| Item { insert: Some(written_name(name)).filter(|w| w != name), ..Item::new(name, ItemKind::Type, p.display_name.clone()) })
                 .collect();
             if let Some(unions) = &schema.unions {

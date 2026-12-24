@@ -172,6 +172,7 @@ interface PositionSchema {
   openProperties?: boolean;
   undescribed?: boolean;
   pending?: boolean;
+  heldOnly?: boolean;                             // described only because a record field holds it (its module marks it not readable): a value written to the field is held to it; no program names it, and no listing shows it
   writeOnlyProperties?: string[];
   ambiguousProperties?: string[];
   pinnedProperties?: string[];                    // fields a read's WHERE must pin with == (arguments of the read); a read without them is MOV_HOP_PIN_REQUIRED

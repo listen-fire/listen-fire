@@ -1824,7 +1824,7 @@ fn surface_not_enumerated(schema: &PositionSchema) -> bool {
 /// `writableEdgesOf`: every edge a write may land on, as (parent, edge).
 fn writable_edges_of(instance: &InstanceRef) -> Vec<(String, String)> {
     let mut out = Vec::new();
-    for (parent, position) in instance.schema.positions.iter() {
+    for (parent, position) in instance.schema.positions.iter().filter(|(_, position)| position.named_by_programs()) {
         for (edge, schema) in position.edges.iter() {
             if schema.writable == Some(true) {
                 out.push((crate::types::position::shown_name(&instance.schema, parent).to_string(), edge.clone()));

@@ -394,7 +394,9 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
 
         let readable = truthy(entry.get("readable"));
         let listenable = Js::is_true(entry.get("listenable"));
-        let positioned = readable || listenable || Js::is_true(entry.get("fires")) || edge_target_names.contains(&name) || held_names.contains(&name);
+        let named = readable || listenable || Js::is_true(entry.get("fires")) || edge_target_names.contains(&name);
+        let held_only = !named && held_names.contains(&name);
+        let positioned = named || held_only;
         if meta_edge_type_ids.contains(&type_id) && (readable || truthy(entry.get("writable")) || listenable) {
             let collection_name = nullish_or(entry.get("collectionName"), None).map(|c| key(Some(c))).unwrap_or_else(|| name.clone());
             if !leave_out_artificial_edge(adapter_type, &collection_name, &mut notes) {
@@ -415,8 +417,9 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                     collection.insert("listenable".into(), Js::Bool(true));
                 }
                 pass_listening(entry, &mut collection);
-                // A type with no position has nowhere else to say what it is.
-                if !positioned && let Some(description) = input.descriptors.get(&type_id).and_then(described).or_else(|| described(entry)) {
+                // A type with no position a program names has nowhere else to
+                // say what it is.
+                if !named && let Some(description) = input.descriptors.get(&type_id).and_then(described).or_else(|| described(entry)) {
                     collection.insert("description".into(), Js::str(description));
                 }
                 collections.insert(collection_name, Js::from(collection));
@@ -425,7 +428,11 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
 
         let Some(descriptor) = input.descriptors.get(&type_id) else {
             if positioned {
-                positions.insert(name, undescribed());
+                let mut position = undescribed();
+                if held_only && let Js::Obj(fields) = &mut position {
+                    fields.insert("heldOnly".into(), Js::Bool(true));
+                }
+                positions.insert(name, position);
             }
             continue;
         };
@@ -593,6 +600,9 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
             }
             if !changed_fields.is_empty() {
                 position.insert("changedFields".into(), Js::from(changed_fields));
+            }
+            if held_only {
+                position.insert("heldOnly".into(), Js::Bool(true));
             }
             positions.insert(name.clone(), Js::from(position));
         }
@@ -1698,6 +1708,8 @@ mod tests {
         assert_eq!(positions.get("money").and_then(|p| p.get("properties")).unwrap().to_json(), r#"{"rate":{"kind":"record","position":{"kind":"position","position":"fx"}}}"#);
         assert_eq!(positions.get("fx").and_then(|p| p.get("properties")).unwrap().to_json(), r#"{"to":"text"}"#);
         assert!(positions.get("unheld").is_none(), "a type nothing holds is left out as before");
+        let held_only = |name: &str| positions.get(name).and_then(|p| p.get("heldOnly")).map(|flag| flag.to_json());
+        assert_eq!((held_only("money"), held_only("fx"), held_only("Deal")), (Some("true".to_string()), Some("true".to_string()), None), "no program names a type it reaches only through a field");
         assert_eq!(schema.get("collections").unwrap().to_json(), r#"{"Deal":{"target":"Deal"}}"#);
     }
 

@@ -500,6 +500,12 @@ pub struct PositionSchema {
     pub undescribed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<bool>,
+    /// The type is described only because a record field holds it (its
+    /// module marks it not readable): a value written to the field is held
+    /// to its shape, as TypeScript holds a value to a type its module does
+    /// not export. No program names it; ask `named_by_programs`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_only_properties: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -533,6 +539,15 @@ pub struct PositionSchema {
     /// reads one (gmail's `Labels`, ids before 0.13 and names since).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_fields: Option<JsMap<ChangedField>>,
+}
+
+impl PositionSchema {
+    /// Whether a program may name the type, offer it or see it listed: every
+    /// type but one described only for a record field that holds it
+    /// (`held_only`), which is reached only through that field.
+    pub fn named_by_programs(&self) -> bool {
+        self.held_only != Some(true)
+    }
 }
 
 /// How a field's meaning changed (`PositionSchema.changed_fields`).

@@ -615,10 +615,12 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
     }
 
     /// What a type name the program writes stands for among the positions
-    /// the schema holds so far: the checker's own rule.
+    /// the schema holds so far: the checker's own rule, which no type held
+    /// only by a record field answers (the catalog's `heldOnly`, the
+    /// checker's `named_by_programs`).
     fn type_named(&self, name: &str) -> TypeName {
         let positions = match self.schema.get("positions") {
-            Some(Js::Obj(positions)) => positions.iter().map(|(key, p)| (key.as_str(), shown(key, p))).collect::<Vec<_>>(),
+            Some(Js::Obj(positions)) => positions.iter().filter(|(_, p)| !Js::is_true(p.get("heldOnly"))).map(|(key, p)| (key.as_str(), shown(key, p))).collect::<Vec<_>>(),
             _ => Vec::new(),
         };
         type_name_among(name, &positions)

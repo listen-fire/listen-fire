@@ -839,6 +839,13 @@ export interface PositionSchema {
    */
   pending?: boolean;
   /**
+   * Described only because a record field holds it (its module marks it not
+   * readable): a value written to the field is held to its shape, as
+   * TypeScript holds a value to a type its module does not export. No
+   * program names it, and no listing shows it.
+   */
+  heldOnly?: boolean;
+  /**
    * Fields that exist on this type's WRITE shape only (`readable: false`
    * in the adapter descriptor) — a value you set when writing, never read
    * back (WhatsApp Message's send-side `File`). Deliberately absent from

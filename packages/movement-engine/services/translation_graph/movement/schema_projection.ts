@@ -518,9 +518,11 @@ export function instanceSchemaFromDescriptors(input: {
       if (held !== undefined) heldTypeNames.add(allEntries.find((e) => e.typeId === held)?.displayName ?? held);
     }
   }
-  /** Whether a type has a surface a program meets: readable, listened on, landed on by an edge, or held by a record field. */
-  const positioned = (entry: SchemaEntryPoint, name: string): boolean =>
-    entry.readable || entry.listenable === true || edgeTargetNames.has(name) || heldTypeNames.has(name);
+  /** Whether a program names the type: readable, listened on, or landed on by an edge. */
+  const named = (entry: SchemaEntryPoint, name: string): boolean => entry.readable || entry.listenable === true || edgeTargetNames.has(name);
+  /** Described for a record field that holds it, and named by no program (`heldOnly`). */
+  const heldOnly = (entry: SchemaEntryPoint, name: string): boolean => !named(entry, name) && heldTypeNames.has(name);
+  const positioned = (entry: SchemaEntryPoint, name: string): boolean => named(entry, name) || heldOnly(entry, name);
 
   const positions: Record<string, PositionSchema> = {};
   const collections: Record<string, CollectionSchema> = {};
@@ -609,8 +611,8 @@ export function instanceSchemaFromDescriptors(input: {
           ...(entry.readable ? {} : { readable: false as const }),
           ...(entry.listenable === true ? { listenable: true as const } : {}),
           ...listeningOf(entry),
-          // A type with no position has nowhere else to say what it is.
-          ...(!positioned(entry, name) && typeDescription !== undefined ? { description: typeDescription } : {}),
+          // A type with no position a program names has nowhere else to say what it is.
+          ...(!named(entry, name) && typeDescription !== undefined ? { description: typeDescription } : {}),
         };
       }
     }
@@ -629,7 +631,7 @@ export function instanceSchemaFromDescriptors(input: {
       // (`surfaceNotEnumerated`); a READ through the handle is now an error,
       // because nothing ever claimed it carries anything.
       if (positioned(entry, name)) {
-        positions[name] = { properties: {}, edges: {}, undescribed: true };
+        positions[name] = { properties: {}, edges: {}, undescribed: true, ...(heldOnly(entry, name) ? { heldOnly: true } : {}) };
       }
       continue;
     }
@@ -905,6 +907,7 @@ export function instanceSchemaFromDescriptors(input: {
         // Fields whose meaning their module changed in a release: a check for
         // an upgrade from before it warns where a program reads one.
         ...(Object.keys(changedFields).length > 0 ? { changedFields } : {}),
+        ...(heldOnly(entry, name) ? { heldOnly: true } : {}),
       };
     }
     // What the system may answer a write of this type with, by the type's
