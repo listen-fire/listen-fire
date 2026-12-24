@@ -68,6 +68,11 @@ function fake(adapterType: string, written: string[]): Adapter {
   };
 }
 
+/** The one write a created change makes the probe's arm do: the Slack post for the probe that notifies, else the company's update. */
+function writtenBy(probe: string): RegExp {
+  return probe.includes('Notify Company Change') ? /^slack create Message/ : /^attio update /;
+}
+
 /** What `probe`'s function writes when a change of `kind` arrives. */
 async function writtenOn(probe: string, kind: string): Promise<string[]> {
   const written: string[] = [];
@@ -101,7 +106,7 @@ describe('the branching chapter\'s type tests with a WHERE run as the chapter sa
       throw new Error('the built language file predates 0.18.2\'s type test with a WHERE (its checker does not know MOV_IS_WHERE_MATCHES): rebuild the language file');
     }
     for (const claim of probes) {
-      expect(await writtenOn(claim.probe, 'created')).not.toEqual([]);
+      expect(await writtenOn(claim.probe, 'created')).toEqual([expect.stringMatching(writtenBy(claim.probe))]);
       expect(await writtenOn(claim.probe, 'updated')).toEqual([]);
     }
   });
