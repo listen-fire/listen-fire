@@ -29,7 +29,21 @@
 # kit-report.json files under the fixture's folder (not under target or
 # node_modules, which are caches the build itself checks). A path git tracks is
 # never removed: the script stops instead.
+#
+# `--without-rust` leaves out every fixture whose build.mjs runs cargo, for a
+# machine with no Rust toolchain (or no wasm32-wasip2 target). Only the tool's
+# own tests read those fixtures; CI's package test jobs build in this mode.
 set -euo pipefail
+
+WITHOUT_RUST=0
+case "${1:-}" in
+  "") ;;
+  --without-rust) WITHOUT_RUST=1 ;;
+  *)
+    echo "usage: $0 [--without-rust]" >&2
+    exit 2
+    ;;
+esac
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -57,6 +71,10 @@ is_skipped() {
     [[ "$dir" == "$skipped" ]] && return 0
   done
   return 1
+}
+
+needs_rust() {
+  [[ -f "$1/build.mjs" ]] && grep -qw cargo "$1/build.mjs"
 }
 
 # The build.mjs arguments, beyond none, that a fixture's tests need built.
@@ -152,6 +170,21 @@ while IFS= read -r manifest; do
   fi
 done < <(git ls-files -co --exclude-standard -- \
   'modules/*/package.json' 'role-modules/*/package.json' 'test-modules/*/package.json' | sort -u)
+
+if ((WITHOUT_RUST)); then
+  kept_dirs=()
+  kept_kinds=()
+  for i in "${!BUILD_DIRS[@]}"; do
+    if needs_rust "${BUILD_DIRS[$i]}"; then
+      echo "skipped ${BUILD_DIRS[$i]} (its build runs cargo)"
+    else
+      kept_dirs+=("${BUILD_DIRS[$i]}")
+      kept_kinds+=("${BUILD_KINDS[$i]}")
+    fi
+  done
+  BUILD_DIRS=("${kept_dirs[@]}")
+  BUILD_KINDS=("${kept_kinds[@]}")
+fi
 
 failed=0
 log="$(mktemp)"

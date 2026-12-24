@@ -67,40 +67,14 @@ jobs:
         run: corepack pnpm --filter @listen-fire/engine test
       - name: Handbook tests
         run: corepack pnpm --filter @listen-fire/handbook test
-      # Building it is the proof that nothing Airtable loads needs Node; its
-      # bytes differ a little from build to build, so they are never compared.
-      - name: Airtable's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/airtable build:component
-      - name: GitHub's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/github build:component
-      - name: Evertrace's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/evertrace build:component
-      - name: Stripe's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/stripe build:component
-      - name: Webhook's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/webhook build:component
-      - name: Dealroom's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/dealroom build:component
-      - name: Granola's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/granola build:component
-      - name: Pipedrive's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/pipedrive build:component
-      - name: pdf's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/pdf build:component
-      - name: Jev's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/jev build:component
-      - name: Dropbox's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/dropbox build:component
-      - name: Telegram's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/telegram build:component
-      - name: Attio's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/attio build:component
-      - name: WhatsApp's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/whatsapp build:component
-      - name: Slack's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/slack build:component
-      - name: Gmail's WebAssembly component
-        run: corepack pnpm --filter @listen-fire/gmail build:component
+      # Every test fixture and every module component, found by the same rule
+      # the local gate uses, so this list cannot fall behind the tests. Building
+      # the module components is also the proof that nothing they load needs
+      # Node; their bytes differ a little from build to build, so they are never
+      # compared. The fixtures built with cargo for the wasm32-wasip2 target are
+      # read only by the tool's own tests, which this job does not run.
+      - name: Test fixtures and module components
+        run: scripts/build-test-fixtures.sh --without-rust
       # The module test kit, run on its own fixture: the real command, no network.
       # The fixture's fake and the served module run from TypeScript sources (tsx),
       # so the workspace install above is all they need. The description's cache is
@@ -126,9 +100,9 @@ jobs:
 
   # The embedded host's packages admit Node 24.20 or later; this job runs
   # their test sets on a newer Node. Node 26 ships no corepack, so pnpm
-  # comes from the setup action. The five wasm test fixtures the embed
-  # tests read are built here under Node 26; the committed language file
-  # is not rebuilt.
+  # comes from the setup action. The test fixtures the embed tests read
+  # are built here under Node 26; the committed language file is not
+  # rebuilt.
   node-26:
     timeout-minutes: 30
     runs-on: ubuntu-latest
@@ -145,14 +119,11 @@ jobs:
       # Installed under Node 26 so the native test dependency (better-sqlite3,
       # used by the fake channels) is fetched for Node 26, not for 24.
       - run: pnpm install --frozen-lockfile
-      # The embed tests read these built files from disk. The language job
-      # builds none of them; none needs the Rust toolchain.
+      # The embed tests read built files from disk; this builds them by the
+      # local gate's rule. None they read is built with cargo, and this job
+      # installs no Rust toolchain.
       - name: Test fixtures the embed tests read
-        run: |
-          (cd packages/module-kit/__test__/fixtures/keeper && node build.mjs && node build.mjs judge)
-          (cd crates/module-component/tests/fixture/hello && node build.mjs)
-          pnpm --filter @listen-fire/airtable build:component
-          pnpm --filter './test-modules/dictionary' build:component
+        run: scripts/build-test-fixtures.sh --without-rust
       - name: engine-contracts tests on Node 26
         run: pnpm --filter @listen-fire/engine-contracts test
       - name: movement-lang tests on Node 26
