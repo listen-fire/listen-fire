@@ -175,3 +175,28 @@ fn a_module_that_lists_two_types_under_one_id_is_refused_where_it_is_described()
     assert_ne!(code, 0, "{checked}");
     assert!(checked.contains("lists two different types under the id 'tblA' ('Deals' and 'Leads'): give each type its own id"), "{checked}");
 }
+
+const HEADER: &str = "import { crm, money } from adapters\n\nc = connect crm\nm = connect money\n\nfunction total(g: <m-[:Ledgers]->>) {\n  return g.Total\n}\n\n";
+const WALKED: &str = "function stages() {\n  pipeline = only(c-[x:Bases WHERE x.Name == \"Pipeline\"]->)\n  if (pipeline == null) { fail(\"none\") }\n  p = pipeline-[d:Deals]-> { return d.Stage }\n}\n\n";
+const NAMED: &str = "function score(d: <c-[:Deals]->>) {\n  return d.Stage\n}\n";
+
+/// A name only one connection's members hold is searched among that
+/// connection's members alone: naming it after a walk to it asks more of
+/// `crm` (its other base, and that base's table) and nothing more of `money`.
+#[test]
+fn a_type_only_members_hold_is_searched_in_its_own_connection_alone() {
+    let (crm_calls, money_calls) = (Calls::default(), Calls::default());
+    let externals = [("crm", serve(crm_calls.clone(), crm)), ("money", serve(money_calls.clone(), money))];
+    let check = |label: &str, movement: String| {
+        let (code, checked) = Project::new(label, &externals, &movement).check();
+        assert_eq!(code, 0, "{checked}");
+        (counted(&crm_calls), counted(&money_calls))
+    };
+    let (crm_walked, money_walked) = check("walked", format!("{HEADER}{WALKED}"));
+    let (crm_named, money_named) = check("named", format!("{HEADER}{WALKED}{NAMED}"));
+    assert_eq!(money_named, money_walked, "the other connection is asked nothing more");
+    let walks = |counts: &BTreeMap<String, usize>| counts.get("edgesFrom").copied().unwrap_or(0);
+    assert_eq!((walks(&crm_walked), walks(&crm_named)), (3, 5), "the root, the pipeline base and its table; then the ops base and its table: {crm_walked:?} {crm_named:?}");
+    let without_walks = |counts: &BTreeMap<String, usize>| counts.iter().filter(|(method, _)| *method != "edgesFrom").map(|(m, n)| (m.clone(), *n)).collect::<BTreeMap<_, _>>();
+    assert_eq!(without_walks(&crm_named), without_walks(&crm_walked), "the connection is described as before");
+}
