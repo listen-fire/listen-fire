@@ -19,6 +19,8 @@
 //! record first where its module lists `readRecord`, and settles the write
 //! `noop`), so a two-way sync's echo writes nothing and its chain ends.
 
+use movement_engine::stamp::{Stamped, stamped};
+
 use crate::arrivals::ArrivalIn;
 use crate::backend::RunHostStore;
 use crate::json::Js;
@@ -119,15 +121,31 @@ pub struct Matching<'a> {
 /// `recordType`, else `landing_type`, the type the listened edge lands on).
 /// An arrival about a `Run` is matched to the host's own facts about that
 /// run too (crate::records_door): a fact about a run is that run's write.
+///
+/// A write is kept under the `recordType` its run sent: a create's is the
+/// key of the type it makes, an update's the stamp its record came with. So
+/// each stamp is matched as written and as the key it names in `schema`
+/// (movement_engine::stamp). A stamp two types show is matched as each of
+/// them: the ledger errs toward a longer chain, never toward a loop that
+/// runs on, and an echo's record id is its own whichever type it is.
 pub fn records_of<'a>(arrival: &'a ArrivalIn, matching: Matching<'a>) -> Vec<LedgerRecord<'a>> {
-    let Matching { adapter, landing_type, .. } = matching;
+    let Matching { adapter, landing_type, schema } = matching;
+    let as_written_and_named = |stamp: &'a str| -> Vec<&'a str> {
+        let named = match schema.map(|schema| stamped(schema, stamp)) {
+            Some(Stamped::Key(key)) => vec![key],
+            Some(Stamped::Ambiguous(ambiguous)) => ambiguous.keys().to_vec(),
+            Some(Stamped::NoType) | None => Vec::new(),
+        };
+        std::iter::once(stamp).chain(named.into_iter().filter(|key| *key != stamp)).collect()
+    };
     let about = arrival.about.as_ref().and_then(|about| Some((about.get("recordType")?.as_str()?, about.get("externalId")?.as_str()?)));
     let landing = arrival.landing.as_ref().and_then(|landing| {
         let record_type = landing.get("recordType").and_then(Js::as_str).unwrap_or(landing_type);
         Some((record_type, landing.get("recordId")?.as_str()?))
     });
     let host = about.filter(|(record_type, _)| *record_type == HOST_RUN).map(|(record_type, external_id)| LedgerRecord { adapter: HOST, record_type, external_id });
-    about.into_iter().chain(landing).map(|(record_type, external_id)| LedgerRecord { adapter, record_type, external_id }).chain(host).collect()
+    let module = about.into_iter().chain(landing).flat_map(|(stamp, external_id)| as_written_and_named(stamp).into_iter().map(move |record_type| LedgerRecord { adapter, record_type, external_id }));
+    module.chain(host).collect()
 }
 
 /// The earliest write that can have caused `arrival` (epoch ms): `window_ms`

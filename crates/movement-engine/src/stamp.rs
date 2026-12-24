@@ -20,16 +20,21 @@ pub enum Stamped<'s> {
     /// before 0.18.2.
     NoType,
     /// Two or more types show it. Every reader stops with its one message.
-    Ambiguous(Ambiguous),
+    Ambiguous(Ambiguous<'s>),
 }
 
 /// A stamp that is the name two or more types show.
-pub struct Ambiguous {
+pub struct Ambiguous<'s> {
     stamp: String,
-    keys: Vec<String>,
+    keys: Vec<&'s str>,
 }
 
-impl Ambiguous {
+impl<'s> Ambiguous<'s> {
+    /// The key of each type that shows the stamp.
+    pub fn keys(&self) -> &[&'s str] {
+        &self.keys
+    }
+
     /// The one message every reader stops with.
     pub fn message(&self) -> String {
         let stamp = &self.stamp;
@@ -59,7 +64,7 @@ pub fn stamped<'s>(schema: &'s InstanceSchema, stamp: &str) -> Stamped<'s> {
     match showing.as_slice() {
         [] => Stamped::NoType,
         [key] => Stamped::Key(key),
-        keys => Stamped::Ambiguous(Ambiguous { stamp: stamp.to_string(), keys: keys.iter().map(|key| key.to_string()).collect() }),
+        keys => Stamped::Ambiguous(Ambiguous { stamp: stamp.to_string(), keys: keys.to_vec() }),
     }
 }
 

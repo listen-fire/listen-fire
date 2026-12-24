@@ -1362,11 +1362,11 @@ impl Session {
     /// other store read does: a loop breaker that is silently off is worse
     /// than a delivery that is tried again.
     fn chain_before(&self, adapter: &str, listen: &Listen, arrival: &ArrivalIn) -> Result<Vec<String>, String> {
-        // Over a union, what lands is of the type the member it fired under
-        // lands on: the type the landing states, when one member's does.
-        let landings: Vec<String> = listen.plan.member_plans().iter().filter_map(|plan| plan.hops.last().map(|hop| hop.to.clone())).collect();
-        let stated = arrival.landing.as_ref().and_then(|landing| landing.get("recordType")).and_then(Js::as_str);
-        let landing_type = stated.filter(|stated| landings.iter().any(|to| to == stated)).or(landings.first().map(String::as_str)).unwrap_or_default();
+        // Read only for a landing that states no type of its own (a landing
+        // that states one is matched by it): over a union, the first
+        // member's.
+        let landings = listen.plan.member_plans();
+        let landing_type = landings.first().and_then(|plan| plan.hops.last()).map_or("", |hop| hop.to.as_str());
         let records = crate::loop_breaker::records_of(arrival, crate::loop_breaker::Matching { adapter, landing_type, schema: listen.schema.as_ref() });
         if records.is_empty() {
             return Ok(Vec::new());
