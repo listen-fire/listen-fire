@@ -29,7 +29,7 @@ use crate::lfjson::Found;
 use crate::project::Project;
 use crate::refinements::{InstanceChain, Refining, refine_instance_schema};
 use crate::protocol::shape_error;
-use crate::schema::{Declarant, Introspected, RETIRED_ENTRY_KEYS, RETIRED_MANIFEST_KEYS, ambiguous_arrivals, describe_external_schema, never_empty_beside_many, reference_name, refusal_refused, retired_entry_key, retired_reference_key, undeclared_arrival_field, unreadable_answer_shape_from, unreadable_listening, unreadable_literals_from, unreadable_owned_field, unreadable_record_field, unreadable_settings_become};
+use crate::schema::{Declarant, Introspected, RETIRED_ENTRY_KEYS, RETIRED_MANIFEST_KEYS, ambiguous_arrivals, describe_external_schema, never_empty_beside_many, one_type_per_id, reference_name, refusal_refused, retired_entry_key, retired_reference_key, undeclared_arrival_field, unreadable_answer_shape_from, unreadable_listening, unreadable_literals_from, unreadable_owned_field, unreadable_record_field, unreadable_settings_become};
 use crate::secrets::{Construction, Credential, Credentials, Imported, MissingCredential, Secrets, imported_credentials, missing_credentials};
 use crate::sources::{MovementFile, Parsed, scan_movements};
 
@@ -546,6 +546,9 @@ pub(crate) async fn describe_as(running: &RunningExternal, describing: &Describi
         if let Some(refusal) = retired_entry_key(type_id, entry, &RETIRED_ENTRY_KEYS) {
             return Err(format!("Remote adapter \"{name}\": {refusal}"));
         }
+    }
+    if let Some(refusal) = one_type_per_id(&entry_list) {
+        return Err(format!("Remote adapter \"{name}\" {refusal}"));
     }
     let mut descriptors = IndexMap::new();
     for entry in &entry_list {

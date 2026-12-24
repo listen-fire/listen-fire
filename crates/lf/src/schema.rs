@@ -324,25 +324,21 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
     let meta_entries = input.all_entries.unwrap_or(input.entries);
     let all_entries: Vec<&Js> = meta_entries.iter().chain(input.reached).collect();
     let meta_edge_type_ids: HashSet<String> = meta_entries.iter().map(|e| key(e.get("typeId"))).collect();
+    // Every type is keyed by the module's own id for it, and shows its
+    // `displayName`: two tables of one name in one connection are two types,
+    // and a program's written name is read to a key by the checker alone.
     let display_of = |type_id: &str| -> Option<String> {
         all_entries.iter().find(|e| key(e.get("typeId")) == type_id).map(|e| key(e.get("displayName")))
     };
-    let target_names_of = |reference: &Js| -> Vec<String> {
-        reference_target_type_ids(reference)
-            .into_iter()
-            .map(|type_id| display_of(&type_id).unwrap_or(type_id))
-            .collect::<IndexSet<_>>()
-            .into_iter()
-            .collect()
-    };
+    let target_ids_of = |reference: &Js| -> Vec<String> { reference_target_type_ids(reference).into_iter().collect::<IndexSet<_>>().into_iter().collect() };
 
-    let mut edge_target_names: IndexSet<String> = IndexSet::new();
+    let mut edge_target_ids: IndexSet<String> = IndexSet::new();
     let mut incoming_edge_names: HashMap<String, IndexSet<String>> = HashMap::new();
     for descriptor in input.descriptors.values() {
         for reference in items(descriptor.get("references")) {
-            for name in target_names_of(reference) {
-                edge_target_names.insert(name.clone());
-                incoming_edge_names.entry(name).or_default().insert(key(nullish_or(reference.get("name"), reference.get("fieldId"))));
+            for type_id in target_ids_of(reference) {
+                edge_target_ids.insert(type_id.clone());
+                incoming_edge_names.entry(type_id).or_default().insert(key(nullish_or(reference.get("name"), reference.get("fieldId"))));
             }
         }
     }
@@ -357,50 +353,50 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
     }
     let mut unions = Obj::new();
     let mut union_display_names = Obj::new();
-    // Shapes by name; `writableRoots`, `createShapes` and `updateShapes` name them and are
+    // Shapes by type key; `writableRoots`, `createShapes` and `updateShapes` name them and are
     // materialised at the end, since the TypeScript's registries alias the
     // shape objects a discriminated write later extends.
     let mut shape_by_name: IndexMap<String, Obj> = IndexMap::new();
     let mut writable_roots: Vec<String> = Vec::new();
     let mut refusals = Obj::new();
     let mut writable_targets: IndexSet<String> = IndexSet::new();
-    let mut type_id_by_name: HashMap<String, String> = HashMap::new();
+    let mut projected_ids: HashSet<String> = HashSet::new();
     // A type a record field holds is described, even one marked not
     // readable, so a value written to the field can be held to it. A
     // position gives it no collection: nothing walks to, lists or listens on
-    // it that could not before. By the name the field's position is written
-    // with, as a record field's type is projected.
-    let held_names: HashSet<String> = input
+    // it that could not before.
+    let held_ids: HashSet<String> = input
         .descriptors
         .values()
         .flat_map(|descriptor| items(descriptor.get("fields")))
         .filter(|field| field.get("kind").and_then(Js::as_str) == Some("record"))
         .filter_map(|field| field.get("record")?.get("typeId").and_then(Js::as_str))
-        .map(|type_id| display_of(type_id).unwrap_or_else(|| type_id.to_string()))
+        .map(str::to_string)
         .collect();
+    let shown_as = |position: &mut Js, name: &str, type_id: &str| {
+        if name != type_id && let Js::Obj(fields) = position {
+            fields.insert("displayName".into(), Js::str(name));
+        }
+    };
 
     for entry in input.entries.iter().chain(input.reached) {
         let name = key(entry.get("displayName"));
         let type_id = key(entry.get("typeId"));
-        if let Some(claimed_by) = type_id_by_name.get(&name) {
-            if *claimed_by != type_id {
-                notes.push(format!(
-                    "{adapter_type}: more than one type is named '{name}' — keeping the first; rename one in the source system to address the other"
-                ));
-            }
+        // An entry listed twice is one type; two that differ under one id are
+        // refused before a projection (`one_type_per_id`).
+        if !projected_ids.insert(type_id.clone()) {
             continue;
         }
-        type_id_by_name.insert(name.clone(), type_id.clone());
 
         let readable = truthy(entry.get("readable"));
         let listenable = Js::is_true(entry.get("listenable"));
-        let named = readable || listenable || Js::is_true(entry.get("fires")) || edge_target_names.contains(&name);
-        let held_only = !named && held_names.contains(&name);
+        let named = readable || listenable || Js::is_true(entry.get("fires")) || edge_target_ids.contains(&type_id);
+        let held_only = !named && held_ids.contains(&type_id);
         let positioned = named || held_only;
         if meta_edge_type_ids.contains(&type_id) && (readable || truthy(entry.get("writable")) || listenable) {
             let collection_name = nullish_or(entry.get("collectionName"), None).map(|c| key(Some(c))).unwrap_or_else(|| name.clone());
             if !leave_out_artificial_edge(adapter_type, &collection_name, &mut notes) {
-                let mut collection = obj! { "target" => Js::str(&name) };
+                let mut collection = obj! { "target" => Js::str(&type_id) };
                 // The root descriptor's word on the collection, else the
                 // entry's own: a host that asks no root descriptor (listen-fire)
                 // reads it there.
@@ -429,10 +425,11 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
         let Some(descriptor) = input.descriptors.get(&type_id) else {
             if positioned {
                 let mut position = undescribed();
+                shown_as(&mut position, &name, &type_id);
                 if held_only && let Js::Obj(fields) = &mut position {
                     fields.insert("heldOnly".into(), Js::Bool(true));
                 }
-                positions.insert(name, position);
+                positions.insert(type_id, position);
             }
             continue;
         };
@@ -453,7 +450,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
         let mut dropped_field = false;
         let fields = items(descriptor.get("fields"));
         for field in fields {
-            let position_of = |type_id: &str| display_of(type_id).unwrap_or_else(|| type_id.to_string());
+            let position_of = |type_id: &str| type_id.to_string();
             let Some(type_) = field_type_from_descriptor(field, &Projecting { owner: adapter_type, position_of: &position_of }) else {
                 if field.get("kind").and_then(Js::as_str) != Some("reference") {
                     dropped_field = true;
@@ -535,11 +532,12 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                 continue;
             }
             let field_id = key(reference.get("fieldId"));
-            let target_names = target_names_of(reference);
-            let polymorphic = target_names.len() > 1;
-            let target = if polymorphic { Some(union_key(&target_names)) } else { target_names.first().cloned() };
+            let target_ids = target_ids_of(reference);
+            let polymorphic = target_ids.len() > 1;
+            let target = if polymorphic { Some(union_key(&target_ids)) } else { target_ids.first().cloned() };
             if polymorphic && let Some(target) = &target {
-                unions.insert(target.clone(), Js::strings(union_variants(&target_names)));
+                unions.insert(target.clone(), Js::strings(union_variants(&target_ids)));
+                let target_names: Vec<String> = target_ids.iter().map(|id| display_of(id).unwrap_or_else(|| id.clone())).collect();
                 union_display_names.insert(target.clone(), Js::str(union_display(&target_names)));
             }
             let unpublished: Vec<String> = reference_target_type_ids(reference).into_iter().filter(|t| display_of(t).is_none()).collect();
@@ -564,7 +562,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                 }
             }
             if Js::is_true(reference.get("writable")) {
-                writable_targets.extend(target_names.iter().cloned());
+                writable_targets.extend(target_ids.iter().cloned());
             }
             edge_surface_by_field_id.insert(field_id, edge);
         }
@@ -604,13 +602,15 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
             if held_only {
                 position.insert("heldOnly".into(), Js::Bool(true));
             }
-            positions.insert(name.clone(), Js::from(position));
+            let mut position = Js::from(position);
+            shown_as(&mut position, &name, &type_id);
+            positions.insert(type_id.clone(), position);
         }
 
-        // By the type's name, as a type only ever written has no position.
+        // By the type's key, as a type only ever written has no position.
         let refused = refusals_of(descriptor);
         if !refused.is_empty() {
-            refusals.insert(name.clone(), refusals_js(&refused));
+            refusals.insert(type_id.clone(), refusals_js(&refused));
         }
 
         if !writable_fields.is_empty() {
@@ -627,7 +627,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                 descriptor.get("uniquenessConstraints"),
                 &surface_field_by_internal_id,
                 &edge_surface_by_field_id,
-                incoming_edge_names.get(&name),
+                incoming_edge_names.get(&type_id),
                 &name,
                 &mut notes,
             );
@@ -668,16 +668,16 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
             if let Some(write_union) = write_union {
                 shape.insert("writeUnion".into(), write_union);
             }
-            shape_by_name.insert(name.clone(), shape);
+            shape_by_name.insert(type_id.clone(), shape);
             if truthy(entry.get("writable")) {
-                writable_roots.push(name);
+                writable_roots.push(type_id);
             }
         }
     }
 
-    let entry_names: HashSet<String> = all_entries.iter().map(|e| key(e.get("displayName"))).collect();
-    for target in &edge_target_names {
-        if positions.contains_key(target) || entry_names.contains(target) {
+    let entry_ids: HashSet<String> = all_entries.iter().map(|e| key(e.get("typeId"))).collect();
+    for target in &edge_target_ids {
+        if positions.contains_key(target) || entry_ids.contains(target) {
             continue;
         }
         positions.insert(target.clone(), undescribed());
@@ -693,17 +693,16 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
         false => Vec::new(),
     };
 
-    let described_type_names: HashSet<String> =
-        all_entries.iter().filter(|e| input.descriptors.contains_key(&key(e.get("typeId")))).map(|e| key(e.get("displayName"))).collect();
+    let described_type_ids: HashSet<String> = all_entries.iter().map(|e| key(e.get("typeId"))).filter(|id| input.descriptors.contains_key(id)).collect();
     for (type_id, descriptor) in input.descriptors {
         let Some(declaration) = descriptor.get("discriminatedWrite") else { continue };
         let name = display_of(type_id).unwrap_or_else(|| type_id.clone());
-        let Some(base) = shape_by_name.get(&name).cloned() else { continue };
+        let Some(base) = shape_by_name.get(type_id).cloned() else { continue };
         let mut variants = Obj::new();
         if let Some(Js::Obj(variant_types)) = declaration.get("variantTypes") {
             for (literal, variant_type) in variant_types {
                 let variant_type_name = key(Some(variant_type));
-                if !described_type_names.contains(&variant_type_name) {
+                if !described_type_ids.contains(&variant_type_name) {
                     notes.push(format!(
                         "{adapter_type}: {name} declares write variant \"{literal}\" as type '{variant_type_name}', which was never described — the variant is omitted rather than collapsed onto the base shape, so a body naming that variant's own fields is rejected rather than silently accepted."
                     ));
@@ -721,7 +720,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
             discriminated.insert("discriminant".into(), discriminant.clone());
         }
         discriminated.insert("variants".into(), Js::from(variants));
-        if let Some(shape) = shape_by_name.get_mut(&name) {
+        if let Some(shape) = shape_by_name.get_mut(type_id) {
             shape.insert("discriminated".into(), Js::from(discriminated));
         }
     }
@@ -1015,6 +1014,22 @@ pub fn refusal_refused(type_id: &str, descriptor: &Js) -> Option<String> {
 /// `subscriptionScopeKeys`): each said what a settings listen could hear.
 pub const RETIRED_ENTRY_KEYS: [&str; 2] = ["fires", "firesOn"];
 pub const RETIRED_MANIFEST_KEYS: [&str; 4] = ["subscribableEvents", "defaultSubscribedEvents", "listenConfig", "subscriptionScopeKeys"];
+
+/// The refusal of a module that lists two different types under one id:
+/// the id is a type's one identity, so the connection could not say which
+/// of the two a record stamped with it is. An entry listed twice alike is
+/// one type.
+pub fn one_type_per_id(entries: &[Js]) -> Option<String> {
+    entries.iter().enumerate().find_map(|(at, entry)| {
+        let type_id = entry.get("typeId").and_then(Js::as_str)?;
+        let other = entries[..at].iter().find(|earlier| earlier.get("typeId").and_then(Js::as_str) == Some(type_id) && *earlier != entry)?;
+        Some(format!(
+            "lists two different types under the id '{type_id}' ('{}' and '{}'): give each type its own id",
+            key(other.get("displayName")),
+            key(entry.get("displayName"))
+        ))
+    })
+}
 
 /// The refusal of an entry point (or, `name` its adapter, a manifest) that
 /// declares a key 0.13 retired (engine-contracts `retiredEntryKey` says the
@@ -1674,7 +1689,7 @@ mod tests {
         );
         let descriptors: IndexMap<String, Js> = [("co".to_string(), descriptor)].into_iter().collect();
         let schema = describe_external_schema("crm", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
-        let company = schema.get("positions").and_then(|p| p.get("Company")).unwrap();
+        let company = schema.get("positions").and_then(|p| p.get("co")).unwrap();
         assert_eq!(company.get("description").and_then(Js::as_str), Some("A company."));
         let docs = company.get("fieldDocs").unwrap();
         assert_eq!(docs.get("Name").and_then(Js::as_str), Some("Its legal name."));
@@ -1713,6 +1728,49 @@ mod tests {
         assert_eq!(schema.get("collections").unwrap().to_json(), r#"{"Deal":{"target":"Deal"}}"#);
     }
 
+    /// Two bases' tables of one name: two types, each keyed by the module's
+    /// id for it and showing the name; every map names a type by that key.
+    #[test]
+    fn two_types_of_one_name_are_two_positions_keyed_by_their_ids() {
+        let entries = [
+            js(r#"{ "typeId": "tblA", "displayName": "Deals", "collectionName": "Pipeline Deals", "writable": true, "readable": true }"#),
+            js(r#"{ "typeId": "tblB", "displayName": "Deals", "collectionName": "Ops Deals", "writable": true, "readable": true }"#),
+            js(r#"{ "typeId": "Note", "displayName": "Note", "writable": false, "readable": true }"#),
+        ];
+        let described = |type_id: &str, field: &str, references: &str| {
+            js(&format!(r#"{{ "typeId": "{type_id}", "displayName": "Deals", "fields": [{{ "fieldId": "{field}", "displayName": "{field}", "kind": "string", "writable": true }}], "references": [{references}], "refusals": [{{ "kind": "Closed", "fields": [] }}] }}"#))
+        };
+        let descriptors: IndexMap<String, Js> = [
+            ("tblA".to_string(), described("tblA", "Stage", r#"{ "fieldId": "n", "name": "Notes", "targetTypeId": "Note", "cardinality": "many", "writable": true }"#)),
+            ("tblB".to_string(), described("tblB", "Amount", "")),
+        ]
+        .into_iter()
+        .collect();
+        let schema = describe_external_schema("crm", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        let keys = |map: &str| match schema.get(map) {
+            Some(Js::Obj(entries)) => entries.keys().cloned().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        assert_eq!(keys("positions"), ["tblA", "tblB", "Note"]);
+        let shows = |key: &str| schema.get("positions").and_then(|p| p.get(key)).and_then(|p| p.get("displayName")).map(Js::to_json);
+        assert_eq!((shows("tblA"), shows("tblB"), shows("Note")), (Some(r#""Deals""#.into()), Some(r#""Deals""#.into()), None), "a key equal to its name shows nothing more");
+        assert_eq!(schema.get("positions").and_then(|p| p.get("tblB")).and_then(|p| p.get("properties")).unwrap().to_json(), r#"{"Amount":"text"}"#);
+        assert_eq!(schema.get("collections").unwrap().to_json(), r#"{"Pipeline Deals":{"target":"tblA"},"Ops Deals":{"target":"tblB"},"Note":{"target":"Note"}}"#);
+        assert_eq!((keys("writableRoots"), keys("refusals")), (vec!["tblA".to_string(), "tblB".to_string()], vec!["tblA".to_string(), "tblB".to_string()]));
+        assert_eq!(schema.get("positions").and_then(|p| p.get("tblA")).and_then(|p| p.get("edges")).and_then(|e| e.get("Notes")).and_then(|e| e.get("target")).map(Js::to_json), Some(r#""Note""#.into()));
+    }
+
+    #[test]
+    fn a_connection_whose_module_gives_two_shapes_one_id_is_refused() {
+        let deals = js(r#"{ "typeId": "tblA", "displayName": "Deals", "writable": true, "readable": true }"#);
+        let other = js(r#"{ "typeId": "tblA", "displayName": "Leads", "writable": false, "readable": true }"#);
+        assert_eq!(
+            one_type_per_id(&[deals.clone(), other]).as_deref(),
+            Some("lists two different types under the id 'tblA' ('Deals' and 'Leads'): give each type its own id")
+        );
+        assert_eq!(one_type_per_id(&[deals.clone(), deals]), None, "one type listed twice alike is one type");
+    }
+
     fn described_with(refusals: &str) -> Js {
         js(&format!(r#"{{ "typeId": "co", "displayName": "Company", "fields": [], "references": [], "refusals": {refusals} }}"#))
     }
@@ -1725,10 +1783,10 @@ mod tests {
         );
         let descriptors: IndexMap<String, Js> = [("co".to_string(), descriptor)].into_iter().collect();
         let schema = describe_external_schema("crm", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
-        assert!(schema.get("positions").and_then(|p| p.get("Company")).is_none(), "a write-only type makes no position");
+        assert!(schema.get("positions").and_then(|p| p.get("co")).is_none(), "a write-only type makes no position");
         assert_eq!(
             schema.get("refusals").unwrap().to_json(),
-            r#"{"Company":[{"kind":"LegalHold","description":"A hold forbids it.","fields":{"Rule text":"text","Until":"date","Ids":{"kind":"list","of":"number"}}},{"kind":"Locked","fields":{}}]}"#
+            r#"{"co":[{"kind":"LegalHold","description":"A hold forbids it.","fields":{"Rule text":"text","Until":"date","Ids":{"kind":"list","of":"number"}}},{"kind":"Locked","fields":{}}]}"#
         );
     }
 
@@ -1971,9 +2029,9 @@ mod tests {
         let collection = schema.get("collections").and_then(|c| c.get("Tick")).unwrap();
         assert_eq!(
             collection.to_json(),
-            r#"{"target":"Tick","readable":false,"listenable":true,"bounded":false,"boundedBy":["Schedule"],"delivery":"polled","pollEverySeconds":60}"#
+            r#"{"target":"tick","readable":false,"listenable":true,"bounded":false,"boundedBy":["Schedule"],"delivery":"polled","pollEverySeconds":60}"#
         );
-        assert!(schema.get("positions").and_then(|p| p.get("Tick")).is_some(), "what a root listen lands on is a position");
+        assert!(schema.get("positions").and_then(|p| p.get("tick")).is_some(), "what a root listen lands on is a position");
     }
 
     #[test]
@@ -2040,13 +2098,13 @@ mod tests {
         );
         let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&descriptor))].into_iter().collect();
         let schema = describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
-        let shape = schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap();
+        let shape = schema.get("writableRoots").and_then(|w| w.get("Msg")).unwrap();
         assert_eq!(shape.get("fieldFunctions").unwrap().to_json(), r#"{"Message":["SLACK_MESSAGE"]}"#);
         // A shape no field of which offers one says nothing.
         let plain = format!(r#"{{"typeId":"Msg","displayName":"Message","fields":[{{"fieldId":"ts","displayName":"Ts","kind":"string","writable":true}}],"references":[]}}"#);
         let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&plain))].into_iter().collect();
         let schema = describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
-        assert!(schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap().get("fieldFunctions").is_none());
+        assert!(schema.get("writableRoots").and_then(|w| w.get("Msg")).unwrap().get("fieldFunctions").is_none());
     }
 
     /// Two fields of one display name: a write is held to the last, as the
@@ -2077,7 +2135,7 @@ mod tests {
                     let descriptor = format!(r#"{{"typeId":"Msg","displayName":"Message","fields":[{{"fieldId":"t","displayName":"Title","kind":"string","writable":true}},{}],"references":[]}}"#, listed.join(","));
                     let descriptors: IndexMap<String, Js> = [("Msg".to_string(), js(&descriptor))].into_iter().collect();
                     let schema = describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
-                    let shape = schema.get("writableRoots").and_then(|w| w.get("Message"));
+                    let shape = schema.get("writableRoots").and_then(|w| w.get("Msg"));
                     let listed = shape.and_then(|shape| shape.get("requiredFields")).is_some_and(|r| r.to_json().contains("Body"));
                     let expected = fields.iter().any(|(_, counts)| *counts);
                     assert_eq!(listed, expected, "{first_name}, {second_name}, then {:?}: {}", third.map(|(name, _, _)| name), shape.map(|s| s.to_json()).unwrap_or_default());
@@ -2100,17 +2158,17 @@ mod tests {
             describe_external_schema("chat", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors })
         };
         let schema = schema_of(true, false);
-        let shape = schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap();
+        let shape = schema.get("writableRoots").and_then(|w| w.get("Msg")).unwrap();
         assert_eq!(shape.get("fieldFunctions").unwrap().to_json(), r#"{"Body":["LAST_ONE"]}"#);
         assert_eq!(shape.get("fields").and_then(|f| f.get("Body")).unwrap().to_json(), r#""number""#);
-        let read = schema.get("positions").and_then(|p| p.get("Message")).and_then(|p| p.get("properties")).and_then(|p| p.get("Body")).unwrap();
+        let read = schema.get("positions").and_then(|p| p.get("Msg")).and_then(|p| p.get("properties")).and_then(|p| p.get("Body")).unwrap();
         assert_eq!(read.to_json(), r#""text""#);
         // The engine fails a write missing the name where ANY field of the name
         // is required (write.rs `apply_create`), so the schema says it is
         // required in each combination but neither.
         for (first, last, required) in [(false, false, false), (true, false, true), (false, true, true), (true, true, true)] {
             let schema = schema_of(first, last);
-            let shape = schema.get("writableRoots").and_then(|w| w.get("Message")).unwrap();
+            let shape = schema.get("writableRoots").and_then(|w| w.get("Msg")).unwrap();
             let listed = shape.get("requiredFields").is_some_and(|r| r.to_json().contains("Body"));
             assert_eq!(listed, required, "first required: {first}, last required: {last}: {}", shape.to_json());
         }
@@ -2214,7 +2272,7 @@ mod tests {
         let schema = tick_schema(r#"{"typeId":"tick","displayName":"Tick","writable":false,"readable":true}"#);
         let read: movement_parser::catalog::types::InstanceSchema = movement_parser::catalog::types::read_catalog(&schema.to_json()).unwrap();
         assert_eq!(
-            read.positions["Tick"].properties["Schedule"],
+            read.positions["tick"].properties["Schedule"],
             movement_parser::catalog::types::FieldType::Composite(movement_parser::catalog::types::Composite::Owned {
                 name: "Cron".into(),
                 owner: "cron".into(),

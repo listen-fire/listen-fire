@@ -571,10 +571,13 @@ pub async fn refine_instance_schema<W: Walk>(schema: Js, chains: &[&InstanceChai
         return Ok(Js::Obj(schema));
     }
     let mut refining = Grafting { input, schema, attempted: HashSet::new(), grafted: IndexMap::new() };
+    // What the connection holds before any walk: a name only members hold is
+    // searched among them all, so a walk grafted earlier cannot decide it.
+    let unwalked = refining.clone_positions();
     for chain in chains {
         let mut current = chain.start_position.clone();
         if let Some(named) = &chain.start_position {
-            if refining.type_named(named) == TypeName::Unknown {
+            if type_name_among(named, &unwalked.iter().map(|(key, shown)| (key.as_str(), shown.as_str())).collect::<Vec<_>>()) == TypeName::Unknown {
                 refining.ground_named(named).await?;
             }
             match refining.type_named(named) {
@@ -619,11 +622,20 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
     /// only by a record field answers (the catalog's `heldOnly`, the
     /// checker's `named_by_programs`).
     fn type_named(&self, name: &str) -> TypeName {
+        type_name_among(name, &self.named_types().collect::<Vec<_>>())
+    }
+
+    /// Each type a program may name, by its key beside the name it shows.
+    fn named_types(&self) -> impl Iterator<Item = (&str, &str)> {
         let positions = match self.schema.get("positions") {
-            Some(Js::Obj(positions)) => positions.iter().filter(|(_, p)| !Js::is_true(p.get("heldOnly"))).map(|(key, p)| (key.as_str(), shown(key, p))).collect::<Vec<_>>(),
-            _ => Vec::new(),
+            Some(Js::Obj(positions)) => Some(positions.iter().filter(|(_, p)| !Js::is_true(p.get("heldOnly"))).map(|(key, p)| (key.as_str(), shown(key, p)))),
+            _ => None,
         };
-        type_name_among(name, &positions)
+        positions.into_iter().flatten()
+    }
+
+    fn clone_positions(&self) -> Vec<(String, String)> {
+        self.named_types().map(|(key, shown)| (key.to_string(), shown.to_string())).collect()
     }
 
     fn entry(&mut self, map: &str) -> &mut Obj {
@@ -723,9 +735,11 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
     /// A record type the program names that the schema lacks: one a member
     /// of a type lands on (a table's changes, and the row each change
     /// holds), the member then grafted as a walk narrowed to it would be.
-    /// The members searched are those the connection's root hands over; a
-    /// name more than one of them lands on is left unknown, as is one none
-    /// does, and where it is written the checker says so.
+    /// The members searched are those the connection's root hands over,
+    /// every one of them, whatever a walk grafted before: the name's verdict
+    /// depends on what the connection holds, never on what else the project
+    /// walks. A name none lands on is left unknown, and where it is written
+    /// the checker says so.
     async fn ground_named(&mut self, named: &str) -> Result<(), String> {
         if !self.attempted.insert(format!("named:{named}")) {
             return Ok(());
@@ -743,8 +757,10 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
                 landing_on.push((member, type_name));
             }
         }
-        if let [(member, type_name)] = landing_on.as_slice() {
-            self.graft_member(type_name, member, &format!("named:{named}")).await.map_err(failed)?;
+        // Each member is grafted, so two that hold the name are two types
+        // showing it, which the checker refuses by naming both.
+        for (member, type_name) in landing_on {
+            self.graft_member(&type_name, &member, &format!("named:{named}")).await.map_err(failed)?;
         }
         Ok(())
     }
@@ -813,7 +829,7 @@ fn project_refined<W>(input: &Refining<'_, '_, W>, refined: &Refined) -> Result<
     entries.push(entry(refined.synthetic, refined.name));
     let mut descriptors: IndexMap<String, Js> = [(refined.synthetic.to_string(), refined.descriptor.clone())].into_iter().collect();
     for (target, descriptor) in refined.landings {
-        entries.push(entry(target, target));
+        entries.push(entry(target, shown(target, descriptor)));
         descriptors.insert(target.clone(), descriptor.clone());
     }
     let projected = crate::schema::instance_schema_from_descriptors(&crate::schema::ProjectionInput {
@@ -828,8 +844,11 @@ fn project_refined<W>(input: &Refining<'_, '_, W>, refined: &Refined) -> Result<
         lazily_walked: false,
     });
     let of = |map: &str, name: &str| projected.schema.get(map).and_then(|m| m.get(name)).cloned();
+    // The projection keys the member by its synthetic id, showing its refined
+    // name; it is grafted under that name, so a message about a type it holds
+    // can say which member holds it.
     Ok(Projected {
-        position: of("positions", refined.name),
+        position: of("positions", refined.synthetic),
         landings: refined.landings.iter().filter_map(|(target, _)| Some((target.clone(), of("positions", target)?))).collect(),
         create_shapes: refined.landings.iter().filter_map(|(target, _)| Some((target.clone(), of("createShapes", target)?))).collect(),
     })
@@ -940,6 +959,16 @@ mod tests {
         Js::Obj(obj! { "fieldId" => Js::str(id), "name" => Js::str(name), "targetTypeId" => Js::str(name), "cardinality" => Js::str("many"), "writable" => Js::Bool(true) })
     }
 
+    /// A table the module keys by its own id, which differs from the name
+    /// it shows: each sheet's `Deals` is its own type.
+    fn keyed_edge(id: &str, name: &str) -> Js {
+        Js::Obj(obj! { "fieldId" => Js::str(id), "name" => Js::str(name), "targetTypeId" => Js::str(id), "cardinality" => Js::str("many"), "writable" => Js::Bool(true) })
+    }
+
+    fn keyed(id: &str, name: &str, fields: Vec<Js>) -> Js {
+        Js::Obj(obj! { "typeId" => Js::str(id), "displayName" => Js::str(name), "fields" => Js::Arr(fields), "references" => Js::Arr(Vec::new()) })
+    }
+
     impl Walk for Sheets {
         async fn edges_from(&self, position: &Js, _: Option<&Js>) -> Result<Js, String> {
             let kind = position.get("recordType").and_then(Js::as_str).unwrap_or_default().to_string();
@@ -958,16 +987,16 @@ mod tests {
                     }),
                 }),
                 ("Spreadsheet", "sh1") if self.clashing => Js::Obj(obj! {
-                    "descriptor" => descriptor("Sheet — Pipeline Sheet", vec![], vec![table_edge("tblE", "Deals")]),
+                    "descriptor" => descriptor("Sheet — Pipeline Sheet", vec![], vec![keyed_edge("tblE", "Deals")]),
                     "targetPositions" => Js::Obj(obj! { "tblE" => member("Table", "tblE", Js::Obj(obj! { "Name" => Js::str("Deals") })) }),
                 }),
                 ("Spreadsheet", "sh1") => Js::Obj(obj! {
                     "descriptor" => descriptor("Sheet — Pipeline Sheet", vec![], vec![table_edge("tblC", "Companies")]),
                     "targetPositions" => Js::Obj(obj! { "tblC" => member("Table", "tblC", Js::Obj(obj! { "Name" => Js::str("Companies") })) }),
                 }),
-                ("Table", "tblE") => Js::Obj(obj! { "descriptor" => descriptor("Deals", vec![text_field("Stage")], vec![]) }),
+                ("Table", "tblE") => Js::Obj(obj! { "descriptor" => keyed("tblE", "Deals", vec![text_field("Stage")]) }),
                 ("Spreadsheet", "sh2") => Js::Obj(obj! {
-                    "descriptor" => descriptor("Sheet — Other Sheet", vec![], vec![table_edge("tblD", "Deals")]),
+                    "descriptor" => descriptor("Sheet — Other Sheet", vec![], vec![keyed_edge("tblD", "Deals")]),
                     "targetPositions" => Js::Obj(obj! { "tblD" => member("Table", "tblD", Js::Obj(obj! { "Name" => Js::str("Deals") })) }),
                 }),
                 // A company's notes, each by its author: two levels on from the table.
@@ -980,7 +1009,7 @@ mod tests {
                     "targetPositions" => Js::Obj(obj! { "Author" => member("Person", "p1", Js::Obj(Obj::new())) }),
                 }),
                 ("Person", "p1") => Js::Obj(obj! { "descriptor" => descriptor("Person", vec![text_field("Email")], vec![]) }),
-                ("Table", "tblD") => Js::Obj(obj! { "descriptor" => descriptor("Deals", vec![text_field("Amount")], vec![]) }),
+                ("Table", "tblD") => Js::Obj(obj! { "descriptor" => keyed("tblD", "Deals", vec![text_field("Amount")]) }),
                 _ => Js::Null,
             })
         }
@@ -1286,13 +1315,10 @@ mod tests {
     /// and the project's check (both files' chains) say the same of `a.mvt`,
     /// in either order of its statements.
     ///
-    /// It fails today: the tool files each landing under its name, so the
-    /// first sheet's `Deals` grafted is the only `Deals`, and with the other
-    /// file walked first the pipeline sheet's `Deals` reads the other's
-    /// fields. Once the tool files each table under its own id, the verdict
-    /// both must agree on is `MOV_TYPE_NAME_AMBIGUOUS`.
+    /// The tool files each table under its own id, so the verdict both
+    /// agree on is `MOV_TYPE_NAME_AMBIGUOUS`, and the walk to the pipeline
+    /// sheet's `Deals` reads that table's own `Stage`.
     #[test]
-    #[ignore = "held for the tool keying each type by its module's id (stage 4 of the type id fix)"]
     fn a_type_named_alone_has_one_verdict_whatever_else_the_project_walks() {
         let header = "import { sheets } from adapters\ns = connect sheets\n\n";
         let named = "function score(d: <s-[:Deals]->>) {\n  return d.Stage\n}\n";
@@ -1302,8 +1328,16 @@ mod tests {
             let alone = checked(&refined_clashing(&[&a]).0, &a);
             let project = checked(&refined_clashing(&[&a, &b]).0, &a);
             let project_b_first = checked(&refined_clashing(&[&b, &a]).0, &a);
-            assert_eq!(project, alone, "{a}");
-            assert_eq!(project_b_first, alone, "{a}");
+            // The verdict, and each member it names; the order it lists them
+            // in is the order they were described.
+            for verdict in [&alone, &project, &project_b_first] {
+                assert_eq!(verdict.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_TYPE_NAME_AMBIGUOUS"], "{a}: {verdict:?}");
+                let message = &verdict[0].1;
+                assert!(message.contains(r#"'Spreadsheet "Pipeline Sheet"' (fields: Stage)"#) && message.contains(r#"'Spreadsheet "Other Sheet"' (fields: Amount)"#), "{message}");
+                assert!(!message.contains("tbl"), "the refusal speaks in names: {message}");
+            }
         }
+        let walked_only = format!("{header}{walked}");
+        assert_eq!(checked(&refined_clashing(&[&walked_only, &b]).0, &walked_only), Vec::<(String, String)>::new(), "a walk to one sheet's Deals reads its own fields");
     }
 }
