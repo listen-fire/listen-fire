@@ -1415,7 +1415,8 @@ export interface InvokeFieldFunctionInput {
 
 /** One parent → child connection a write carries (`WriteInput.parentLinks`). */
 export interface ParentLink {
-  /** The parent's type id. Adapters need this to scope edge / reference
+  /** The parent's type id (a tool before 0.18.2 sends its display name; see
+   *  `WriteInput.recordType`). Adapters need this to scope edge / reference
    *  resolution to the parent's type. */
   recordType: string;
   /** External id of the parent record (returned by the parent's
@@ -1459,8 +1460,10 @@ export function singleParentLink(input: Pick<WriteInput, 'parentLinks'>): Parent
 }
 
 export interface WriteInput {
-  /** The type id (`typeId` in the schema), never a display name: two types
-   *  may show one name. */
+  /** The type's id (`typeId` in the schema): two types may show one name, so
+   *  the id is the identity. A tool before 0.18.2 and a module not yet
+   *  released again still send the display name; accept it, as the kit does
+   *  (it resolves a name one type shows, and refuses a name two types show). */
   recordType: string;
   fields: Record<string, unknown>;
   /**
@@ -1533,7 +1536,8 @@ export interface WriteInput {
     adapterType: string;
     /** The source's record id. */
     recordId: string;
-    /** Source-side type id, for `linked_object.external_object_type`. */
+    /** Source-side type (the id; an older tool sends the display name), for
+     *  `linked_object.external_object_type`. */
     recordType?: string;
   };
 }
@@ -1543,7 +1547,8 @@ export interface UpdateInput extends WriteInput {
 }
 
 export interface DeleteInput {
-  /** The type id (`typeId` in the schema). */
+  /** The type's id (`typeId` in the schema); an older tool sends the display
+   *  name (see `WriteInput.recordType`). */
   recordType: string;
   externalId: string;
   mutationContext: MutationContext;
@@ -1717,7 +1722,8 @@ export type InboundCheck =
   | { outcome: 'reply'; status: number; text?: string; html?: string; json?: unknown };
 
 export interface ReadInput {
-  /** The type id (`typeId` in the schema). */
+  /** The type's id (`typeId` in the schema); an older tool sends the display
+   *  name (see `WriteInput.recordType`). */
   recordType: string;
   externalId: string;
   /** When set, request only these fields (adapter may ignore and return all). */

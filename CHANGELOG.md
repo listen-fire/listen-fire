@@ -28,7 +28,8 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Changed
 
-- A module built on the module kit no longer takes the last of two types that show one name. One Airtable login sees two bases, `Pipeline Tracker` and `Ops`, each with a table `Deals`; a call that named `Deals` reached whichever table the module listed last. The kit now answers such a name with a refusal that names both type ids, a type id resolves to itself, and a name only one type shows resolves to that type as before. The contract's comments now say that `recordType` on a call and on a stamped record is the type id the module's schema gives, never the display name.
+- The module kit's name resolver no longer takes the last of two types that show one name. Take a connection whose entries are `tblA` and `tblB`, both shown as `Deals`, with different fields. The kit used to answer the name `Deals` with `tblB` and with `tblB`'s fields. It now answers `tblA` with `tblA`'s fields and `tblB` with `tblB`'s, and refuses `Deals`, naming both ids, whether the question is for the type, a field, an edge or a collection, and in the `try…` variants too. A name only one entry shows resolves to that entry as before. This is the kit only: a module that keeps its own table of names, and the tool, which still passes the display name, are not changed by it.
+- The contract for `recordType` on a call and on a stamped record is the type's id (`typeId` in the module's schema). A tool before 0.18.2 and a module not yet released again still send and stamp the display name, so a module must accept both; the kit resolves a name one type shows.
 
 ## [0.18.1] - 2026-12-24
 

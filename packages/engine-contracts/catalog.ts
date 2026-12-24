@@ -2344,8 +2344,9 @@ export function isEphemeralPosition(p: Position): p is EphemeralNode {
 // conversions become mechanical). See 4_implementation.md.
 
 /** A stable external record: durable `recordId`, optional materialised `data`.
- *  `recordType` is the stamp: the type id the schema gives the record's type,
- *  not its display name. */
+ *  `recordType` is the stamp: the contract is the type id the schema gives
+ *  the record's type. A module not yet released again still stamps the
+ *  display name, which the kit resolves when one type shows it. */
 export function makeStablePosition(input: {
   adapterType: string;
   recordType: string | null;
@@ -2360,7 +2361,7 @@ export function makeStablePosition(input: {
 }
 
 /** An unstable node: content carried inline. Inbound payloads, etc.
- *  `recordType` is the type id, as for a stable position. */
+ *  `recordType` is the type id by the contract, as for a stable position. */
 export function makeUnstablePosition(input: {
   adapterType: string;
   recordType: string | null;
