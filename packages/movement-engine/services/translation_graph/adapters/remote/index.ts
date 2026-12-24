@@ -83,9 +83,12 @@ import type {
 import type { TriggerEvent, TriggerType } from '../../triggers/types';
 import type { Expression } from 'movement-lang/expression/types';
 import type { AuthStrategy } from '../../protocol/client';
-import type { MethodName, WireCredentialDeclarationShape, WireCredentialShape, WireCredentialUpdateShape, WireDeclaredLimitShape, WirePluginResultShape, WirePollEdgeInputShape, WirePollEdgeResultShape } from 'engine-contracts';
+import type { MethodName, WireModuleSettingShape, WireCredentialDeclarationShape, WireCredentialShape, WireCredentialUpdateShape, WireDeclaredLimitShape, WirePluginResultShape, WirePollEdgeInputShape, WirePollEdgeResultShape } from 'engine-contracts';
 
 import { authHeader, callDeadlineOf, postRpc, parseWireResult, RemoteProtocolError } from '../../protocol/client';
+
+/** The call deadline an adapter's config names, checked: a host that starts a module checks it before anything runs. */
+export { callDeadlineOf };
 import { limited, limiterSlot, limitRequest, type Limiter } from '../../../limiter/limiter';
 import { SecretVersionConflict, withSecret, type Refresher, type SecretsFamily } from 'module-runtime/secrets/family';
 import { holdsNoToken, isLoopbackHost, refuseDeclarations, refuseTokenUpdate, sentFields, TOKEN_KEY_FIELD_FIELD, tokenSettingsOf, type TokenSettings } from 'module-runtime/secrets/jwt_bearer';
@@ -131,6 +134,9 @@ export interface RemoteAdapterConfig {
   /** How long one call to the module may take, its answer read whole: a whole number of milliseconds from 1 to
    *  2147483647, else refused when the adapter is made. Default 600000, listen-fire's `callTimeout`. */
   callDeadlineMs?: number;
+  /** The connection's settings, sent on every call as the request's `settings` (as listen-fire sends an install's,
+   *  `crates/lf/src/credential_calls.rs` `settings_sent`). Absent or empty: none is sent. */
+  settings?: Readonly<Record<string, string>>;
 }
 
 export interface RemoteManifest {
@@ -149,6 +155,13 @@ export interface RemoteManifest {
   limits?: readonly WireDeclaredLimitShape[];
   /** The names of the settings the module declares (protocol `settings`): a `jwtBearer` key may not be one. */
   settingNames?: readonly string[];
+  /** The settings the module declares (protocol `settings`), as it declares them. */
+  settings?: readonly WireModuleSettingShape[];
+  /** Whether it declares webhooks (protocol `inbound`), a poll (`poll`), and the names of its periodic tasks
+   *  (`periodic`): a host that serves none of them refuses the module by name. */
+  declaresInbound?: boolean;
+  declaresPoll?: boolean;
+  periodicNames?: readonly string[];
   /** The names of the module's entry position args (protocol `positionArgs`): a `jwtBearer` key may not be one. */
   positionArgNames?: readonly string[];
 }
@@ -274,7 +287,11 @@ export async function fetchRemoteManifest(
     ...(result.credentials !== undefined ? { credentials: result.credentials } : {}),
     ...(result.limits !== undefined ? { limits: result.limits } : {}),
     settingNames: (result.settings ?? []).map((setting) => setting.name),
+    ...(result.settings !== undefined ? { settings: result.settings } : {}),
     positionArgNames: (result.positionArgs ?? []).map((arg) => arg.name),
+    declaresInbound: result.inbound !== undefined,
+    declaresPoll: result.poll !== undefined,
+    periodicNames: (result.periodic ?? []).map((task) => task.name),
   };
 }
 
@@ -297,6 +314,10 @@ interface RemoteAdapterInput {
    *  `unauthorized`). It hands each attempt the secret to send. Without it,
    *  every call sends `secret`. */
   authorize?: <T>(call: (secret: string) => Promise<T>) => Promise<T>;
+  /** Where one call goes and the secret it carries, asked before each attempt: a host that may start the module's
+   *  process again hands the address and the secret of the process running now. Given it, `config.baseUrl`,
+   *  `secret` and `authorize` are not used for a call. */
+  reach?: <T>(call: (at: { baseUrl: string; secret: string }) => Promise<T>) => Promise<T>;
   /** The install's credential, when the manifest declares one. */
   credential?: RemoteCredentialBinding;
   /** The limiter slot every call asks first; the process's by default. */
@@ -326,7 +347,7 @@ export class RemoteAdapter implements Adapter {
   readonly arrivals?: ArrivalsCapability;
 
   private readonly config: RemoteAdapterConfig;
-  private readonly authorize: <T>(call: (secret: string) => Promise<T>) => Promise<T>;
+  private readonly reach: <T>(call: (at: { baseUrl: string; secret: string }) => Promise<T>) => Promise<T>;
   private readonly cacheScopeId: string;
   private readonly advertised: ReadonlySet<string>;
   private readonly documents: DocumentStore;
@@ -343,7 +364,9 @@ export class RemoteAdapter implements Adapter {
     this.limits = input.manifest.limits ?? [];
     this.config = input.config;
     const { secret } = input;
-    this.authorize = input.authorize ?? ((call) => call(secret));
+    const authorize = input.authorize ?? (<T>(call: (secret: string) => Promise<T>) => call(secret));
+    const baseUrl = input.config.baseUrl;
+    this.reach = input.reach ?? ((call) => authorize((sent) => call({ baseUrl, secret: sent })));
     this.cacheScopeId = input.cacheScopeId;
     this.documents = input.documents;
     this.adapterType = input.manifest.adapterType;
@@ -399,14 +422,15 @@ export class RemoteAdapter implements Adapter {
   private moduleRefresher(declaration: WireCredentialDeclarationShape): Refresher {
     return async (current) => {
       let update: WireCredentialUpdateShape | undefined;
-      const raw = await this.authorize((secret) =>
+      const raw = await this.reach(({ baseUrl, secret }) =>
         postRpc({
-          baseUrl: this.config.baseUrl,
+          baseUrl,
           auth: authHeader(this.config.authStrategy, secret),
           teamId: this.config.teamId,
           method: 'refreshCredential',
           cacheScopeId: this.cacheScopeId,
           params: {},
+          ...(this.config.settings !== undefined ? { settings: this.config.settings } : {}),
           credential: { name: declaration.name, fields: this.sent(declaration, current.fields) },
           onCredentialUpdate: async (answered) => {
             update = answered;
@@ -503,14 +527,15 @@ export class RemoteAdapter implements Adapter {
     // A throttle the provider answers holds this caller's next calls.
     const onThrottle = (waitMs: number) => this.limiter.throttle({ key: request.key, until: new Date(Date.now() + waitMs).toISOString() });
     const result = await this.withCredential((credential, onCredentialUpdate) =>
-      this.authorize((secret) =>
+      this.reach(({ baseUrl, secret }) =>
         limited(this.limiter, request, () => postRpc({
-          baseUrl: this.config.baseUrl,
+          baseUrl,
           auth: authHeader(this.config.authStrategy, secret),
           teamId: this.config.teamId,
           method,
           cacheScopeId: this.cacheScopeId,
           params,
+          ...(this.config.settings !== undefined ? { settings: this.config.settings } : {}),
           ...(credential !== undefined ? { credential } : {}),
           ...(onCredentialUpdate !== undefined ? { onCredentialUpdate } : {}),
           onThrottle,

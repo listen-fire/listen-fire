@@ -139,6 +139,17 @@ function notAnsweredWithin(call: { baseUrl: string; method: string; deadlineMs: 
   return new TypeError(`Remote adapter at ${call.baseUrl} did not answer "${call.method}" within ${call.deadlineMs / 1000}s (callDeadlineMs allows longer)`, { cause });
 }
 
+/** A call fetch itself failed (nothing answered, or the connection ended before the answer did), in listen-fire's
+ *  words (`crates/lf/src/protocol.rs` `RpcError::Unreachable`), with what failed beneath fetch's own "fetch failed". */
+function notReached(call: { baseUrl: string; method: string }, cause: unknown): unknown {
+  // fetch's errors are made in Node's own realm, which a jest VM's `TypeError` is not: read by name, not by prototype.
+  const messageOf = (value: unknown): string | undefined => (value !== null && typeof value === 'object' && typeof Reflect.get(value, 'message') === 'string' ? Reflect.get(value, 'message') : undefined);
+  const said = messageOf(cause);
+  if (said === undefined || (cause !== null && typeof cause === 'object' && Reflect.get(cause, 'name') !== 'TypeError')) return cause;
+  const why = messageOf(cause !== null && typeof cause === 'object' ? Reflect.get(cause, 'cause') : undefined) ?? said;
+  return new TypeError(`Remote adapter at ${call.baseUrl} could not be reached for method "${call.method}": ${why}`, { cause });
+}
+
 export async function postRpc(opts: {
   baseUrl: string;
   auth: Record<string, string>;
@@ -148,6 +159,8 @@ export async function postRpc(opts: {
   method: string;
   cacheScopeId: string;
   params: unknown;
+  /** The install's settings, sent as the request's `settings` when any is given. */
+  settings?: Readonly<Record<string, string>>;
   /** The install's credential, for a module that declares it. */
   credential?: WireCredentialShape;
   /** Called with the response's `credentialUpdate`, on a failed response
@@ -165,7 +178,8 @@ export async function postRpc(opts: {
   const budget = stepCallBudget();
   const deadlineMs = opts.deadlineMs ?? DEFAULT_CALL_DEADLINE_MS;
   const signal = AbortSignal.timeout(deadlineMs);
-  const pastDeadline = (cause: unknown): unknown => (signal.aborted ? notAnsweredWithin({ baseUrl: opts.baseUrl, method: opts.method, deadlineMs }, cause) : cause);
+  const pastDeadline = (cause: unknown): unknown =>
+    signal.aborted ? notAnsweredWithin({ baseUrl: opts.baseUrl, method: opts.method, deadlineMs }, cause) : notReached({ baseUrl: opts.baseUrl, method: opts.method }, cause);
   // Node's fetch reads `dispatcher`, which the standard RequestInit type does not name: so the init is a value of its own.
   const init = {
     method: 'POST',
@@ -175,6 +189,7 @@ export async function postRpc(opts: {
       method: opts.method,
       cacheScopeId: opts.cacheScopeId,
       params: opts.params,
+      ...(opts.settings !== undefined && Object.keys(opts.settings).length > 0 ? { settings: opts.settings } : {}),
       ...(opts.credential !== undefined ? { credential: opts.credential } : {}),
       ...(budget !== undefined ? { budget } : {}),
     }),

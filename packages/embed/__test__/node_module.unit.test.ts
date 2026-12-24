@@ -103,9 +103,10 @@ function make(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire make
 `;
 
-/** One run of MAKE against `module`, in a host of its own, for tenant acme. */
-async function runMake(module: StartedNodeModule, limits: { costCapMicrodollars?: number } = {}) {
-  const host = createEmbeddedHost({ modules: [module.module], moduleHost: () => ({ log: SILENT }), limits });
+/** One run of MAKE against `module`, in a host of its own, for tenant acme; `settings` are the connection's, given as
+ *  a product gives a connection's settings to every module (`moduleHost`'s `constructionArgs`). */
+async function runMake(module: StartedNodeModule, limits: { costCapMicrodollars?: number } = {}, settings?: Readonly<Record<string, string>>) {
+  const host = createEmbeddedHost({ modules: [module.module], moduleHost: () => ({ log: SILENT, ...(settings !== undefined ? { constructionArgs: settings } : {}) }), limits });
   await host.connect('acme', { name: 'north', module: module.module.module, credential: { token: 'dev-token' } });
   expect(await host.save('acme', { name: 'make', source: MAKE(module.module.package) })).toEqual({ saved: true, listens: 1 });
   const [ran, ...more] = await host.run('acme', { program: 'make' });
@@ -183,6 +184,142 @@ test("a run's budget rides the call to the process, and an ask past it is refuse
   const outcome = await runMake(crm, { costCapMicrodollars: 0 });
   expect(stateIn(state)).toMatchObject({ asked: [{ status: 200, body: { error: { kind: 'budget', message: BUDGET_SPENT_MESSAGE }, cost: [] } }], companies: [] });
   expect(outcome).toMatchObject({ ok: true, parked: true });
+});
+
+describe("a connection's settings reach the module on every call, as listen-fire sends them", () => {
+  const DECLARED = JSON.stringify([{ name: 'refused_write_wait_seconds' }, { name: 'region', optional: true }]);
+  const declaring = async () => {
+    const at = nodeProject({ installEntry: '', startFile: '' });
+    const state = join(at.scratch, 'crm.json');
+    nodeProject({ project: at, installEntry: crmEntry(state, `  ACME_CRM_SETTINGS: ${JSON.stringify(DECLARED)}\n`), startFile: crmStart(join(at.scratch, 'pid')) });
+    return { crm: await start({ project: at.project, name: '@acme/crm' }), state };
+  };
+
+  test('a setting the module declares is sent with the write', async () => {
+    const { crm, state } = await declaring();
+    expect(await runMake(crm, {}, { refused_write_wait_seconds: '0' })).toMatchObject({ ok: true, parked: false });
+    expect(stateIn(state)).toMatchObject({ settingsSent: [{ refused_write_wait_seconds: '0' }] });
+  });
+
+  test('a setting the module does not declare is refused, naming the ones it has', async () => {
+    const { crm, state } = await declaring();
+    await expect(runMake(crm, {}, { refused_write_wait_seconds: '0', colour: 'red' })).rejects.toThrow(
+      'setting colour: @acme/crm has no such setting (it has: refused_write_wait_seconds, region)',
+    );
+    // The CRM keeps no state until it is written to.
+    expect(existsSync(state)).toBe(false);
+  });
+
+  test('a setting the module needs and the connection does not give is refused', async () => {
+    const { crm } = await declaring();
+    await expect(runMake(crm, {}, { region: 'eu' })).rejects.toThrow('@acme/crm needs the setting refused_write_wait_seconds');
+  });
+
+  test('a setting that is not text is refused', async () => {
+    const { crm } = await declaring();
+    await expect(runMake(crm, {}, JSON.parse('{ "refused_write_wait_seconds": 0 }'))).rejects.toThrow('setting refused_write_wait_seconds: expected text, got number');
+  });
+});
+
+/** Resolves once `check` holds, looked at every 20 ms for at most 5 s. */
+async function until(check: () => boolean): Promise<void> {
+  for (let waited = 0; !check(); waited += 20) {
+    if (waited > 5000) throw new Error('waited 5 s for a process to end');
+    await new Promise((done) => setTimeout(done, 20));
+  }
+}
+
+describe('a process that ends on its own is started again at the next call, as listen-fire starts it', () => {
+  test('killed between two calls: the next call goes to a new process with a new token, never to the old one', async () => {
+    const hostUrl = await productDoor();
+    const at = nodeProject({ installEntry: '', startFile: '' });
+    const state = join(at.scratch, 'crm.json');
+    const pidFile = join(at.scratch, 'pid');
+    nodeProject({ project: at, installEntry: crmEntry(state, '  ACME_CRM_PROBE_DOORS: "1"\n'), startFile: crmStart(pidFile) });
+    const crm = await start({ project: at.project, name: '@acme/crm', hostUrl });
+    expect(await runMake(crm)).toMatchObject({ ok: true });
+    const first = pidIn(pidFile);
+    process.kill(first, 'SIGKILL');
+    await until(() => gone(first));
+    expect(await runMake(crm)).toMatchObject({ ok: true });
+    const second = pidIn(pidFile);
+    expect(second).not.toBe(first);
+    const probed = stateIn(state);
+    expect(probed).toMatchObject({ probed: [{ pid: first }, { pid: second }], companies: [{}, {}] });
+    const tokens = JSON.parse(readFileSync(state, 'utf8')).probed.map((each: { token: string }) => each.token);
+    expect(tokens[1]).not.toBe(tokens[0]);
+    expect(startedModuleOf(`Bearer ${tokens[0]}`)).toBeUndefined();
+    expect(startedModuleOf(`Bearer ${tokens[1]}`)).toEqual({ name: '@acme/crm', capabilities: [] });
+    await crm.stop();
+    expect(gone(second)).toBe(true);
+    expect(startedModuleOf(`Bearer ${tokens[1]}`)).toBeUndefined();
+  });
+
+  test("killed during a call: that call fails in listen-fire's words, and the next is sent to a new process", async () => {
+    let askArrived: () => void = () => {};
+    const asked = new Promise<void>((done) => (askArrived = done));
+    // A models door that never answers its first ask, so that write is in flight while it waits, and names every later one.
+    let asks = 0;
+    const server = createServer((req, res) => {
+      asks += 1;
+      if (asks === 1) return askArrived();
+      req.resume();
+      req.on('end', () => {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ text: 'named', cost: [] }));
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const address = server.address();
+    if (address === null || typeof address === 'string') throw new Error('the door listens on no port');
+    const at = nodeProject({ installEntry: '', startFile: '' });
+    const state = join(at.scratch, 'crm.json');
+    const pidFile = join(at.scratch, 'pid');
+    nodeProject({ project: at, installEntry: `${crmEntry(state, '  ACME_CRM_ASK_MODEL: "1"\n')}capabilities: [models]\n`, startFile: crmStart(pidFile) });
+    const crm = await start({ project: at.project, name: '@acme/crm', hostUrl: `http://127.0.0.1:${address.port}` });
+    const running = runMake(crm);
+    await asked;
+    const first = pidIn(pidFile);
+    process.kill(first, 'SIGKILL');
+    expect(JSON.stringify(await running)).toContain('could not be reached for method \\"createRecord\\"');
+    await until(() => gone(first));
+    expect(await runMake(crm)).toMatchObject({ ok: true });
+    expect(pidIn(pidFile)).not.toBe(first);
+    server.closeAllConnections();
+  });
+
+  test('a module that dies at every start is started once per call, and each call is refused with its end', async () => {
+    const at = nodeProject({ installEntry: '', startFile: '' });
+    const pidFile = join(at.scratch, 'pid');
+    const dying = join(at.scratch, 'dying');
+    const starts = join(at.scratch, 'starts');
+    const startFile = `const fs = require('node:fs'); fs.appendFileSync(${JSON.stringify(starts)}, 'start\\n');
+if (fs.existsSync(${JSON.stringify(dying)})) { process.stderr.write('dying\\n'); process.exit(1); }
+${crmStart(pidFile)}`;
+    nodeProject({ project: at, installEntry: crmEntry(join(at.scratch, 'crm.json')), startFile });
+    const crm = await start({ project: at.project, name: '@acme/crm' });
+    expect(await runMake(crm)).toMatchObject({ ok: true });
+    writeFileSync(dying, '');
+    const first = pidIn(pidFile);
+    process.kill(first, 'SIGKILL');
+    await until(() => gone(first));
+    const refusal = '@acme/crm 1.0.0 ended with code 1 before it said where it listens: dying (NODE_MODULE_START_FAILED)';
+    expect(JSON.stringify(await runMake(crm).catch((error: Error) => error.message))).toContain(refusal);
+    expect(JSON.stringify(await runMake(crm).catch((error: Error) => error.message))).toContain(refusal);
+    expect(readFileSync(starts, 'utf8')).toBe('start\nstart\nstart\n');
+    await crm.stop();
+  });
+
+  test('after stop() a call is refused, and nothing is started', async () => {
+    const at = nodeProject({ installEntry: '', startFile: '' });
+    const pidFile = join(at.scratch, 'pid');
+    nodeProject({ project: at, installEntry: crmEntry(join(at.scratch, 'crm.json')), startFile: crmStart(pidFile) });
+    const crm = await start({ project: at.project, name: '@acme/crm' });
+    await crm.stop();
+    expect(JSON.stringify(await runMake(crm).catch((error: Error) => error.message))).toContain('@acme/crm was stopped (its stop() was called)');
+    expect(gone(pidIn(pidFile))).toBe(true);
+  });
 });
 
 test("the product's door refuses an ask past the budget it carries", () => {

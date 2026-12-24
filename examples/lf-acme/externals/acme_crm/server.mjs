@@ -60,6 +60,9 @@ const asksAs = process.env.ACME_CRM_ASK_AS ?? adapterType;
 const probesDoors = Boolean(process.env.ACME_CRM_PROBE_DOORS);
 const borrowFrom = process.env.ACME_CRM_BORROW_FROM;
 const borrowAfterMs = Number(process.env.ACME_CRM_BORROW_AFTER_MS ?? 0);
+// With ACME_CRM_SETTINGS (a JSON list of setting declarations), the manifest declares them, and each write keeps
+// the `settings` its call carried (`state.settingsSent`).
+const declaredSettings = process.env.ACME_CRM_SETTINGS === undefined ? undefined : JSON.parse(process.env.ACME_CRM_SETTINGS);
 
 const COMPANY = 'Company';
 const NOTE = 'Note';
@@ -70,7 +73,7 @@ const APPROVALS_EDGE = 'Approvals';
 
 function readState() {
   const state = statePath && existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {};
-  return { companies: state.companies ?? [], comments: state.comments ?? [], approvals: state.approvals ?? [], notes: state.notes ?? [], writes: state.writes ?? [], stamps: state.stamps ?? [], asked: state.asked ?? [], probed: state.probed ?? [] };
+  return { companies: state.companies ?? [], comments: state.comments ?? [], approvals: state.approvals ?? [], notes: state.notes ?? [], writes: state.writes ?? [], stamps: state.stamps ?? [], asked: state.asked ?? [], probed: state.probed ?? [], ...(declaredSettings !== undefined ? { settingsSent: state.settingsSent ?? [] } : {}) };
 }
 
 /** What the host's doors say to a token this host never made, and to another copy's real token. */
@@ -244,6 +247,7 @@ const METHODS = {
     runtimeCapabilities: { traversal: { incoming: false, edgeProperties: false }, resources: false },
     methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),
     ...(holdMs > 0 ? { hostLimits: true, limits: [{ scope: 'module', concurrent: 1 }] } : {}),
+    ...(declaredSettings !== undefined ? { settings: declaredSettings } : {}),
   }),
   listEntryPoints: () => [
     {
@@ -532,10 +536,15 @@ const server = createServer((req, res) => {
     }
     hostCredential = req.headers.authorization;
     try {
-      const { method, params, hostLimits, budget } = JSON.parse(body);
+      const { method, params, hostLimits, budget, settings } = JSON.parse(body);
       const handler = METHODS[method];
       if (!handler) {
         return send(res, 200, { ok: false, error: { code: 'method_not_found', message: method, retryable: false } });
+      }
+      if (declaredSettings !== undefined && method === 'createRecord') {
+        const state = readState();
+        state.settingsSent.push(settings ?? null);
+        writeState(state);
       }
       if (holdMs > 0 && method === 'createRecord' && hostLimits) await holdingAPlace(hostLimits);
       send(res, 200, { ok: true, result: await handler(params ?? {}, { budget }) });

@@ -16,7 +16,7 @@ import type { AdapterModuleDefinition, LentFiles, ModuleCredential } from 'modul
 import { adapterProtocolMethods } from 'module-kit/adapter_protocol';
 import type { Adapter } from 'movement-engine/public/adapter';
 import type { DocumentStore } from 'movement-engine/public/files';
-import { createRemoteAdapter, fetchRemoteManifest, type RemoteManifest } from 'movement-engine/public/modules';
+import { callDeadlineOf, createRemoteAdapter, fetchRemoteManifest, type RemoteManifest } from 'movement-engine/public/modules';
 import { contentVersion, type SecretFields, type SecretRecord, type SecretsFamily } from 'movement-engine/public/secrets';
 import { parse as parseYaml } from 'yaml';
 
@@ -38,9 +38,11 @@ export interface NodeModuleStart {
 }
 
 export interface StartedNodeModule {
-  /** What `createEmbeddedHost({ modules })` takes; a program connects it by its name in lf.lock. */
+  /** What `createEmbeddedHost({ modules })` takes; a program connects it by its name in lf.lock. A call made after
+   *  its process ended on its own starts it again first, with its checks made again, a new token and a new port, as
+   *  listen-fire starts a module again at its next use; a start that fails fails that call. */
   module: PackagedModule;
-  /** Ends its process, and its token is held by nobody after. */
+  /** Ends its process, and its token is held by nobody after; a call after it is refused. */
   stop(): Promise<void>;
 }
 
@@ -93,18 +95,57 @@ export async function startInstalledNodeModule(start: NodeModuleStart): Promise<
   if (!(Number.isInteger(startTimeoutMs) && startTimeoutMs >= 1 && startTimeoutMs <= 2_147_483_647)) {
     throw new TypeError(`startTimeoutMs must be a whole number of milliseconds from 1 to 2147483647; this is ${String(startTimeoutMs)}`);
   }
+  if (start.callDeadlineMs !== undefined) callDeadlineOf(start.callDeadlineMs);
   const checked = await checkedStart(start);
-  const running = await launched({ checked, hostUrl: start.hostUrl, startTimeoutMs });
+  const first = await launched({ checked, hostUrl: start.hostUrl, startTimeoutMs });
+  const supervisor = supervised({ first, again: async () => launched({ checked: await checkedStart(start), hostUrl: start.hostUrl, startTimeoutMs }), name: checked.name });
   try {
-    const baseUrl = `http://127.0.0.1:${running.port}/`;
     const deadline = start.callDeadlineMs !== undefined ? { callDeadlineMs: start.callDeadlineMs } : {};
-    const manifest = await fetchRemoteManifest({ adapterType: checked.entry.name, teamId: '', baseUrl, authStrategy: { kind: 'bearer' }, ...deadline }, running.moduleToken);
-    const module = remoteDefinition({ name: checked.name, baseUrl, moduleToken: running.moduleToken, manifest, authField: checked.entry.auth?.field, ...deadline });
-    return { module: { module, package: checked.name }, stop: running.stop };
+    const manifest = await fetchRemoteManifest({ adapterType: checked.entry.name, teamId: '', baseUrl: baseUrlOf(first), authStrategy: { kind: 'bearer' }, ...deadline }, first.moduleToken);
+    refuseUnserved({ name: checked.name, manifest });
+    const module = remoteDefinition({ name: checked.name, lease: supervisor.lease, manifest, authField: checked.entry.auth?.field, ...deadline });
+    return { module: { module, package: checked.name }, stop: supervisor.stop };
   } catch (error) {
-    await running.stop();
+    await supervisor.stop();
     throw error;
   }
+}
+
+const baseUrlOf = (running: Running): string => `http://127.0.0.1:${running.port}/`;
+
+/** The module's process as its calls reach it (`crates/lf/src/module_hosts.rs` `ModuleProcess::lease`): the one
+ *  running, else, once it ended on its own, one started again, its checks made again, before the call is sent. One
+ *  start per call that finds it ended, as listen-fire makes; a start that fails fails that call, and the next call
+ *  starts it again. Nothing is sent to the address of a process seen to have ended. */
+function supervised(input: { first: Running; again: () => Promise<Running>; name: string }): { lease: () => Promise<Running>; stop: () => Promise<void> } {
+  const { again, name } = input;
+  let current = input.first;
+  let starting: Promise<Running> | undefined;
+  let stopped = false;
+  const lease = async (): Promise<Running> => {
+    if (stopped) throw new Error(`${name} was stopped (its stop() was called): nothing is sent to it after. Start it again with startInstalledNodeModule.`);
+    const ended = current.ended();
+    if (ended === undefined) return current;
+    starting ??= (async () => {
+      process.stderr.write(`@listen-fire/embed: ${name} exited (${ended}); starting it again\n`);
+      const running = await again();
+      if (stopped) {
+        await running.stop();
+        throw new Error(`${name} was stopped (its stop() was called) while it was started again: nothing is sent to it after.`);
+      }
+      current = running;
+      return running;
+    })().finally(() => {
+      starting = undefined;
+    });
+    return starting;
+  };
+  const stop = async (): Promise<void> => {
+    stopped = true;
+    await starting?.catch(() => undefined);
+    await current.stop();
+  };
+  return { lease, stop };
 }
 
 // ── The checks before a start ──────────────────────────────────────────────
@@ -216,6 +257,7 @@ async function checkedStart(start: NodeModuleStart): Promise<Checked> {
   if (capabilities.includes('connect')) {
     throw refused('MODULE_CAPABILITY_NOT_LENT', `${name} declares the capability connect, which listen-fire lends only to a module that fills a role.`);
   }
+  if (capabilities.includes('files')) throw notServed(name, 'files (lf.capabilities)');
   const [program, script, ...args] = entry.command ?? [];
   if (program === undefined || script === undefined) throw unreadable(`${shownEntry} gives no \`command\` of the form [node, <a file in the package>, ...]`);
   if (program !== 'node' || script.startsWith('-')) throw unreadable(`${shownEntry} gives the command [${shown(program)}, ${shown(script)}, ...], not [node, <a file in the package>, ...]`);
@@ -364,6 +406,20 @@ function entryRuleBroken(entry: InstallEntry): string | undefined {
   return undefined;
 }
 
+/** listen-fire serves a started Node module the files it moves, its poll and its periodic tasks; a Node product does
+ *  not yet, so a module that declares one is refused at its start, naming it, rather than at the first call that needs it. */
+function notServed(name: string, what: string): InstalledModuleRefused {
+  return refused('NODE_MODULE_NOT_SERVED', `${name} declares ${what}, which @listen-fire/embed does not yet serve to a Node module it starts. It was not started.`);
+}
+
+/** What the manifest declares that a Node product does not yet serve, refused once it is read. */
+function refuseUnserved(input: { name: string; manifest: RemoteManifest }): void {
+  const { name, manifest } = input;
+  if (manifest.declaresPoll === true) throw notServed(name, 'a poll (poll)');
+  const periodic = manifest.periodicNames ?? [];
+  if (periodic.length > 0) throw notServed(name, `periodic tasks (periodic: ${periodic.join(', ')})`);
+}
+
 /** The capabilities listen-fire lends (crates/lf/src/capabilities.rs `declared_names`), in its order. */
 const LENT = ['state', 'connect', 'models', 'files'] as const;
 
@@ -452,6 +508,8 @@ interface Running {
   port: number;
   moduleToken: string;
   stop(): Promise<void>;
+  /** How it ended, once it ended on its own (not by `stop`); undefined while it runs. */
+  ended(): string | undefined;
 }
 
 /** Every process a start made that has not ended: ended with this one, as the tool's child is when it exits. */
@@ -489,16 +547,29 @@ async function launched(input: { checked: Checked; hostUrl: string | undefined; 
     });
   }
   const closed = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => {
-    child.once('close', (code, signal) => {
+    const end = (code: number | null, signal: NodeJS.Signals | null) => {
       live.delete(child);
       holders.delete(held);
       done({ code, signal });
-    });
+    };
+    child.once('close', end);
+    // A process that could not be started at all (no pid) closes nothing: its failure is its end.
+    child.once('error', () => child.pid === undefined && end(null, null));
   });
+  // Its token is held by nobody from the moment it is seen to have ended.
+  child.once('exit', () => holders.delete(held));
+  let stopping = false;
   const stop = async (): Promise<void> => {
+    stopping = true;
     holders.delete(held);
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     await closed;
+  };
+  const ended = (): string | undefined => {
+    if (stopping) return undefined;
+    if (child.exitCode !== null) return `code ${child.exitCode}`;
+    if (child.signalCode !== null) return `signal ${child.signalCode}`;
+    return undefined;
   };
   const lastLines: string[] = [];
   createInterface({ input: child.stderr }).on('line', (line) => {
@@ -524,7 +595,7 @@ async function launched(input: { checked: Checked; hostUrl: string | undefined; 
   clearTimeout(timer);
   switch (outcome.kind) {
     case 'listening':
-      return { port: outcome.port, moduleToken, stop };
+      return { port: outcome.port, moduleToken, stop, ended };
     case 'ended': {
       const how = outcome.code !== null ? `code ${outcome.code}` : `signal ${outcome.signal ?? 'unknown'}`;
       const said = lastLines.length > 0 ? `: ${lastLines.join('\n')}` : ', and wrote no error output';
@@ -556,13 +627,12 @@ function portOf(line: string): number | undefined {
  *  connection's tenant as the team and its credential in the request. */
 function remoteDefinition(input: {
   name: string;
-  baseUrl: string;
-  moduleToken: string;
+  lease: () => Promise<Running>;
   manifest: RemoteManifest;
   authField: string | undefined;
   callDeadlineMs?: number;
 }): AdapterModuleDefinition<LentFiles> {
-  const { name, baseUrl, moduleToken, manifest, authField } = input;
+  const { name, lease, manifest, authField } = input;
   const declared = manifest.credentials ?? [];
   // An install entry's `auth` makes the module need a credential that holds its field, as the tool's catalog does for
   // it (crates/lf/src/catalog.rs `connections_of`), when its manifest declares none of its own.
@@ -582,20 +652,31 @@ function remoteDefinition(input: {
     manifest: adapterManifest,
     credentials,
     ...(manifest.limits !== undefined ? { limits: manifest.limits } : {}),
+    ...(manifest.settings !== undefined ? { settings: manifest.settings } : {}),
     create: (ctx) => {
       const credentialsId = ctx.config.credentialRef ?? `${ctx.config.tenant}:${name}`;
       const sent = declared[0];
+      const settings = connectionSettings({ name, manifest, given: ctx.config.constructionArgs });
+      // Each attempt goes to the process running now, with its own token, or the connection's secret in the field
+      // the install entry's `auth` names.
+      const reach = async <T>(call: (at: { baseUrl: string; secret: string }) => Promise<T>): Promise<T> => {
+        const running = await lease();
+        const secret = authField !== undefined ? await bearerOf({ name, credential: ctx.credential, field: authField }) : running.moduleToken;
+        return call({ baseUrl: baseUrlOf(running), secret });
+      };
       const adapter: Adapter = createRemoteAdapter({
         config: {
           adapterType: manifest.adapterType,
           teamId: ctx.config.tenant,
-          baseUrl,
+          // Every call is sent where `reach` says; this address only names the module's channel, which is loopback.
+          baseUrl: 'http://127.0.0.1/',
           authStrategy: { kind: 'bearer' },
           credentialsId,
           ...(input.callDeadlineMs !== undefined ? { callDeadlineMs: input.callDeadlineMs } : {}),
+          ...(Object.keys(settings).length > 0 ? { settings } : {}),
         },
-        secret: moduleToken,
-        ...(authField !== undefined ? { authorize: async <T>(call: (secret: string) => Promise<T>) => call(await bearerOf({ name, credential: ctx.credential, field: authField })) } : {}),
+        secret: '',
+        reach,
         cacheScopeId: credentialsId,
         manifest,
         documents: noDocuments(name),
@@ -611,6 +692,29 @@ function remoteDefinition(input: {
       return adapter;
     },
   };
+}
+
+/** A connection's settings as listen-fire takes an install's (`crates/lf/src/connect.rs` `Given::unknown_settings`, and
+ *  `Interview::finish` for one a module needs): each a text the module declares as a setting or an entry position;
+ *  every setting it does not mark optional given. Anything else is refused by name before a call is sent. */
+function connectionSettings(input: { name: string; manifest: RemoteManifest; given: Readonly<Record<string, unknown>> }): Readonly<Record<string, string>> {
+  const { name, manifest, given } = input;
+  const declared = manifest.settings ?? [];
+  const known = [...declared.map((setting) => setting.name), ...(manifest.positionArgNames ?? [])];
+  const settings: Record<string, string> = {};
+  for (const [setting, value] of Object.entries(given)) {
+    if (!known.includes(setting)) {
+      throw new Error(known.length === 0 ? `setting ${shown(setting)}: ${name} declares no settings` : `setting ${shown(setting)}: ${name} has no such setting (it has: ${known.join(', ')})`);
+    }
+    if (typeof value !== 'string') throw new TypeError(`setting ${shown(setting)}: expected text, got ${value === null ? 'null' : typeof value}`);
+    settings[setting] = value;
+  }
+  const missing = declared.find((setting) => setting.optional !== true && settings[setting.name] === undefined);
+  if (missing !== undefined) {
+    const label = missing.label === undefined ? '' : ` (${missing.label})`;
+    throw new Error(`${name} needs the setting ${missing.name}${label}, which this connection does not give: give it in the constructionArgs that moduleHost answers for the connection`);
+  }
+  return settings;
 }
 
 /** The name of the credential an install entry's `auth` makes a module need. */

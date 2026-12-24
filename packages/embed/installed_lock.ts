@@ -32,7 +32,8 @@ export type InstalledRefusalCode =
   | 'NODE_MODULE_ROLE_DIFFERS'
   | 'NODE_MODULE_ENV_REFUSED'
   | 'NODE_MODULE_NODE_MISSING'
-  | 'NODE_MODULE_START_FAILED';
+  | 'NODE_MODULE_START_FAILED'
+  | 'NODE_MODULE_NOT_SERVED';
 
 export class InstalledModuleRefused extends Error {
   readonly code: InstalledRefusalCode;
