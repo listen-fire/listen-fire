@@ -15,6 +15,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 
+use movement_parser::catalog::types::{InstanceSchema, read_catalog};
+
 use crate::json::Js;
 
 use super::facts::{DeclaredDelivery, Deliveries, ReadFilter};
@@ -34,8 +36,31 @@ const MOST_HOPS: usize = 3;
 /// How many records of each list the read program follows links from.
 pub const LINKS_FOLLOWED_FROM: usize = 3;
 
-/// The refusal kinds a module declares, by the record type a write of it may be refused on.
-pub type Refusals = std::collections::BTreeMap<String, Vec<String>>;
+/// The refusal kinds a module declares, by the record type a write of it may be refused on: its description's schema, which keys each type by the module's own id.
+#[derive(Default)]
+pub struct Refusals {
+    schema: Option<InstanceSchema>,
+}
+
+impl Refusals {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn of_schema(schema: InstanceSchema) -> Self {
+        Refusals { schema: Some(schema) }
+    }
+
+    /// Whether the module declares a refusal of `kind` for the record type `record_type` names.
+    pub fn declares(&self, record_type: &str, kind: &str) -> bool {
+        let declared = self.schema.as_ref().and_then(|schema| schema.refusals.as_ref()?.get(record_type));
+        declared.is_some_and(|refusals| refusals.iter().any(|refusal| refusal.kind == kind))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.schema.as_ref().and_then(|schema| schema.refusals.as_ref()).is_none_or(|refusals| refusals.0.values().all(Vec::is_empty))
+    }
+}
 
 pub struct ReadPlan {
     pub collections: Vec<CollectionRead>,
@@ -200,16 +225,8 @@ fn schema_of_catalog<'a>(snapshot: &'a Js, adapter: &str) -> Result<&'a Js, Stri
 
 /// The refusal kinds the module declares, for every type its schema holds, read or only written: the declaration the engine judges a refusal against (`InstanceSchema.refusals`).
 pub fn refusals_of_catalog(snapshot: &Js, adapter: &str) -> Result<Refusals, String> {
-    let mut refusals = Refusals::new();
-    if let Some(Js::Obj(declared)) = schema_of_catalog(snapshot, adapter)?.get("refusals") {
-        for (type_name, declarations) in declared {
-            let kinds: Vec<String> = declarations.as_array().into_iter().flatten().filter_map(|declaration| declaration.get("kind").and_then(Js::as_str).map(str::to_string)).collect();
-            if !kinds.is_empty() {
-                refusals.insert(type_name.clone(), kinds);
-            }
-        }
-    }
-    Ok(refusals)
+    let schema = read_catalog(&schema_of_catalog(snapshot, adapter)?.to_json())?;
+    Ok(Refusals::of_schema(schema))
 }
 
 /// From `catalog --json`, for a module whose types come from the connected account.
@@ -789,7 +806,7 @@ mod tests {
         let snapshot = r#"{"adapters":{"crm":{"package":"@lf/crm","schemas":{"kit_test":{
             "positions":{"Deal":{"properties":{"Title":"text"},"edges":{"Person":{"target":"Person"}}},"Person":{"properties":{"Name":"text"},"edges":{}}},
             "collections":{"Deals":{"target":"Deal"},"Feed":{"target":"Deal","readable":false}},
-            "writableRoots":{"Deal":{"fields":{}}}}}}}}"#;
+            "writableRoots":{"Deal":{"fields":{},"resultShape":{}}}}}}}}"#;
         let plan = read_plan_of_catalog(&show(snapshot), "crm").unwrap();
         assert_eq!(plan.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Deals"]);
         assert_eq!(plan.collections[0].record.links[0].expanded.as_ref().unwrap().fields, vec!["Name".to_string()]);
@@ -800,7 +817,7 @@ mod tests {
     fn a_connection_that_pins_a_position_is_planned_from_that_positions_schema() {
         let snapshot = r#"{"adapters":{"airtable":{"package":"@lf/airtable","schemas":{
             "kit_test":{"positions":{"Base":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Bases":{"target":"Base"}},"writableRoots":{}},
-            "kit_test::[[\"base\",\"Ops\"]]":{"positions":{"Companies":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Companies"}},"writableRoots":{"Companies":{"fields":{}}}}}}}}"#;
+            "kit_test::[[\"base\",\"Ops\"]]":{"positions":{"Companies":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Companies"}},"writableRoots":{"Companies":{"fields":{},"resultShape":{}}}}}}}}"#;
         let plan = read_plan_of_catalog(&show(snapshot), "airtable").unwrap();
         assert_eq!(plan.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Companies"]);
         assert_eq!(plan.writable, vec!["Companies".to_string()]);
@@ -809,7 +826,7 @@ mod tests {
     #[test]
     fn an_account_typed_module_with_no_connect_argument_is_planned_as_before() {
         let snapshot = r#"{"adapters":{"crm":{"package":"@lf/crm","schemas":{
-            "kit_test":{"positions":{"Deal":{"properties":{"Title":"text"},"edges":{}}},"collections":{"Deals":{"target":"Deal"}},"writableRoots":{"Deal":{"fields":{}}}}}}}}"#;
+            "kit_test":{"positions":{"Deal":{"properties":{"Title":"text"},"edges":{}}},"collections":{"Deals":{"target":"Deal"}},"writableRoots":{"Deal":{"fields":{},"resultShape":{}}}}}}}}"#;
         let plan = read_plan_of_catalog(&show(snapshot), "crm").unwrap();
         assert_eq!(plan.collections.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["Deals"]);
         assert_eq!(plan.writable, vec!["Deal".to_string()]);
@@ -822,11 +839,11 @@ mod tests {
         let snapshot = r#"{"adapters":{"deals":{"schemas":{"":{
             "positions":{"Deal":{"properties":{"Stage":"text"},"edges":{}}},
             "collections":{"Deals":{"target":"Deal"}},
-            "writableRoots":{"Request":{"fields":{}}},
+            "writableRoots":{"Request":{"fields":{},"resultShape":{}}},
             "refusals":{"Deal":[{"kind":"LegalHold","fields":{}}],"Request":[{"kind":"Blocked","fields":{}}]}}}}}}"#;
         let refusals = refusals_of_catalog(&show(snapshot), "deals").unwrap();
-        assert_eq!(refusals.get("Request"), Some(&vec!["Blocked".to_string()]));
-        assert_eq!(refusals.get("Deal"), Some(&vec!["LegalHold".to_string()]));
+        assert!(refusals.declares("Request", "Blocked") && !refusals.declares("Request", "LegalHold"));
+        assert!(refusals.declares("Deal", "LegalHold") && !refusals.declares("Deal", "Blocked"));
         let none = r#"{"adapters":{"deals":{"schemas":{"":{"positions":{},"collections":{},"writableRoots":{}}}}}}"#;
         assert!(refusals_of_catalog(&show(none), "deals").unwrap().is_empty());
     }

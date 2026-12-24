@@ -177,7 +177,7 @@ pub fn judge(pass: Pass, observed: &Observed<'_>) -> Judged {
 /// A declared kind is judged as any write that was not applied.
 fn refused_undeclared(observed: &Observed<'_>) -> Option<String> {
     let refused = observed.run.write_refused.as_ref()?;
-    let declared = observed.refusals.get(&refused.record_type).is_some_and(|kinds| kinds.contains(&refused.kind));
+    let declared = observed.refusals.declares(&refused.record_type, &refused.kind);
     (!declared).then(|| format!("`{}` refused a write of `{}` as `{}`, which it never declares", observed.module, refused.record_type, refused.kind))
 }
 
@@ -1369,7 +1369,17 @@ pub(crate) mod tests {
     }
 
     fn declaring(record_type: &str, kinds: &[&str]) -> Refusals {
-        Refusals::from([(record_type.to_string(), kinds.iter().map(|kind| kind.to_string()).collect())])
+        keyed_declaring(record_type, record_type, kinds)
+    }
+
+    /// The description's schema of a module that keys the type `key` and shows `name`.
+    fn keyed_declaring(key: &str, name: &str, kinds: &[&str]) -> Refusals {
+        let refusals: Vec<String> = kinds.iter().map(|kind| format!(r#"{{"kind":"{kind}","fields":{{}}}}"#)).collect();
+        let schema = format!(
+            r#"{{"positions":{{"{key}":{{"displayName":"{name}","properties":{{}},"edges":{{}}}}}},"collections":{{}},"writableRoots":{{}},"refusals":{{"{key}":[{}]}}}}"#,
+            refusals.join(",")
+        );
+        Refusals::of_schema(movement_parser::catalog::types::read_catalog(&schema).unwrap())
     }
 
     #[test]
