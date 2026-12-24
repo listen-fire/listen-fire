@@ -1108,20 +1108,18 @@ mod tests {
         assert!(misfit(fits(&written, "Decide", &[record("c", "team", "Deal")])).ends_with("and a Deal record arrived"));
     }
 
-    /// The checker types no record by a walk of two hops (a type's address
-    /// is one hop off its system), and refuses the file: no record is judged
-    /// to fit it, whatever its type.
+    /// A type written by a walk of two hops is the type the walk lands on,
+    /// as the checker types it: a Deal fits, a Company does not.
     #[test]
     fn a_two_hop_parameter_type_is_judged_as_the_checker_judges_it() {
         let source = format!("{CHAT}c = connect chat using team\nfunction Decide(d: <c-[:Companies]->-[:Deals]->>) {{\n}}\n");
         let program = movement_parser::stmt::parse_program(&source, false).unwrap();
         let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
         let refused = movement_checker::check_program(&program, &catalog(), options).into_iter().filter(|d| d.is_error()).map(|d| d.message).collect::<Vec<_>>();
-        assert!(refused.iter().any(|m| m.contains("a type's address is one hop off the system")), "{refused:?}");
-        for record_type in ["Deal", "Company"] {
-            let message = misfit(fits(&source, "Decide", &[record("c", "team", record_type)]));
-            assert_eq!(message, "Decide's parameter `d` takes <c-[:Companies]->-[:Deals]->>, which the checker types as no record");
-        }
+        assert_eq!(refused, Vec::<String>::new());
+        assert_eq!(fits(&source, "Decide", &[record("c", "team", "Deal")]), Ok(()));
+        let message = misfit(fits(&source, "Decide", &[record("c", "team", "Company")]));
+        assert_eq!(message, "Decide's parameter `d` takes a Deal record of `c`, and a Company record arrived");
     }
 
     /// The run's source, a Company of `c`, and a record read off it with a
