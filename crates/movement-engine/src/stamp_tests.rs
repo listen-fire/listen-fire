@@ -302,6 +302,20 @@ fn a_recording_of_a_record_whose_stamp_two_types_show_says_why() {
     assert!(traced.contains("a record's type is 'Deals'") && traced.contains("'tblA'") && traced.contains("'tblB'"), "{traced}");
 }
 
+/// The resume above, its held handle tested against a declared node: the
+/// checker compares the type the handle's stamp names, so the `Deals` the
+/// park holds is the `tblA` that shows it.
+#[test]
+fn a_held_handle_resumed_fits_a_declared_node_by_the_type_its_stamp_names() {
+    let given = |state| Given { prelude: "node DealShape {\n  Name: <text>\n}\n\n", resume: state, ..Given::default() };
+    let body = "  d = write crm0-[:Deals]-> { Name: \"new\" }\n  await sleep(1h)\n  if (d IS <DealShape>) {\n    write d { Name: \"yes\" }\n  } else {\n    write d { Name: \"no\" }\n  }\n";
+    let parked = run_given(&catalog(&[deals("Deals", None)], "Deals"), "Deals", body, given(None));
+    let state = parked.parked.unwrap_or_else(|| panic!("no timer park committed: {}", parked.done));
+    let resumed = run_given(&catalog(&[deals("tblA", Some("Deals"))], "tblA"), "tblA", body, given(Some(&state)));
+    assert!(resumed.completed(), "{}", resumed.done);
+    assert_eq!(resumed.names_written(), [json!("yes")]);
+}
+
 /// A root collection's name is the address of the type it lands on, and the
 /// name a type shows is read last: the collection `Deals` lands on `tblB`
 /// (shown `Ops Deals`), while `tblA`, which has no notes, shows `Deals`. A
