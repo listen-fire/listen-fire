@@ -8,7 +8,7 @@ use std::io::{IsTerminal, Write};
 
 use semver::Version;
 
-use crate::capabilities::{Capability, MODELS_LINE};
+use crate::capabilities::Capability;
 use crate::connect::external_name_of;
 use crate::externals::{settings_file_for, ModuleNames, SettingsFile};
 use crate::installed::{self, not_in_lock, protocol_refusal, installed_modules, name_taken, no_checksum, place_module, remove_partials, remove_unlocked, short, unreadable, Installed, Lock, Locked, Pin, RegistryPin, Replacing, ModuleManifest, NameClash, Placing, Refusal, Runs, shown, LOCK_FILE, MODULES_DIR};
@@ -1087,10 +1087,10 @@ fn reach_lines(entry: &Entry, found: &Found, at: &Address) -> Vec<String> {
     lines.extend(hosts);
     lines.push(installed::address_line(address_field_of(&manifest.runs)));
     if connects {
-        lines.push("It may open connections, only to addresses you give it in its settings.".to_string());
+        lines.push(Capability::Connect.line().to_string());
     }
     if asks_models {
-        lines.push(MODELS_LINE.to_string());
+        lines.push(Capability::Models.line().to_string());
     }
     lines
 }
@@ -1573,9 +1573,9 @@ mod tests {
     fn a_module_that_declares_models_says_it_may_ask_the_models_role_before_it_is_added() {
         let asks = entry_of(manifest_of(serde_json::json!({"name": "@acme/asker", "kind": "plugin", "version": "1.0.0", "protocol": 2, "runs": "component", "capabilities": ["models"]})));
         let lines = reach_lines(&asks, &Found::Given(address()), &address());
-        assert_eq!(lines.iter().filter(|text| text.as_str() == MODELS_LINE).count(), 1, "{lines:#?}");
+        assert_eq!(lines.iter().filter(|text| text.as_str() == crate::capabilities::MODELS_LINE).count(), 1, "{lines:#?}");
         let quiet = entry_of(manifest_of(serde_json::json!({"name": "@acme/asker", "kind": "plugin", "version": "1.0.0", "protocol": 2, "runs": "component"})));
-        assert!(!reach_lines(&quiet, &Found::Given(address()), &address()).iter().any(|text| text == MODELS_LINE));
+        assert!(!reach_lines(&quiet, &Found::Given(address()), &address()).iter().any(|text| text == crate::capabilities::MODELS_LINE));
     }
 
     #[test]

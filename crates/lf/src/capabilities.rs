@@ -28,8 +28,18 @@ impl Capability {
         }
     }
 
-    fn named(name: &str) -> Option<Capability> {
+    pub fn named(name: &str) -> Option<Capability> {
         Self::LENT.into_iter().find(|capability| capability.name() == name)
+    }
+
+    /// What a person is told, before a module is added or installed, that a module declaring this may do.
+    pub fn line(self) -> &'static str {
+        match self {
+            Capability::State => "It may keep data of its own between calls (module state).",
+            Capability::Connect => "It may open connections, only to addresses you give it in its settings.",
+            Capability::Models => MODELS_LINE,
+            Capability::Files => "It may read the files a step hands it, and store files it fetches.",
+        }
     }
 }
 
@@ -37,11 +47,17 @@ fn lent_names() -> String {
     Capability::LENT.map(Capability::name).join(", ")
 }
 
+/// Why `name` (as it is to be shown) is no capability: the words a package's declaration and a modules list entry
+/// share.
+pub fn not_lent(name: &str) -> String {
+    format!("names \"{name}\", which this listen-fire does not lend (it lends: {})", lent_names())
+}
+
 /// The capabilities `names` declare, in the order given and each once.
 pub fn declared_names<'n>(names: impl IntoIterator<Item = &'n str>) -> Result<Vec<Capability>, String> {
     let mut declared = Vec::new();
     for name in names {
-        let capability = Capability::named(name).ok_or_else(|| format!("lf.capabilities names \"{name}\", which this listen-fire does not lend (it lends: {})", lent_names()))?;
+        let capability = Capability::named(name).ok_or_else(|| format!("lf.capabilities {}", not_lent(name)))?;
         if !declared.contains(&capability) {
             declared.push(capability);
         }
@@ -119,6 +135,13 @@ mod tests {
         assert_eq!(declared(None), Ok(vec![]));
         assert_eq!(declared(Some(&lf(r#"{"component":"x.wasm"}"#))), Ok(vec![]));
         assert_eq!(declared(Some(&lf(r#"{"capabilities":[]}"#))), Ok(vec![]));
+    }
+
+    #[test]
+    fn every_capability_has_its_own_line_and_models_says_what_a_component_says() {
+        let lines: Vec<&str> = Capability::LENT.into_iter().map(Capability::line).collect();
+        assert!(lines.iter().enumerate().all(|(at, line)| !line.is_empty() && !lines[..at].contains(line)), "{lines:?}");
+        assert_eq!(Capability::Models.line(), MODELS_LINE);
     }
 
     #[test]

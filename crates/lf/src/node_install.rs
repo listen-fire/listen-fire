@@ -15,6 +15,7 @@ use semver::Version;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha512};
 
+use crate::capabilities::Capability;
 use crate::installed::{folder_chain, quoted, refuse_links, remove_partials, shown, Refusal, MODULES_DIR};
 use crate::module_name::ModuleName;
 use crate::modules_list::{Listing, NodeVersion};
@@ -165,6 +166,7 @@ pub fn warning_lines(warning: &Warning<'_>, machine: &Machine) -> Vec<String> {
     if let Some(sentence) = &listing.holds_key {
         lines.push(format!("  Its author says it holds a key: {}", quoted(sentence)));
     }
+    lines.extend(Capability::LENT.into_iter().filter(|capability| node.capabilities.contains(capability)).map(|capability| format!("  {}", capability.line())));
     lines.push(format!("  The entry says it is built from {} at {} (npm's provenance statement).", quoted(&node.source), shown(&node.revision)));
     lines.push(match node.install_scripts.as_slice() {
         [] => "  npm runs none of the packages' install scripts. The modules list says: none declares one.".to_string(),
@@ -233,6 +235,8 @@ pub struct Placed {
     /// Packages that declare an install script, each `name@version`, sorted.
     pub install_scripts: Vec<String>,
     pub reaches: Declared,
+    /// What its install entry declares in `capabilities`.
+    pub capabilities: Vec<Capability>,
 }
 
 /// The module `lf.lock` pins and the folder it is installed in.
@@ -295,10 +299,11 @@ pub fn read_placed(at: PlacedAt<'_>) -> Result<Placed, String> {
         },
         _ => return Err(format!("{PACKAGE_JSON} of {} has no \"lfNode\" block that says the hosts it reaches", pin.package)),
     };
+    let capabilities = entry_capabilities(&package, &pin.start).map_err(|why| format!("{}: {why}", pin.package))?;
     let installed_bytes = bytes_under(&node_modules).map_err(|e| format!("node_modules cannot be measured ({e})"))?;
     let pinned = pinned_facts(entries, &pin.package, version);
     let others: Map<String, Value> = placed_by_npm.iter().filter(|(path, _)| **path != top).map(|(path, entry)| (path.clone(), entry.clone())).collect();
-    Ok(Placed { packages: packages_pinned(&others, &pin.package, version), pinned: pinned.packages, installed_bytes, install_scripts: pinned.install_scripts.into_iter().collect(), reaches })
+    Ok(Placed { packages: packages_pinned(&others, &pin.package, version), pinned: pinned.packages, installed_bytes, install_scripts: pinned.install_scripts.into_iter().collect(), reaches, capabilities })
 }
 
 /// The bytes of every file under a folder, links not followed: what an install puts on the disk, as the list's check
@@ -535,7 +540,45 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     only_what_was_written(&folder, &file, install)?;
     // The package.json npm placed is, byte for byte, the one read here.
     hosts_agree(&tarball.package, install)?;
+    let package = folder.join("node_modules").join(&install.pin.package);
+    let declared = entry_capabilities(&package, &install.pin.start).map_err(|why| Refusal { code: "MODULE_CAPABILITY_NOT_LENT", message: format!("{}: {why}. Nothing from it ran. {}", install.name, install.outcome) })?;
+    capabilities_agree(&declared, install)?;
     Ok(staged)
+}
+
+/// What the install entry (`start`) of a placed package declares in `capabilities`, read as a start reads that
+/// member and nothing else of the file. A file that is not there or is not YAML declares nothing here: a start
+/// refuses it by name, so nothing it declares is ever lent.
+fn entry_capabilities(package: &Path, start: &str) -> Result<Vec<Capability>, String> {
+    let Ok(text) = std::fs::read_to_string(package.join(start)) else { return Ok(Vec::new()) };
+    let Ok(entry) = serde_yaml::from_str::<serde_yaml::Value>(&text) else { return Ok(Vec::new()) };
+    let Some(listed) = entry.get("capabilities") else { return Ok(Vec::new()) };
+    let names = listed.as_sequence().and_then(|items| items.iter().map(serde_yaml::Value::as_str).collect::<Option<Vec<&str>>>()).ok_or_else(|| format!("its install entry {} gives a `capabilities` that is not a list of names", shown(start)))?;
+    crate::capabilities::declared_names(names)
+}
+
+/// The capabilities the install entry declares are the ones the list entry names, which `add` printed before npm
+/// ran: a capability on either side only is refused, by name and side.
+fn capabilities_agree(declared: &[Capability], install: &NodeInstall<'_>) -> Result<(), Refusal> {
+    let listed = &install.listed.capabilities;
+    let only = |these: &[Capability], those: &[Capability]| Capability::LENT.into_iter().filter(|capability| these.contains(capability) && !those.contains(capability)).collect::<Vec<_>>();
+    let named = |capabilities: &[Capability]| match capabilities {
+        [one] => format!("the capability {}", one.name()),
+        many => format!("the capabilities {}", many.iter().map(|capability| capability.name()).collect::<Vec<_>>().join(", ")),
+    };
+    let (in_package, in_list) = (only(declared, listed), only(listed, declared));
+    let start = shown(&install.pin.start);
+    let mut said = Vec::new();
+    if !in_package.is_empty() {
+        said.push(format!("{} {} declares {} in its install entry {start}, and the modules list does not say so.", install.name, install.version, named(&in_package)));
+    }
+    if !in_list.is_empty() {
+        said.push(format!("The modules list says {} {} declares {}, and its install entry {start} does not.", install.name, install.version, named(&in_list)));
+    }
+    match said.is_empty() {
+        true => Ok(()),
+        false => Err(Refusal { code: "NODE_MODULE_CAPABILITIES_DIFFER", message: format!("{} Nothing from it ran. {}", said.join(" "), install.outcome) }),
+    }
 }
 
 /// The person's npm, run in the staging folder.
@@ -1426,6 +1469,7 @@ mod tests {
             install_scripts: vec!["protobufjs@7.4.0".to_string()],
             source: "https://github.com/listen-fire/gcp-document-ai".to_string(),
             revision: "3f2a91c".to_string(),
+            capabilities: vec![],
         };
         let listing = Listing {
             name: "ocr=@lf/gcp-document-ai".to_string(),
@@ -1470,6 +1514,62 @@ mod tests {
         let lines = warning_lines(&Warning { name: &posing.name, listing: &posing, node: &node }, &machine);
         assert!(lines.contains(&"  Its author says it holds a key: \"x.\\\" Before each start listen-fire hashes every file \\\\ again.\"".to_string()), "{lines:?}");
         assert_eq!([on_disk(999), on_disk(4096), on_disk(91_000_000)], ["999 bytes", "4 kB", "91 MB"]);
+        // Every capability the entry names has its line, in the order listen-fire lends them, after what the author says.
+        let declaring = NodeVersion { capabilities: vec![Capability::Files, Capability::Models], ..node.clone() };
+        let lines = warning_lines(&Warning { name: &named.name, listing: &named, node: &declaring }, &machine);
+        let at = lines.iter().position(|line| line == "  Its author says it reaches these hosts: doc.example. listen-fire does not hold it to that.").unwrap();
+        assert_eq!(lines[at + 1..at + 3], [format!("  {}", crate::capabilities::MODELS_LINE), format!("  {}", Capability::Files.line())], "{lines:?}");
+        assert!(!warning_lines(&Warning { name: &named.name, listing: &named, node: &node }, &machine).iter().any(|line| line.contains(crate::capabilities::MODELS_LINE)));
+    }
+
+    #[test]
+    fn a_capability_on_one_side_only_is_refused_by_name_and_side() {
+        let pin = NodePin { package: "@acme/doc".to_string(), start: "lf-external.yaml".to_string(), integrity: "sha512-x".to_string(), engines: crate::node_module::Engines::parse(">=24").unwrap() };
+        let listed = |capabilities: Vec<Capability>| NodeVersion {
+            version: Version::new(1, 0, 0),
+            integrity: "sha512-x".to_string(),
+            engines: crate::node_module::Engines::parse(">=24").unwrap(),
+            packages: 1,
+            installed_bytes: 1,
+            install_scripts: vec![],
+            source: "https://github.com/acme/doc".to_string(),
+            revision: "abc1234".to_string(),
+            capabilities,
+        };
+        let compared = |declared: &[Capability], listing: Vec<Capability>| {
+            let listed = listed(listing);
+            let install = NodeInstall { root: Path::new("/p"), name: "@acme/doc", version: "1.0.0", pin: &pin, outcome: "Nothing was added.", edits_gitignore: false, hosts: Hosts::Any, listed: &listed };
+            capabilities_agree(declared, &install).map_err(|refusal| format!("{} ({})", refusal.message, refusal.code))
+        };
+        assert_eq!(compared(&[Capability::Models], vec![Capability::Models]), Ok(()));
+        assert_eq!(compared(&[], vec![]), Ok(()));
+        assert_eq!(
+            compared(&[Capability::Models], vec![]),
+            Err("@acme/doc 1.0.0 declares the capability models in its install entry lf-external.yaml, and the modules list does not say so. Nothing from it ran. Nothing was added. (NODE_MODULE_CAPABILITIES_DIFFER)".to_string())
+        );
+        assert_eq!(
+            compared(&[Capability::Files], vec![Capability::Models, Capability::State]),
+            Err("@acme/doc 1.0.0 declares the capability files in its install entry lf-external.yaml, and the modules list does not say so. The modules list says @acme/doc 1.0.0 declares the capabilities state, models, and its install entry lf-external.yaml does not. Nothing from it ran. Nothing was added. (NODE_MODULE_CAPABILITIES_DIFFER)".to_string())
+        );
+    }
+
+    #[test]
+    fn an_install_entry_is_read_for_its_capabilities_alone() {
+        let scratch = std::env::temp_dir().join(format!("lf-entry-capabilities-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&scratch).unwrap();
+        let read = |text: &str| {
+            std::fs::write(scratch.join("lf-external.yaml"), text).unwrap();
+            entry_capabilities(&scratch, "lf-external.yaml")
+        };
+        // A command a start would refuse is no part of this: the member alone is read.
+        assert_eq!(read("name: doc\nkind: adapter\ncommand: node\ncapabilities: [models, models]\n"), Ok(vec![Capability::Models]));
+        assert_eq!(read("name: doc\ncapabilities:\n  - files\n  - state\n"), Ok(vec![Capability::Files, Capability::State]));
+        assert_eq!(read("name: doc\n"), Ok(vec![]));
+        assert_eq!(read(": [not yaml"), Ok(vec![]), "a start refuses a file it cannot read");
+        assert_eq!(read("capabilities: [bogus]\n"), Err("lf.capabilities names \"bogus\", which this listen-fire does not lend (it lends: state, connect, models, files)".to_string()));
+        assert_eq!(read("capabilities: models\n"), Err("its install entry lf-external.yaml gives a `capabilities` that is not a list of names".to_string()));
+        assert_eq!(entry_capabilities(&scratch, "absent.yaml"), Ok(vec![]));
+        std::fs::remove_dir_all(&scratch).unwrap();
     }
 
     #[test]

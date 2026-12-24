@@ -1,0 +1,121 @@
+// What a Node module may do, as its modules list entry says it, is printed before npm places the package; and once npm
+// has placed it, the capabilities its own install entry declares must be the entry's, or the install is refused by
+// name and nothing is left. End to end with the real binary, the list in memory and npm against the registry stand in
+// on loopback (node_module_world.ts). Without node 24 and npm or openssl, a test skips by name.
+
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { test } from 'node:test';
+
+import { NAME, SKIP, type World, LIST_ENTRY, escaped, facts, lockEntry, lockOf, loggingNpm, nothingLeft, publishTop, run, world } from './node_module_world';
+
+const MODELS_LINE = 'It may ask your models role for answers; each call is charged to the run.';
+
+/** The install entry the fake package ships, with `capabilities` when given. */
+const installEntry = (capabilities?: string) => `name: doc\nkind: adapter\ncommand: node\nargs: [index.js]\n${capabilities === undefined ? '' : `capabilities: ${capabilities}\n`}`;
+
+/** Publishes 1.0.0 whose install entry declares `declared`, and lists it with `listed` as the entry's capabilities. */
+function publishedAndListed(at: World, { declared, listed }: { declared?: string; listed?: unknown }): string {
+  const integrity = publishTop(at, '1.0.0', { files: { 'lf-external.yaml': installEntry(declared) } });
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': { ...facts(integrity), ...(listed === undefined ? {} : { capabilities: listed }) } }));
+  return integrity;
+}
+
+/** This machine recorded no install. */
+function noInstallRecord(at: World): void {
+  const records = at.env.LF_INSTALL_RECORDS_DIR;
+  assert.ok(!existsSync(records) || readdirSync(records).length === 0, `${records} holds ${existsSync(records) ? readdirSync(records).join(', ') : ''}`);
+}
+
+const lines = (out: string, line: string) => out.split('\n').filter((each) => each === `  ${line}`).length;
+
+test("the entry's capabilities are printed before npm is asked anything: with no npm the line is there and nothing is placed", { skip: SKIP }, async () => {
+  const at = await world();
+  publishedAndListed(at, { declared: '[models]', listed: ['models'] });
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: join(at.scratch, 'no-such-npm') });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /\(NODE_MODULE_NPM_MISSING\)/);
+  assert.equal(lines(refused.stderr, MODELS_LINE), 1, refused.out);
+  assert.ok(refused.out.indexOf(MODELS_LINE) < refused.out.indexOf('NODE_MODULE_NPM_MISSING'), refused.out);
+  nothingLeft(at, undefined);
+});
+
+test('an entry that names a capability its install entry does not declare is refused by name after npm ran, and nothing is left', { skip: SKIP }, async () => {
+  const at = await world();
+  publishedAndListed(at, { listed: ['models'] });
+  const npm = loggingNpm(at);
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+  assert.equal(refused.code, 1, refused.out);
+  assert.equal(lines(refused.stderr, MODELS_LINE), 1, refused.out);
+  assert.ok(npm.commands().includes('ci'), `npm ci did not run: ${npm.commands().join(' ')}`);
+  assert.match(refused.out, /The modules list says @acme\/doc 1\.0\.0 declares the capability models, and its install entry lf-external\.yaml does not\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_CAPABILITIES_DIFFER\)/);
+  nothingLeft(at, undefined);
+  noInstallRecord(at);
+});
+
+test('an install entry that declares a capability the list entry does not name is refused by name, and nothing is left', { skip: SKIP }, async () => {
+  const at = await world();
+  publishedAndListed(at, { declared: '[models]' });
+  const refused = await run(at, ['add', NAME, '--yes']);
+  assert.equal(refused.code, 1, refused.out);
+  assert.equal(lines(refused.stderr, MODELS_LINE), 0, 'the entry names no capability, so the warning says none');
+  assert.match(refused.out, /@acme\/doc 1\.0\.0 declares the capability models in its install entry lf-external\.yaml, and the modules list does not say so\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_CAPABILITIES_DIFFER\)/);
+  nothingLeft(at, undefined);
+  noInstallRecord(at);
+});
+
+test('an entry and an install entry that agree install, and add and modules show say what it may do, before and after', { skip: SKIP }, async () => {
+  const at = await world();
+  const integrity = publishedAndListed(at, { declared: '[models]', listed: ['models'] });
+  const npm = loggingNpm(at);
+  const before = await run(at, ['modules', 'show', NAME], { LF_NPM: npm.npm });
+  assert.equal(before.code, 0, before.out);
+  assert.equal(lines(before.stdout, MODELS_LINE), 1, before.out);
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  assert.equal(lines(added.stderr, MODELS_LINE), 1, added.out);
+  assert.deepEqual(lockOf(at.dir).modules[NAME], lockEntry('1.0.0', integrity));
+  const after = await run(at, ['modules', 'show', NAME]);
+  assert.equal(after.code, 0, after.out);
+  assert.match(after.stdout, new RegExp(`\\n {2}Its install entry says: ${escaped(MODELS_LINE)}\\n`), after.out);
+  const asJson = (out: string) => (JSON.parse(out) as { capabilities: unknown }).capabilities;
+  assert.deepEqual(asJson((await run(at, ['modules', 'show', NAME, '--json'])).stdout), ['models'], 'from the install entry, after install');
+});
+
+test('modules show --json of a listed module gives the capabilities its entry names', { skip: SKIP }, async () => {
+  const at = await world();
+  publishedAndListed(at, { declared: '[models]', listed: ['models'] });
+  const shown = await run(at, ['modules', 'show', NAME, '--json']);
+  assert.equal(shown.code, 0, shown.out);
+  assert.deepEqual((JSON.parse(shown.stdout) as { capabilities: unknown }).capabilities, ['models']);
+});
+
+test('neither naming a capability installs, and nothing says it may ask for a model', { skip: SKIP }, async () => {
+  const at = await world();
+  publishedAndListed(at, {});
+  const added = await run(at, ['add', NAME, '--yes']);
+  assert.equal(added.code, 0, added.out);
+  assert.ok(!added.out.includes(MODELS_LINE), added.out);
+  const shown = await run(at, ['modules', 'show', NAME]);
+  assert.equal(shown.code, 0, shown.out);
+  assert.ok(!shown.out.includes(MODELS_LINE), shown.out);
+});
+
+test('an entry that names a capability this listen-fire does not lend, or whose capabilities are not names, is refused when the list is read', { skip: SKIP }, async () => {
+  const at = await world();
+  const npm = loggingNpm(at);
+  const cases: [unknown, RegExp][] = [
+    [['models', 'bogus'], /its "capabilities" for 1\.0\.0 names "bogus", which this listen-fire does not lend \(it lends: state, connect, models, files\)/],
+    ['models', /its "capabilities" for 1\.0\.0 is not a list of names/],
+  ];
+  for (const [listed, says] of cases) {
+    publishedAndListed(at, { declared: '[models]', listed });
+    const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, says);
+    assert.match(refused.out, /\(MODULES_LIST_ENTRY_INVALID\)/);
+    assert.deepEqual(npm.commands(), [], 'npm is not asked anything');
+    nothingLeft(at, undefined);
+  }
+});

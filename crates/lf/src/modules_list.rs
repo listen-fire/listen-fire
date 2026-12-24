@@ -9,6 +9,7 @@ use std::time::Duration;
 use semver::Version;
 use serde_json::Value;
 
+use crate::capabilities::Capability;
 use crate::http_out::{sent, Failure, Outgoing};
 use crate::installed::{shown, Refusal};
 use crate::module_name::ModuleName;
@@ -128,6 +129,9 @@ pub struct NodeVersion {
     pub install_scripts: Vec<String>,
     pub source: String,
     pub revision: String,
+    /// What the version's install entry declares it may do, as the list's check read it: none when the entry
+    /// names none. `add` prints each before npm runs, and refuses a package whose install entry declares others.
+    pub capabilities: Vec<Capability>,
 }
 
 /// The newest version a range holds, of whichever kind it was published as.
@@ -416,7 +420,22 @@ fn node_version(key: &str, facts: &Value, invalid: &dyn Fn(String) -> Refusal) -
     if !(7..=64).contains(&revision.len()) || !revision.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(invalid(format!("its \"revision\" for {key} is \"{}\", which is not a commit: 7 to 64 lower case hex digits", shown(&revision))));
     }
-    Ok(NodeVersion { version, integrity, engines, packages, installed_bytes, install_scripts, source, revision })
+    let capabilities = match facts.get("capabilities") {
+        None => Vec::new(),
+        Some(Value::Array(items)) => {
+            let names = items.iter().map(Value::as_str).collect::<Option<Vec<&str>>>().ok_or_else(|| invalid(format!("its \"capabilities\" for {key} is not a list of names")))?;
+            let mut declared = Vec::new();
+            for name in names {
+                let capability = Capability::named(name).ok_or_else(|| invalid(format!("its \"capabilities\" for {key} {}", crate::capabilities::not_lent(&shown(name)))))?;
+                if !declared.contains(&capability) {
+                    declared.push(capability);
+                }
+            }
+            declared
+        }
+        Some(_) => return Err(invalid(format!("its \"capabilities\" for {key} is not a list of names"))),
+    };
+    Ok(NodeVersion { version, integrity, engines, packages, installed_bytes, install_scripts, source, revision, capabilities })
 }
 
 fn is_package_at_version(text: &str) -> bool {
@@ -846,6 +865,7 @@ mod tests {
                 install_scripts: vec!["protobufjs@7.6.1".into()],
                 source: "https://github.com/listen-fire/document-ai".into(),
                 revision: "3f2a91c".into(),
+                capabilities: vec![],
             }
         );
         // An entry may list both kinds: the newest in the range is taken, whichever block holds it.
@@ -858,6 +878,25 @@ mod tests {
         assert!(matches!(listing.newest(None), Some(Newest::Component { listed, .. }) if listed.version == Version::new(1, 0, 0)));
         assert!(matches!(listing.newest(Some(&Range::parse("0.13").unwrap())), Some(Newest::Node { .. })));
         assert_eq!(listing.no_version_fits(Some(&Range::parse("2").unwrap()), Purpose::Adding).message, "ocr=@lf/gcp-document-ai has no version matching 2 in the modules list. The list holds 0.13.0 and 1.0.0. A version is listed once its author's pull request to the list is merged. Nothing was added.");
+    }
+
+    #[test]
+    fn a_node_version_names_the_capabilities_its_install_entry_declares_and_none_when_it_names_none() {
+        let integrity = crate::node_module::tests::integrity(3);
+        let with = |capabilities: &str| node_entry(&format!(r#"{{"package": "@listen-fire/document-ai", "start": "lf-external.yaml", "versions": {{"0.13.0": {}}}}}"#, node_version_json(&integrity).replace("\"revision\"", &format!("\"capabilities\": {capabilities}, \"revision\""))));
+        let capabilities = |body: &str| node_parsed(body).map(|listing| listing.node.unwrap().versions[0].capabilities.clone());
+        assert_eq!(capabilities(&with(r#"["models", "files", "models"]"#)), Ok(vec![Capability::Models, Capability::Files]));
+        assert_eq!(capabilities(&with("[]")), Ok(vec![]));
+        let refused = |body: &str| node_parsed(body).unwrap_err();
+        let unlent = refused(&with(r#"["models", "bo\"gus"]"#));
+        assert_eq!(unlent.code, "MODULES_LIST_ENTRY_INVALID");
+        assert_eq!(
+            unlent.message,
+            format!("The modules list's entry for ocr=@lf/gcp-document-ai at {URL} cannot be used: its \"capabilities\" for 0.13.0 names \"bo\"gus\", which this listen-fire does not lend (it lends: state, connect, models, files). Nothing was added.")
+        );
+        for not_names in [r#""models""#, "[1]", "{}"] {
+            assert!(refused(&with(not_names)).message.contains("its \"capabilities\" for 0.13.0 is not a list of names"), "{not_names}");
+        }
     }
 
     #[test]

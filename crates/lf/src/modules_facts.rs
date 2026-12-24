@@ -6,6 +6,7 @@
 //! A fact is printed only from the place it is read from: a folder that is not the one `lf.lock` pins shows no fact
 //! read from it, and the list's source, revision and key sentence, which `lf.lock` does not record, are not guessed.
 
+use crate::capabilities::Capability;
 use crate::installed::{component_sentence, installed_modules, shown, Reaching, MODULES_DIR};
 use crate::json::Js;
 use crate::module_name::ModuleName;
@@ -198,6 +199,7 @@ impl View {
                         Declared::Named(hosts) if hosts.is_empty() => "  Its package says it reaches no host. listen-fire does not hold it to that.".to_string(),
                         Declared::Named(hosts) => format!("  Its package says it reaches these hosts: {}. listen-fire does not hold it to that.", hosts.iter().map(|host| shown(host)).collect::<Vec<_>>().join(", ")),
                     });
+                    lines.extend(Capability::LENT.into_iter().filter(|capability| placed.capabilities.contains(capability)).map(|capability| format!("  Its install entry says: {}", capability.line())));
                     lines.push(match placed.install_scripts.as_slice() {
                         [] => "  npm ran none of the packages' install scripts. Its shrinkwrap says: none declares one.".to_string(),
                         scripts => format!(
@@ -246,6 +248,7 @@ impl View {
                 "anyHost" => Js::Bool(listing.reaches_any_host.is_some()),
                 "reachesAnyHost" => listing.reaches_any_host.as_deref().map_or(Js::Null, Js::str),
                 "holdsKey" => listing.holds_key.as_deref().map_or(Js::Null, Js::str),
+                "capabilities" => names(&node.capabilities),
                 "problem" => Js::Null,
             },
             View::Locked { name, version, pin, placed } => {
@@ -275,6 +278,7 @@ impl View {
                     "anyHost" => read.map_or(Js::Null, |placed| Js::Bool(placed.reaches == Declared::Any)),
                     "reachesAnyHost" => Js::Null,
                     "holdsKey" => Js::Null,
+                    "capabilities" => read.map_or(Js::Null, |placed| names(&placed.capabilities)),
                     "problem" => placed.as_ref().err().map_or(Js::Null, |why| Js::str(why.problem())),
                 }
             }
@@ -285,6 +289,11 @@ impl View {
         }
         Js::Obj(facts).to_json()
     }
+}
+
+/// The capabilities declared, by name, in the order listen-fire lends them.
+fn names(declared: &[Capability]) -> Js {
+    Js::Arr(Capability::LENT.into_iter().filter(|capability| declared.contains(capability)).map(|capability| Js::str(capability.name())).collect())
 }
 
 fn number(n: u64) -> Js {
