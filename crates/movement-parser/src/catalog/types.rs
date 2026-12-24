@@ -633,6 +633,11 @@ pub struct WritableRootSchema {
     pub fuzzy_resolution: Option<FuzzyResolution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub uniqueness_authorable: Option<bool>,
+    /// The name the type shows where its key is not it, as a position's
+    /// `display_name` says it: a type only written to has no position to say
+    /// so. Absent: the key is the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 /// How a listenable edge's arrivals reach the host.

@@ -197,6 +197,7 @@ interface WritableRootSchema {
   fieldFunctions?: Record<string, string[]>;      // the functions each field offers as its value (its describe's `functions`), by the field's name: each one's name as advertised; absent: none
   fuzzyResolution?: true | string[];
   uniquenessAuthorable?: boolean;
+  displayName?: string;                           // the name the type shows where its key is not it, as a position's `displayName` says it: a type only written to has no position to say so; absent: the key is the name
 }
 
 interface CollectionSchema extends EdgeListening {

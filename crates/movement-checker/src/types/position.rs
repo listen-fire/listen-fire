@@ -689,9 +689,11 @@ pub fn type_name_among(name: &str, types: &[(&str, &str)]) -> TypeName {
 }
 
 /// The name a type shows, which a program writes for it; a type that shows
-/// none is shown by its key.
+/// none is shown by its key. A type only written to has no position, so its
+/// write shape says the name.
 pub fn shown_name<'s>(schema: &'s InstanceSchema, key: &'s str) -> &'s str {
-    schema.positions.get(key).and_then(|p| p.display_name.as_deref()).unwrap_or(key)
+    let on_position = schema.positions.get(key).and_then(|p| p.display_name.as_deref());
+    on_position.or_else(|| update_shape_of(schema, key).and_then(|shape| shape.display_name.as_deref())).unwrap_or(key)
 }
 
 /// `type_name_among` over everything a connection's schema holds: its
@@ -715,11 +717,11 @@ fn read_types(schema: &InstanceSchema) -> impl Iterator<Item = (&str, &str)> {
 }
 
 /// `type_name_in`, and each type only written to (a writable root or an
-/// update shape with no position): what a borrowed type may name. Its
-/// catalog entry carries no name it shows, so its key is what it shows.
+/// update shape with no position): what a borrowed type may name. It shows
+/// the name its write shape carries, else its key.
 pub fn type_name_borrowed(schema: &InstanceSchema, name: &str) -> TypeName {
     let shapes = schema.writable_roots.keys().chain(schema.update_shapes.iter().flat_map(|u| u.keys()));
-    let written_only = shapes.filter(|key| named_position(schema, key).is_none()).map(|key| (key.as_str(), key.as_str()));
+    let written_only = shapes.filter(|key| named_position(schema, key).is_none()).map(|key| (key.as_str(), shown_name(schema, key)));
     type_name_among(name, &read_types(schema).chain(written_only).collect::<Vec<_>>())
 }
 
@@ -822,7 +824,7 @@ impl Ambiguity {
 
 /// `displayNameOf`.
 pub fn display_name_of(instance: &Instance, position: &str) -> String {
-    instance.schema.positions.get(position).and_then(|p| p.display_name.clone()).unwrap_or_else(|| position.to_string())
+    shown_name(&instance.schema, position).to_string()
 }
 
 pub const EXTRACT_ROOT_NAME: &str = "extract result";

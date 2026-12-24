@@ -105,7 +105,7 @@ impl Drop for Project {
 #[test]
 fn a_refused_write_to_a_type_only_written_to_names_it_by_the_name_it_shows() {
     let project = Project::new(serve(Crm::default()));
-    for (written, code) in [("Title: \"x\", Bogus: \"x\"", "MOV_WRITE_UNKNOWN_FIELD"), ("Title: 5", "MOV_WRITE_FIELD_TYPE")] {
+    for (written, code) in [("Title: \"x\", Bogus: \"x\"", "MOV_WRITE_UNKNOWN_FIELD"), ("Title: { x: 1 }","MOV_WRITE_FIELD_TYPE")] {
         project.program(written);
         let errors = project.errors();
         assert_eq!(errors.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), [code], "{written}: {errors:?}");

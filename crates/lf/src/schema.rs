@@ -668,6 +668,10 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
             if let Some(write_union) = write_union {
                 shape.insert("writeUnion".into(), write_union);
             }
+            // A type only written to has no position to carry the name.
+            if name != type_id {
+                shape.insert("displayName".into(), Js::str(&name));
+            }
             shape_by_name.insert(type_id.clone(), shape);
             if truthy(entry.get("writable")) {
                 writable_roots.push(type_id);

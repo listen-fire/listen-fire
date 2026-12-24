@@ -1085,6 +1085,13 @@ export interface WritableRootSchema {
    * than silently ignoring it.
    */
   uniquenessAuthorable?: boolean;
+  /**
+   * The name the type shows where its key is not it, as a position's
+   * `displayName` says it: a type only written to has no position to say
+   * so. Diagnostics render this; nothing else may read it. Absent ⇒ the key
+   * IS the name.
+   */
+  displayName?: string;
 }
 
 
