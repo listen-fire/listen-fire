@@ -465,7 +465,7 @@ pub(crate) enum Lookup<'r> {
 
 pub(crate) fn edge_schema<'r>(read: &'r Read, record_type: Option<&str>, edge: &str) -> Lookup<'r> {
     let Some(schema) = read.graph.schema.as_ref() else { return Lookup::Undescribed };
-    let Some(position) = record_type.and_then(|t| schema.positions.get(t)) else { return Lookup::Undescribed };
+    let Some(position) = record_type.and_then(|t| schema.positions.get(&crate::stamp::stamp_key_or_as_written(Some(schema), t))) else { return Lookup::Undescribed };
     match position.edges.get(edge) {
         Some(found) => Lookup::Found(found),
         None => Lookup::Missing,

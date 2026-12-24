@@ -170,7 +170,7 @@ impl Run<'_> {
         let resolved = self.write_target(&m.target, scope, Verb::Match).await?;
         let lines: Vec<Line> = m.fields.iter().map(Line::of).collect();
         let evaluated = self.write_fields(&lines, &resolved, scope).await?;
-        let handle_type = crate::write::discriminated_handle_type(resolved.graph.as_ref().and_then(|g| g.schema.as_ref()), &resolved.record_type, &evaluated.fields);
+        let handle_type = crate::write::discriminated_handle_type(resolved.graph.as_ref().and_then(|g| g.schema.as_ref()), &resolved.record_type, &evaluated.fields).map_err(thrown)?;
         let target = Target { handle_type, ..resolved };
         let identity = self.unique_by_identity(&m.unique_by, &target)?;
         let native = unique::get(&evaluated.descriptor, "uniquenessConstraints");
@@ -286,7 +286,8 @@ impl Run<'_> {
                 // A field the module could not read stays so, its value as
                 // answered, unless the refreshed answer carries a value for it
                 // (by its name, or the id its module keys it by).
-                let declared = landed.read.graph.schema.as_ref().zip(landed.declared_record().or_else(|| crate::traverse::surface_type(&landed.position(), &landed.read))).and_then(|(schema, read_as)| schema.positions.get(&read_as)?.field_ids.clone());
+                let stamped = || crate::traverse::surface_type(&landed.position(), &landed.read).map(|stamp| crate::stamp::stamp_key_or_as_written(landed.read.graph.schema.as_ref(), &stamp));
+                let declared = landed.read.graph.schema.as_ref().zip(landed.declared_record().or_else(stamped)).and_then(|(schema, read_as)| schema.positions.get(&read_as)?.field_ids.clone());
                 landed.read_again(|name| {
                     let id = declared.as_ref().and_then(|ids| ids.get(name)).map(String::as_str);
                     [Some(name), id].into_iter().flatten().any(|key| !unique::get(&fresh, key).is_nullish())
@@ -462,7 +463,8 @@ impl Run<'_> {
                 ),
             )));
         }
-        let from_position = graph.schema.as_ref().and_then(|s| s.positions.0.get(&from.target_type));
+        let from_key = crate::stamp::stamp_key(graph.schema.as_ref(), &from.target_type).map_err(thrown)?;
+        let from_position = graph.schema.as_ref().and_then(|s| s.positions.0.get(&from_key));
         let declared = from_position.and_then(|p| p.edges.0.get(edge));
         if from_position.is_some() && declared.is_none() {
             return Err(thrown(Failure::engine(
@@ -472,7 +474,7 @@ impl Run<'_> {
         }
         if let Some(declared) = declared
             && declared.polymorphic != Some(true)
-            && declared.target != to.target_type
+            && declared.target != crate::stamp::stamp_key(graph.schema.as_ref(), &to.target_type).map_err(thrown)?
         {
             return Err(thrown(Failure::engine(
                 "MOVENG_RUNTIME",

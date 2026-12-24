@@ -328,10 +328,22 @@ impl Landed {
     }
 
     /// The type the program reads the record as: the one a walk declared
-    /// it ([`Landed::declare`]), else its own stamp (crate::traverse
-    /// `surface_type`).
+    /// it ([`Landed::declare`]), else the type its own stamp names
+    /// (crate::traverse `surface_type`, read by crate::stamp).
+    /// A stamp two types show is read as written here (crate::stamp
+    /// `stamp_key_or_as_written`); a walk off the record asks `type_key`
+    /// first, which stops the run.
     pub(crate) fn read_as(&self) -> Option<String> {
-        self.declared.borrow().clone().or_else(|| crate::traverse::surface_type(&self.position(), &self.read))
+        self.type_key().unwrap_or_else(|_| crate::traverse::surface_type(&self.position(), &self.read))
+    }
+
+    /// `read_as`, stopping the run where the stamp is a name two types
+    /// show: what a walk off the record asks first.
+    pub(crate) fn type_key(&self) -> Result<Option<String>, crate::run::Failure> {
+        if let Some(declared) = self.declared() {
+            return Ok(Some(declared));
+        }
+        crate::traverse::surface_type(&self.position(), &self.read).map(|stamp| crate::stamp::stamp_key(self.read.graph.schema.as_ref(), &stamp)).transpose()
     }
 
     /// Where a walk reached the record as `declared` (None leaves it read

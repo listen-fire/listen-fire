@@ -282,7 +282,7 @@ pub fn named_fields(fields: &Json, field_ids: &serde_json::Map<String, Json>) ->
 /// to call undecided.
 pub fn as_declared_fields(fields: Json, schema: Option<&movement_parser::catalog::types::InstanceSchema>, record_type: Option<&str>, unknown: &[String]) -> Json {
     let Json::Object(mut fields) = fields else { return fields };
-    let Some(position) = schema.zip(record_type).and_then(|(schema, record_type)| schema.positions.get(record_type)) else { return Json::Object(fields) };
+    let Some(position) = schema.zip(record_type).and_then(|(schema, record_type)| schema.positions.get(&crate::stamp::stamp_key_or_as_written(Some(schema), record_type))) else { return Json::Object(fields) };
     if position.undescribed == Some(true) || position.pending == Some(true) {
         return Json::Object(fields);
     }

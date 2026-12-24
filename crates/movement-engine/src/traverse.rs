@@ -249,7 +249,8 @@ fn read_surface(landed: &Landed) -> Js {
 /// kept. None where the schema declares no fields of its type.
 pub(crate) fn declared_fields(landed: &Landed) -> Option<Js> {
     let schema = landed.read.graph.schema.as_ref()?;
-    let declared = schema.positions.get(&landed.declared_record().or_else(|| record_type(&read_surface(landed)))?)?;
+    let stamped = || record_type(&read_surface(landed)).map(|stamp| crate::stamp::stamp_key_or_as_written(Some(schema), &stamp));
+    let declared = schema.positions.get(&landed.declared_record().or_else(stamped)?)?;
     if declared.undescribed == Some(true) || declared.pending == Some(true) {
         return None;
     }
@@ -316,11 +317,11 @@ pub(crate) fn filled(schema: Option<&InstanceSchema>, ty: &FieldType, value: &Js
 
 /// Where a walk off a write's handle starts: the record it wrote, read as
 /// the record type it was written as (a collection's target).
-fn handle_start(handle: &Handle, read: Rc<Read>) -> Landed {
+fn handle_start(handle: &Handle, read: Rc<Read>) -> Result<Landed, Failure> {
     let start = stable_position(handle.record().get("adapterType"), Js::str(handle.target_type.clone()), handle.record().get("externalId"), handle.record().get("resultData"));
     let landed = Landed::new(start, None, read);
-    landed.declare(crate::write::position_type(landed.read.graph.schema.as_ref(), &handle.target_type).map(str::to_string));
-    landed
+    landed.declare(crate::write::position_type(landed.read.graph.schema.as_ref(), &handle.target_type)?.map(str::to_string));
+    Ok(landed)
 }
 
 pub(crate) fn stable_position(adapter_type: Js, record_type: Js, record_id: Js, data: Js) -> Js {
@@ -366,10 +367,15 @@ fn restamp(position: &Js, natural: Option<&str>, adapter_type: &str) -> Js {
 }
 
 /// kg.ts `stampedPositionName`: the adapter's own stamp, where the schema
-/// knows it as a position.
+/// knows it as a position. The stamp itself, never the key it names: it is
+/// what goes back to the module. A stamp two types show names a position
+/// too, so the module's own is kept.
 fn stamped_position_name(schema: Option<&InstanceSchema>, position: &Js) -> Option<String> {
     let concrete = record_type(position)?;
-    schema?.positions.contains_key(&concrete).then_some(concrete)
+    match crate::stamp::stamp_position(schema?, &concrete) {
+        Ok(None) => None,
+        Ok(Some(_)) | Err(_) => Some(concrete),
+    }
 }
 
 /// `spellPathHead`, for a head rooted at a name.
@@ -593,7 +599,7 @@ impl MemberGate {
     /// writes no pin), such a record is tested as written.
     pub(crate) fn where_for<'w>(&'w self, schema: Option<&InstanceSchema>, landed: &Js, written: &'w Expression) -> Option<&'w Expression> {
         let not_known = || Some(self.selecting_first.as_ref().unwrap_or(written));
-        match stamped_position_name(schema, landed) {
+        match stamped_position_name(schema, landed).map(|stamp| crate::stamp::stamp_key_or_as_written(schema, &stamp)) {
             None => not_known(),
             Some(stamped) if stamped == self.declared_target => not_known(),
             Some(stamped) if stamped == self.member_type => Some(written),
@@ -1208,7 +1214,7 @@ impl Run<'_> {
                         format!("block heads rooted at '{root}' (a handle binding) is not supported by the movement engine yet"),
                     ));
                 }
-                return Ok(Rc::new(handle_start(handle, self.instance_read(&handle.graph).await?)));
+                return Ok(Rc::new(handle_start(handle, self.instance_read(&handle.graph).await?)?));
             }
             Binding::Event => {
                 let source = self.source.borrow().clone().expect("the event is seeded before the body runs");
@@ -1278,6 +1284,7 @@ impl Run<'_> {
     /// `walk`, its fetch paging no further once it has kept what `stop_at`
     /// waits for (None: every page).
     pub(crate) async fn walk_until(&self, start: &Landed, step: &EdgeStep, scope: &Rc<Scope>, span: &Js, stop_at: Option<StopAt<'_>>) -> Result<Vec<Rc<Landed>>, Failure> {
+        start.type_key()?;
         let read = start.read.clone();
         if step.direction == EdgeDirection::Incoming && !read.incoming {
             return Err(Failure::unsupported(
@@ -1432,6 +1439,7 @@ impl Run<'_> {
         } else {
             let surface = record_type(start).or_else(|| read.start_surface_type.clone());
             let from = restamp(start, surface.as_deref(), &read.adapter_type);
+            let surface = surface.map(|surface| crate::stamp::stamp_key(schema, &surface)).transpose()?;
             // The one edge that crosses by its address rather than its name
             // (kg.ts `surfaceReadAdapter`): the system's resources edge (the
             // schema's `resources`, the knowledge graph's `Resources`) goes to
@@ -1467,7 +1475,7 @@ impl Run<'_> {
     /// arrives, the first that settles the EXISTS ending the reading.
     pub(crate) async fn related(&self, from: &Landed, step: &EdgeStep, scope: &Rc<Scope>, reads: &FieldReads, span: &Js, deciding: Option<&Deciding<'_>>) -> Result<Stepped, Failure> {
         let (start, read) = (&from.position(), &from.read);
-        let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.read_as().as_deref(), step);
+        let landing = crate::edge_count::landing_of(read.graph.schema.as_ref(), from.type_key()?.as_deref(), step);
         let pushdown = self.pushdown_args(from, step, read, scope, reads, span).await?;
         let mut args = vec![("fieldId", Js::str(step.edge_type_id.clone())), ("direction", Js::str(direction_text(step.direction)))];
         args.extend(pushdown.iter().map(|(k, v)| (k.as_str(), v.clone())));
@@ -1740,7 +1748,7 @@ impl Run<'_> {
                 if matches!(external_id, Js::Undefined) {
                     return Err(Failure::unsupported(&format!("traversing from a write handle ('{name}')"), "the handle bound no readable record to traverse from"));
                 }
-                Ok((Rc::new(handle_start(handle, self.instance_read(&handle.graph).await?)), "a write handle".into()))
+                Ok((Rc::new(handle_start(handle, self.instance_read(&handle.graph).await?)?), "a write handle".into()))
             }
             // A pick that found nothing (`top = FIRST(…)`, null).
             Binding::Value(_) => Err(Failure::unsupported(&format!("traversing from a value binding ('{name}')"), "source/handle traversal is E2 scope")),

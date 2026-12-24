@@ -64,11 +64,9 @@ impl Refusal {
         let refusal = detail.and_then(|detail| detail.get("refusal"));
         let kind = refusal.and_then(|refusal| refusal.get("kind")).and_then(Json::as_str).filter(|kind| !kind.is_empty());
         let (Some("write_not_applied"), Some(kind)) = (code, kind) else { return Err(Failure::Host(host)) };
-        let declared = target
-            .graph
-            .as_ref()
-            .and_then(|graph| graph.schema.as_ref()?.refusals.as_ref()?.get(&target.record_type).cloned())
-            .unwrap_or_default();
+        let schema = target.graph.as_ref().and_then(|graph| graph.schema.as_ref());
+        let record_type = crate::stamp::stamp_key(schema, &target.record_type)?;
+        let declared = schema.and_then(|schema| schema.refusals.as_ref()?.get(&record_type).cloned()).unwrap_or_default();
         Ok(Refusal {
             kind: kind.to_string(),
             message: refusal.and_then(|refusal| refusal.get("message")).and_then(Json::as_str).unwrap_or(host.message()).to_string(),
@@ -646,7 +644,7 @@ impl Run<'_> {
         }
         let resolved = self.write_target(&self.checked_write_target(&write.target, path), scope, Verb::Write).await?;
         let evaluated = self.write_fields(&lines, &resolved, scope).await?;
-        let handle_type = discriminated_handle_type(resolved.graph.as_ref().and_then(|g| g.schema.as_ref()), &resolved.record_type, &evaluated.fields);
+        let handle_type = discriminated_handle_type(resolved.graph.as_ref().and_then(|g| g.schema.as_ref()), &resolved.record_type, &evaluated.fields).map_err(thrown)?;
         let target = Target { handle_type, ..resolved };
         let identity = self.unique_by_identity(&write.unique_by, &target)?;
         let native = unique::get(&evaluated.descriptor, "uniquenessConstraints");
@@ -1042,7 +1040,7 @@ impl Run<'_> {
             if matches!(evaluated.value, Js::Undefined) {
                 continue;
             }
-            let declared_list = declares_a_list(schema, record_type, &line.name);
+            let declared_list = declares_a_list(schema, record_type, &line.name).map_err(thrown)?;
             fields.set(line.name.clone(), coerce_for_cardinality(evaluated.value, field, declared_list));
             let trail = self.trail_of(&evaluated.prov, scope);
             match provenance.iter_mut().find(|(n, _)| *n == line.name) {
@@ -1395,7 +1393,7 @@ impl Run<'_> {
             }
             let position = crate::traverse::stable_position(Js::str(adapter.adapter_type.clone()), Js::str(record_type.clone()), external_id, Js::object(data));
             let landed = Rc::new(crate::bindings::Landed::new(position, None, read.clone()));
-            landed.declare(position_type(read.graph.schema.as_ref(), &record_type).map(str::to_string));
+            landed.declare(position_type(read.graph.schema.as_ref(), &record_type).map_err(thrown)?.map(str::to_string));
             let mut passes = true;
             for where_ in &target.where_ {
                 let at = scope.child();
@@ -1873,7 +1871,7 @@ impl Run<'_> {
             other => return Err(EvalError::engine("MOVENG_RUNTIME", format!("{} is not a record in hand", describe_binding(other)))),
         };
         let schema = handle.graph.schema.as_ref();
-        let position = position_type(schema, &handle.target_type);
+        let position = position_type(schema, &handle.target_type).map_err(Failure::into_eval)?;
         let value = crate::traverse::as_declared(schema, crate::file::declared_field_type(schema, position, field), handle.record().field(field)?);
         let trail = match handle.record().get("origin") {
             Js::Object(origin) => {
@@ -2271,8 +2269,8 @@ fn coerce_for_cardinality(value: Js, field: Option<&Js>, declared_list: bool) ->
 /// a list (possibly absent, or branded): in the write shape the checker types
 /// the write by (a root's, a create shape's, an update shape's, by the type
 /// or the collection named), or in one of its discriminated variants.
-fn declares_a_list(schema: Option<&InstanceSchema>, record_type: &str, field: &str) -> bool {
-    let Some(schema) = schema else { return false };
+fn declares_a_list(schema: Option<&InstanceSchema>, record_type: &str, field: &str) -> Result<bool, Failure> {
+    let Some(schema) = schema else { return Ok(false) };
     let shape_of = |written: &str| {
         schema
             .writable_roots
@@ -2280,11 +2278,15 @@ fn declares_a_list(schema: Option<&InstanceSchema>, record_type: &str, field: &s
             .or_else(|| schema.create_shapes.as_ref().and_then(|shapes| shapes.get(written)))
             .or_else(|| schema.update_shapes.as_ref().and_then(|shapes| shapes.get(written)))
     };
-    let Some(shape) = shape_of(record_type).or_else(|| position_type(Some(schema), record_type).and_then(shape_of)) else { return false };
-    match shape.fields.get(field) {
+    let shape = match shape_of(record_type) {
+        Some(shape) => Some(shape),
+        None => position_type(Some(schema), record_type)?.and_then(shape_of),
+    };
+    let Some(shape) = shape else { return Ok(false) };
+    Ok(match shape.fields.get(field) {
         Some(ty) => is_list_type(ty),
         None => shape.discriminated.as_ref().is_some_and(|d| d.variants.values().any(|variant| variant.fields.get(field).is_some_and(is_list_type))),
-    }
+    })
 }
 
 /// Whether a catalog field type is a list (possibly absent, or branded).
@@ -2382,24 +2384,26 @@ fn deep_equal_within(a: &Js, b: &Js, pairs: &mut Vec<(*const (), *const ())>) ->
 /// The record type `written` (a record type or a collection a write
 /// targets) is, as the schema declares it: what the program reads the
 /// record written there as.
-pub(crate) fn position_type<'s>(schema: Option<&'s InstanceSchema>, written: &'s str) -> Option<&'s str> {
-    schema.and_then(|s| match s.positions.contains_key(written) {
-        true => Some(written),
-        false => s.collections.get(written).map(|c| c.target.as_str()),
-    })
+pub(crate) fn position_type<'s>(schema: Option<&'s InstanceSchema>, written: &str) -> Result<Option<&'s str>, Failure> {
+    let Some(schema) = schema else { return Ok(None) };
+    match crate::stamp::stamp_position(schema, written)? {
+        Some(key) => Ok(Some(key)),
+        None => Ok(schema.collections.get(written).map(|c| c.target.as_str())),
+    }
 }
 
-pub(crate) fn discriminated_handle_type(schema: Option<&InstanceSchema>, record_type: &str, fields: &Js) -> Option<String> {
-    let schema = schema?;
+pub(crate) fn discriminated_handle_type(schema: Option<&InstanceSchema>, record_type: &str, fields: &Js) -> Result<Option<String>, Failure> {
+    let Some(schema) = schema else { return Ok(None) };
+    let record_type = crate::stamp::stamp_key(Some(schema), record_type)?;
     let shape = schema
         .writable_roots
         .0
-        .get(record_type)
-        .or_else(|| schema.create_shapes.as_ref().and_then(|c| c.0.get(record_type)))?;
-    let discriminated = shape.discriminated.as_ref()?;
-    let Js::String(value) = unique::get(fields, &discriminated.discriminant) else { return None };
-    let position = discriminated.variants.0.get(value.as_str())?.position.clone()?;
-    schema.positions.0.contains_key(&position).then_some(position)
+        .get(&record_type)
+        .or_else(|| schema.create_shapes.as_ref().and_then(|c| c.0.get(&record_type)));
+    let Some(discriminated) = shape.and_then(|shape| shape.discriminated.as_ref()) else { return Ok(None) };
+    let Js::String(value) = unique::get(fields, &discriminated.discriminant) else { return Ok(None) };
+    let position = discriminated.variants.0.get(value.as_str()).and_then(|variant| variant.position.clone());
+    Ok(position.filter(|position| schema.positions.0.contains_key(position)))
 }
 
 /// `inferLinkedSurfaceType`.
@@ -2416,12 +2420,13 @@ pub(crate) fn infer_linked_type(
         Verb::Match => "match",
     };
     let (creates, written) = if verb == Verb::Write { ("write creates", "written") } else { ("match finds", "found") };
+    let parent_key = crate::stamp::stamp_key(schema, parent_type).map_err(thrown)?;
     let edge = schema.and_then(|s| {
-        s.positions.0.get(parent_type).and_then(|p| p.edges.0.get(edge_name)).or_else(|| {
+        s.positions.0.get(&parent_key).and_then(|p| p.edges.0.get(edge_name)).or_else(|| {
             s.writable_roots
                 .0
-                .get(parent_type)
-                .or_else(|| s.create_shapes.as_ref().and_then(|c| c.0.get(parent_type)))
+                .get(&parent_key)
+                .or_else(|| s.create_shapes.as_ref().and_then(|c| c.0.get(&parent_key)))
                 .and_then(|w| w.edges.as_ref())
                 .and_then(|e| e.0.get(edge_name))
         })

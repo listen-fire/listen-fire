@@ -269,7 +269,7 @@ impl Run<'_> {
                     // A handle is one record: a walk off it is counted by its
                     // edges, as off the type the catalog describes it as.
                     let schema = handle.graph.schema.as_ref();
-                    let described = crate::write::position_type(schema, &handle.target_type).map(str::to_string);
+                    let described = crate::write::position_type(schema, &handle.target_type)?.map(str::to_string);
                     // `-[:@old]->` is answered from the handle itself; past it,
                     // the walk goes on from the record it landed on, as any
                     // walk off a landing does.
