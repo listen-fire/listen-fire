@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
 
+use movement_engine::stamp::{Stamped, stamped};
+use movement_parser::catalog::types::InstanceSchema;
+
 use crate::json::{Js, Obj};
 use crate::obj;
 
@@ -81,17 +84,22 @@ impl<'a, W: Walk> Walker<'a, W> {
         self.paths.borrow().get(key).and_then(position_label).unwrap_or(key).to_string()
     }
 
-    /// `membersOf`: the members of kind `record_type` the walk has been
-    /// handed so far, the root walked first, each with its name and data.
-    pub(crate) async fn members_of(&self, record_type: &str) -> Result<Vec<(String, Js)>, String> {
+    /// `membersOf`: the members of the type keyed `key` in `schema` the walk
+    /// has been handed so far, the root walked first, each with its name and
+    /// data. A member's stamp is read as the engine reads one, so a module
+    /// that stamps a name its type shows is still found.
+    pub(crate) async fn members_of(&self, schema: &InstanceSchema, key: &str) -> Result<Vec<(String, Js)>, String> {
         self.root().await?;
-        Ok(self
-            .paths
-            .borrow()
-            .iter()
-            .filter(|(_, position)| position.get("recordType").and_then(Js::as_str) == Some(record_type))
-            .map(|(name, position)| (name.clone(), position_data(position).cloned().unwrap_or(Js::Null)))
-            .collect())
+        let mut members = Vec::new();
+        for (name, position) in self.paths.borrow().iter() {
+            let Some(stamp) = position.get("recordType").and_then(Js::as_str) else { continue };
+            match stamped(schema, stamp) {
+                Stamped::Key(stamped_key) if stamped_key == key => members.push((name.clone(), position_data(position).cloned().unwrap_or(Js::Null))),
+                Stamped::Key(_) | Stamped::NoType => {}
+                Stamped::Ambiguous(ambiguous) => return Err(ambiguous.message()),
+            }
+        }
+        Ok(members)
     }
 
     /// The members the root hands over, each with its name and its kind.

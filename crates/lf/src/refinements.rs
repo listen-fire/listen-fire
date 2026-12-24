@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use indexmap::IndexMap;
 use movement_checker::slots::{expression_of_slot, expression_of_text};
+use movement_engine::stamp::{Stamped, stamped};
 use movement_checker::types::event_address::conjuncts;
 use movement_checker::types::position::{TypeName, type_name_among};
 use movement_parser::ast::{
@@ -35,6 +36,7 @@ use movement_parser::ast::{
     ExprSlot, FireStatement, LinkTarget, MovementParam, NodeEntry, NodeLiteral, ParamTypeRef, PathHead, PathRoot, RValue, Statement, TypeRef, UniqueClause, UntilCondition,
     WriteTarget,
 };
+use movement_parser::catalog::types::{InstanceSchema, read_catalog};
 use movement_parser::lowering::expression::{Expression, ListElement, ObjectMember, TraversalStep};
 
 use crate::json::{Js, Obj};
@@ -617,6 +619,12 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         self.schema.get("positions").and_then(|p| p.get(name))
     }
 
+    /// The schema as built so far, in the catalog's own type, for the
+    /// questions the checker and the engine already answer.
+    fn typed(&self) -> Result<InstanceSchema, String> {
+        read_catalog(&Js::Obj(self.schema.clone()).to_json())
+    }
+
     /// What a type name the program writes stands for among the positions
     /// the schema holds so far: the checker's own rule, which no type held
     /// only by a record field answers (the catalog's `heldOnly`, the
@@ -653,7 +661,7 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         if self.schema.get("narrowBy").and_then(|n| n.get(type_name)).is_some() {
             return Ok(());
         }
-        let members = self.input.walker.members_of(type_name).await?;
+        let members = self.input.walker.members_of(&self.typed()?, type_name).await?;
         let fields = narrow_by_of(&members);
         if !fields.is_empty() {
             self.entry("narrowBy").insert(type_name.to_string(), Js::strings(&fields));
@@ -674,7 +682,7 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         let failed = |why: String| format!("narrowing {type_name} by its WHERE failed: {why}");
         self.record_narrow_by(type_name).await.map_err(failed)?;
 
-        let members = self.input.walker.members_of(type_name).await.map_err(failed)?;
+        let members = self.input.walker.members_of(&self.typed().map_err(failed)?, type_name).await.map_err(failed)?;
         let (selected, decided_by) = match select_member_for(&members, filter) {
             Selection::Selected { member, by } => (member, by),
             Selection::NotPolymorphic | Selection::Undecidable | Selection::Several => return Ok(None),
@@ -749,10 +757,13 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         }
         let failed = |why: String| format!("finding the record type {named} failed: {why}");
         let mut landing_on = Vec::new();
-        for (member, type_name) in self.input.walker.root_members().await.map_err(failed)? {
-            if self.position(&type_name).is_none() {
-                continue;
-            }
+        let schema = self.typed().map_err(failed)?;
+        for (member, stamp) in self.input.walker.root_members().await.map_err(failed)? {
+            let type_name = match stamped(&schema, &stamp) {
+                Stamped::Key(key) => key.to_string(),
+                Stamped::NoType => continue,
+                Stamped::Ambiguous(ambiguous) => return Err(failed(ambiguous.message())),
+            };
             let Some(descriptor) = self.input.walker.describe_member(&member).await.map_err(failed)? else { continue };
             let landings = self.landings_of(&member, &descriptor).await.map_err(failed)?;
             let shown: Vec<(&str, &str)> = landings.iter().map(|(target, landing)| (target.as_str(), shown(target, landing))).collect();
