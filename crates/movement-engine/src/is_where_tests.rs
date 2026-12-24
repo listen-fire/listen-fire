@@ -50,8 +50,11 @@ fn a_hop_named_with_no_where_is_its_type() {
 
 #[test]
 fn a_where_of_several_conjuncts_holds_only_when_each_does() {
-    assert_eq!(tested("x:Deal WHERE x.Name == \"Osprey\" AND x.id == \"deal-1\""), [json!("yes")]);
-    assert_eq!(tested("x:Deal WHERE x.Name == \"Osprey\" AND x.id == \"deal-2\""), [json!("no")]);
+    for and in ["AND", "&&"] {
+        assert_eq!(tested(&format!("x:Deal WHERE x.Name == \"Osprey\" {and} x.id == \"deal-1\"")), [json!("yes")], "{and}");
+        assert_eq!(tested(&format!("x:Deal WHERE x.Name == \"Osprey\" {and} x.id == \"deal-2\"")), [json!("no")], "{and}: the second decides");
+        assert_eq!(tested(&format!("x:Deal WHERE x.Name == \"Heron\" {and} x.id == \"deal-1\"")), [json!("no")], "{and}: the first decides");
+    }
 }
 
 #[test]

@@ -71,6 +71,20 @@ fn a_choice_the_field_does_not_offer_is_refused_once() {
     assert_eq!(codes(&errors(&tested("x:Deals WHERE x.Stage == \"Wonn\""))), codes(&in_walk));
 }
 
+/// The errors and the spelling findings `check` reports of a program.
+fn said(functions: &str) -> Vec<(String, String)> {
+    checked(functions).into_iter().filter(|d| d.is_error() || d.code.contains("SPELLING")).map(|d| (d.code, d.message)).collect()
+}
+
+#[test]
+fn a_where_of_two_conditions_is_spelled_as_in_a_walk() {
+    for hop in ["x:Deals WHERE x.Stage == \"Won\" && x.Amount > 10", "x:Deals WHERE x.Stage == \"Won\" AND x.Amount > 10"] {
+        let in_walk = said(&walked(hop));
+        assert_eq!(said(&tested(hop)), in_walk, "{hop}");
+    }
+    assert_eq!(said(&walked("x:Deals WHERE x.Stage == \"Won\" && x.Amount > 10")), Vec::<(String, String)>::new(), "a walk takes `&&` clean");
+}
+
 #[test]
 fn a_hop_that_names_nothing_is_refused_as_a_type_written_so_is() {
     let found = errors(&tested("x:Nonsense WHERE x.Name == \"a\""));
