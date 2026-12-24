@@ -17,7 +17,7 @@ use std::rc::Rc;
 use movement_parser::catalog::types::InstanceSchema;
 use movement_parser::surface::phrase::spell_if;
 
-use super::position::{Position, UnionPosition, describe_position, position_ref_in};
+use super::position::{Position, TypeName, UnionPosition, describe_position, position_ref_in};
 use super::unions::join_positions;
 use crate::families::names::spell_name;
 
@@ -115,8 +115,23 @@ pub fn member_only(members: &[Position], offers: impl Fn(&Position) -> bool, sub
 
 /// The type keyed `key`, written as program text the checker reads as that
 /// type alone, without its brackets: by the name it shows where that name
-/// is its alone. A suggestion is put back in a program, so it must check.
+/// is its alone, else by a walk the catalog says reaches it from the
+/// connection. A suggestion is put back in a program, so it must check.
+///
+/// The walks looked for are the ones the catalog and the walk off the union
+/// say: a root collection that lands on the type, or one that lands on a
+/// member of the union whose edge lands on it. A type reached only through
+/// a member a WHERE selects is not found: the checker does not know the
+/// member's label to write the WHERE with.
 fn written_type(schema: &InstanceSchema, key: &str, past: &PastUnion) -> Option<String> {
     let graph = spell_name(&past.instance);
-    crate::types::position::name_written_for(schema, key).map(|shown| format!("{graph}-[:{}]->", spell_name(shown)))
+    if let Some(shown) = crate::types::position::name_written_for(schema, key) {
+        return Some(format!("{graph}-[:{}]->", spell_name(shown)));
+    }
+    let collection_onto = |target: &str| schema.collections.iter().find(|(_, collection)| collection.target == target).map(|(name, _)| name.clone());
+    // A one hop type reads the name a type shows before a root collection's.
+    if let Some(collection) = collection_onto(key).filter(|name| crate::types::position::type_name_in(schema, name) == TypeName::Unknown) {
+        return Some(format!("{graph}-[:{}]->", spell_name(&collection)));
+    }
+    past.from.iter().find_map(|member| collection_onto(member)).map(|collection| format!("{graph}-[:{}]->-[:{}]->", spell_name(&collection), spell_name(&past.edge)))
 }
