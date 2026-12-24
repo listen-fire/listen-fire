@@ -75,10 +75,10 @@ describe('the handbook\'s engine claims — lockstep with the Rust engine', () =
     },
   );
 
-  it.each(claims.flatMap((c) => (c.status === 'pending' ? [[c.chapter, c.construct, c] as const] : [])))(
-    '%s claims "%s" does not run — the engine still refuses it (a lift here means: update the chapter)',
-    (_chapter, _construct, claim) => {
+  // A loop, not `it.each`: jest refuses an empty table, and no chapter holds a pending claim at the moment.
+  for (const claim of claims.filter((c) => c.status === 'pending')) {
+    it(`${claim.chapter} claims "${claim.construct}" does not run — the engine still refuses it (a lift here means: update the chapter)`, () => {
       expect(() => admitProbe(claim)).toThrow(/failed checking/);
-    },
-  );
+    });
+  }
 });

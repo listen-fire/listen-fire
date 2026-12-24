@@ -260,7 +260,7 @@ Both the zone (\`"Europe/Berlin"\`, \`"America/New_York"\`, \`"UTC"\`) and the t
 
 Prefer a helper over extraction whenever one fits: it is instant, free, and gives the same answer every run.
 
-Beyond the built-ins, a target system may supply functions of its own on particular fields — a chat system's message formatter on a message's text, say. Each is called by its plain name and runs **as the value of the write field that offers it** (\`Message: SLACK_MESSAGE("Announce this email", m.Subject)\`). The check refuses the call anywhere else and names the field that offers it.
+Beyond the built-ins, a target system may supply functions of its own on particular fields. Each is called by its plain name and runs **as the value of the write field that offers it**. The check refuses the call anywhere else and names the field that offers it.
 
 ### file-artifacts
 
@@ -360,35 +360,6 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
     Name: m.Subject ?? "unknown"
     Description: Text.upper(Text.trim(m.Subject))
   }
-}
-`,
-    },
-    {
-      construct: 'integration-provided functions as write-field values',
-      status: 'runs',
-      probe: `
-inbox = connect \`@lf/resend\` using mail
-chat  = connect \`@lf/slack\` using acme_slack
-
-function \`Intake\`(m: <inbox-[:Emails]->>) {
-  channel = only(chat-[ch:Channels WHERE ch.Name == "general"]->)
-  if (channel == null) { fail("no #general channel") }
-  write channel-[:Messages]-> {
-    Message: SLACK_MESSAGE("Announce this email", m.Subject)
-  }
-}
-`,
-    },
-    {
-      construct: 'integration functions outside a write field (invalid everywhere)',
-      status: 'pending',
-      flag: "non-built-in function calls",
-      probe: `
-inbox = connect \`@lf/resend\` using mail
-
-function \`Intake\`(m: <inbox-[:Emails]->>) {
-  announcement = SLACK_MESSAGE("Announce this email", m.Subject)
-  fail("\${announcement}")
 }
 `,
     },

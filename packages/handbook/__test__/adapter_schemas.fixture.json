@@ -2001,11 +2001,6 @@
                 ]
               }
             ]
-          },
-          "fieldFunctions": {
-            "Message": [
-              "SLACK_MESSAGE"
-            ]
           }
         },
         "Reaction": {

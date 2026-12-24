@@ -43,9 +43,9 @@ fn no_handbook_program_fails_to_parse() {
     assert_eq!(unread, vec![], "a handbook program the parser refuses");
 }
 
-/// Every handbook program checks clean but the one taught as refused, named
-/// here, so a rule that newly refuses one is seen by name.
+/// Every handbook program checks clean, so a rule that newly refuses one is
+/// seen by name.
 #[test]
-fn only_the_program_taught_as_refused_draws_an_error() {
-    assert_eq!(errors(), vec![("integration functions outside a write field (invalid everywhere)".to_string(), vec!["MOV_FUNCTION_UNKNOWN".to_string()])]);
+fn every_handbook_program_checks_clean() {
+    assert_eq!(errors(), vec![]);
 }

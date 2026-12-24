@@ -731,34 +731,6 @@
 {"at":{"character":33,"line":7},"codeActions":[],"complete":{"items":47,"word":{"end":{"character":33,"line":7},"start":{"character":33,"line":7}}}},
 {"at":{"character":40,"line":7},"codeActions":[],"complete":{"items":8,"word":{"end":{"character":40,"line":7},"start":{"character":40,"line":7}}}}
 ]},
-{"construct": "integration-provided functions as write-field values",
-"probes": [
-{"at":{"character":0,"line":1},"definition":{"file":null,"range":{"end":{"character":5,"line":1},"start":{"character":0,"line":1}}},"hover":{"contents":"```movement\ninbox = connect resend\n```\nYour resend account, signed in with the credential mail.\n\nHolds: Attachment, Email\n\nListen to: Emails\n\n[Docs](<docs>/anatomy#constructions)","range":{"end":{"character":5,"line":1},"start":{"character":0,"line":1}}}},
-{"at":{"character":35,"line":1},"codeActions":[],"complete":{"items":0,"word":{"end":{"character":35,"line":1},"start":{"character":35,"line":1}}}},
-{"at":{"character":0,"line":2},"definition":{"file":null,"range":{"end":{"character":4,"line":2},"start":{"character":0,"line":2}}},"hover":{"contents":"```movement\nchat = connect slack\n```\nYour slack account, signed in with the credential acme_slack.\n\nHolds: Action, Channel, File, Interaction, Message, Reaction, User\n\nListen to: Messages, Interactions, Reactions, Replies\n\n[Docs](<docs>/anatomy#constructions)","range":{"end":{"character":4,"line":2},"start":{"character":0,"line":2}}}},
-{"at":{"character":34,"line":2},"codeActions":[],"complete":{"items":11,"word":{"end":{"character":34,"line":2},"start":{"character":34,"line":2}}}},
-{"at":{"character":0,"line":4},"definition":null,"hover":null},
-{"at":{"character":29,"line":4},"codeActions":[],"complete":{"items":5,"word":{"end":{"character":29,"line":4},"start":{"character":29,"line":4}}}},
-{"at":{"character":2,"line":5},"definition":{"file":null,"range":{"end":{"character":9,"line":5},"start":{"character":2,"line":5}}},"hover":{"contents":"```movement\nchannel: Channel (from chat)\n```\nSet on line 6.\n\nFields: Id text, `Is Private` boolean, Name \"dealflow\" | \"general\" | \"portfolio\" | …, Topic text\n\nWalk on: -[:Members]-> User, -[:Messages]-> Message [r w u fires]\n\n[Docs](<docs>/reference#top-level)","range":{"end":{"character":9,"line":5},"start":{"character":2,"line":5}}}},
-{"at":{"character":23,"line":5},"codeActions":[],"complete":{"items":12,"word":{"end":{"character":23,"line":5},"start":{"character":23,"line":5}}}},
-{"at":{"character":44,"line":5},"codeActions":[],"complete":{"items":13,"word":{"end":{"character":44,"line":5},"start":{"character":44,"line":5}}}},
-{"at":{"character":2,"line":6},"definition":null,"hover":null},
-{"at":{"character":25,"line":6},"codeActions":[],"complete":{"items":60,"word":{"end":{"character":25,"line":6},"start":{"character":25,"line":6}}}},
-{"at":{"character":2,"line":7},"definition":null,"hover":null},
-{"at":{"character":17,"line":7},"codeActions":[],"complete":{"items":16,"word":{"end":{"character":17,"line":7},"start":{"character":17,"line":7}}}},
-{"at":{"character":4,"line":8},"definition":null,"hover":null},
-{"at":{"character":52,"line":8},"codeActions":[],"complete":{"items":8,"word":{"end":{"character":52,"line":8},"start":{"character":52,"line":8}}}}
-]},
-{"construct": "integration functions outside a write field (invalid everywhere)",
-"probes": [
-{"at":{"character":0,"line":1},"definition":{"file":null,"range":{"end":{"character":5,"line":1},"start":{"character":0,"line":1}}},"hover":{"contents":"```movement\ninbox = connect resend\n```\nYour resend account, signed in with the credential mail.\n\nHolds: Attachment, Email\n\nListen to: Emails\n\n[Docs](<docs>/anatomy#constructions)","range":{"end":{"character":5,"line":1},"start":{"character":0,"line":1}}}},
-{"at":{"character":35,"line":1},"codeActions":[],"complete":{"items":0,"word":{"end":{"character":35,"line":1},"start":{"character":35,"line":1}}}},
-{"at":{"character":0,"line":3},"definition":null,"hover":null},
-{"at":{"character":29,"line":3},"codeActions":[],"complete":{"items":5,"word":{"end":{"character":29,"line":3},"start":{"character":29,"line":3}}}},
-{"at":{"character":2,"line":4},"definition":{"file":null,"range":{"end":{"character":14,"line":4},"start":{"character":2,"line":4}}},"hover":{"contents":"```movement\nannouncement\n```\nSet on line 5.\n\n[Docs](<docs>/reference#top-level)","range":{"end":{"character":14,"line":4},"start":{"character":2,"line":4}}}},
-{"at":{"character":56,"line":4},"codeActions":[],"complete":{"items":8,"word":{"end":{"character":56,"line":4},"start":{"character":56,"line":4}}}},
-{"at":{"character":2,"line":5},"definition":null,"hover":{"contents":"```movement\nfail(…)\n```\n[Docs](<docs>/branching#guard-with-error)","range":{"end":{"character":6,"line":5},"start":{"character":2,"line":5}}}}
-]},
 {"construct": "namespace functions (Currency, Date, Text, Number), Number.parse, DateTime.parse and @current_date",
 "probes": [
 {"at":{"character":0,"line":1},"definition":{"file":null,"range":{"end":{"character":5,"line":1},"start":{"character":0,"line":1}}},"hover":{"contents":"```movement\ninbox = connect resend\n```\nYour resend account, signed in with the credential mail.\n\nHolds: Attachment, Email\n\nListen to: Emails\n\n[Docs](<docs>/anatomy#constructions)","range":{"end":{"character":5,"line":1},"start":{"character":0,"line":1}}}},

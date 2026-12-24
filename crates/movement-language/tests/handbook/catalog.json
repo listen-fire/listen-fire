@@ -3742,11 +3742,6 @@
                     ]
                   }
                 ]
-              },
-              "fieldFunctions": {
-                "Message": [
-                  "SLACK_MESSAGE"
-                ]
               }
             },
             "Reaction": {
@@ -4261,11 +4256,6 @@
                       "Topic"
                     ]
                   }
-                ]
-              },
-              "fieldFunctions": {
-                "Message": [
-                  "SLACK_MESSAGE"
                 ]
               }
             },
@@ -4782,11 +4772,6 @@
                     ]
                   }
                 ]
-              },
-              "fieldFunctions": {
-                "Message": [
-                  "SLACK_MESSAGE"
-                ]
               }
             },
             "Reaction": {
@@ -5301,11 +5286,6 @@
                       "Topic"
                     ]
                   }
-                ]
-              },
-              "fieldFunctions": {
-                "Message": [
-                  "SLACK_MESSAGE"
                 ]
               }
             },

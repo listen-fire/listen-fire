@@ -76,16 +76,6 @@
   },
   {
     "chapter": "expressions",
-    "construct": "integration-provided functions as write-field values",
-    "source": "\ninbox = connect `@lf/resend` using mail\nchat  = connect `@lf/slack` using acme_slack\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  channel = only(chat-[ch:Channels WHERE ch.Name == \"general\"]->)\n  if (channel == null) { fail(\"no #general channel\") }\n  write channel-[:Messages]-> {\n    Message: SLACK_MESSAGE(\"Announce this email\", m.Subject)\n  }\n}\n"
-  },
-  {
-    "chapter": "expressions",
-    "construct": "integration functions outside a write field (invalid everywhere)",
-    "source": "\ninbox = connect `@lf/resend` using mail\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  announcement = SLACK_MESSAGE(\"Announce this email\", m.Subject)\n  fail(\"${announcement}\")\n}\n"
-  },
-  {
-    "chapter": "expressions",
     "construct": "namespace functions (Currency, Date, Text, Number), Number.parse, DateTime.parse and @current_date",
     "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  if (Text.regexExtract(m.Subject, \"(DEAL-\\\\d+)\") != null) {\n    company = write crm-[:Companies]-> {\n      Name:        Text.slug(m.Subject)\n      Description ?: Currency.codeFromFigure(m.Body)\n      `Team Size` ?: Number.parse(m.Body)\n    }\n    write company-[:Tasks]-> {\n      Content:  \"Follow up on ${m.Subject}\"\n      Deadline: Date.addDays(@current_date, 14)\n    }\n    write company-[:Notes]-> {\n      Title:   \"Received\"\n      Content: \"${@current_date} / ${DateTime.parse(m.Body)} / ${Date.format(@current_date, \"MMMM D, YYYY\")}\"\n    }\n  }\n}\n"
   },
