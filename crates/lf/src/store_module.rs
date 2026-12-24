@@ -745,4 +745,14 @@ mod tests {
         listen.plan.hops[0].to = "tblB".into();
         assert_eq!(crate::carried_names::carry(&store_module_that_predates_fire(), &[listen]), Ok(Vec::new()));
     }
+
+    /// A listen whose name changed could hold what 0.18.1 kept: a store
+    /// module that cannot carry it fails the open, naming the method and the
+    /// release that needs it.
+    #[cfg(feature = "serve")]
+    #[test]
+    fn a_store_module_without_the_carry_fails_the_open_of_a_listen_whose_name_changed_naming_the_method_and_the_release() {
+        let Err(error) = crate::carried_names::carry(&store_module_that_predates_fire(), &[crate::routing::tests::deals_listen("Stages")]) else { panic!("the open is not refused") };
+        assert!(error.contains("listens.carry") && error.contains("listen-fire 0.18.2"), "{error}");
+    }
 }
