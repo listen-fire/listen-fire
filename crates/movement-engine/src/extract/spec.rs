@@ -11,6 +11,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use movement_checker::types::position::{TypeName, type_name_borrowed};
 use movement_parser::ast::{self, ExprSlot};
 use movement_parser::catalog::types::{Composite, FieldType, InstanceSchema, Scalar};
 use movement_parser::lowering::expression::{Expression, StaticValue};
@@ -308,10 +309,15 @@ fn primitive(name: &str) -> Option<FieldType> {
 
 /// `resolveBorrowedField`: the root's writable field, else the position's
 /// property of that name (writable wins: select options live there), an
-/// update's write shape counting as the root's.
+/// update's write shape counting as the root's. The written root is program
+/// text, read as the check reads a borrowed type's root: the name a type
+/// shows, a type only written to by its key.
 pub fn borrowable_field(schema: &InstanceSchema, root: &str, field: &str) -> Option<FieldType> {
-    let writable = schema.writable_roots.get(root).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(root))).and_then(|r| r.fields.get(field));
-    let readable = schema.positions.get(root).and_then(|p| p.properties.get(field));
+    // The check refuses a root that stands for no one type; a run handed one
+    // anyway finds no field.
+    let TypeName::Stands(key) = type_name_borrowed(schema, root) else { return None };
+    let writable = schema.writable_roots.get(&key).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(&key))).and_then(|r| r.fields.get(field));
+    let readable = schema.positions.get(&key).and_then(|p| p.properties.get(field));
     writable.or(readable).cloned()
 }
 
