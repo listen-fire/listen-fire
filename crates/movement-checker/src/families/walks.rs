@@ -1036,14 +1036,14 @@ fn report_read(typing: &mut Typing, position: &Position, property: &str) {
             }
             if carrying.len() < u.variants.len() {
                 let shown: Vec<String> = carrying.iter().map(|v| format!("{}'s {}", u.instance.name, display_name_of(&u.instance, v))).collect();
+                // A test is offered only by a name that stands for the one type.
+                let example = match crate::types::position::name_written_for(&u.instance.schema, carrying[0]) {
+                    Some(name) => format!("e.g. `{}`", typing.code(&format!("x IS <{}-[:`{name}`]->>", u.instance.name))),
+                    None => format!("no test names it: more than one type of '{}' shows '{}'", u.instance.name, display_name_of(&u.instance, carrying[0])),
+                };
                 typing.report(
                     codes::NARROWING,
-                    format!(
-                        "'{property}' is a field of {} only — narrow with an {} test (e.g. `{}`) before reading it",
-                        shown.join(" / "),
-                        spell_word("IS"),
-                        typing.code(&format!("x IS <{}-[:`{}`]->>", u.instance.name, carrying[0]))
-                    ),
+                    format!("'{property}' is a field of {} only — narrow with an {} test ({example}) before reading it", shown.join(" / "), spell_word("IS")),
                 );
             }
         }
