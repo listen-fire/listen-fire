@@ -125,3 +125,24 @@ fn the_values_a_written_address_pins_are_checked_against_the_type_the_name_stand
         assert_eq!(codes(&found), ["MOV_ENUM_UNKNOWN_VALUE"], "{pin}: {found:#?}");
     }
 }
+
+/// An `IS` whose address has a WHERE names its type as any other written
+/// name does: a name two types show is refused, never left to narrow nothing.
+#[test]
+fn an_is_test_with_a_where_on_a_name_two_types_show_is_refused() {
+    let found = checked(TWO_BASES, "function score(r: <pipeline-[:Base]->>) {\n  if (r is <pipeline-[:Deals WHERE Stage == \"Won\"]->>) {\n    return 1\n  }\n  return 0\n}\n");
+    assert_eq!(codes(&found), ["MOV_TYPE_NAME_AMBIGUOUS"], "{found:#?}");
+}
+
+/// The name an `IS` test writes is read once: the key it stands for is not
+/// read again as a name. `Old Deals` is keyed `Deals`, a name two other
+/// types show.
+#[test]
+fn an_is_test_reads_its_written_name_once() {
+    let positions = r#"
+      "Deals":{"properties":{"Stage":"text"},"edges":{},"displayName":"Old Deals"},
+      "tblB":{"properties":{"Amount":"text"},"edges":{},"displayName":"Deals"},
+      "tblC":{"properties":{"Amount":"text"},"edges":{},"displayName":"Deals"}"#;
+    let found = checked(positions, "function score(r: <pipeline-[:Base]->>) {\n  if (r is <pipeline-[:`Old Deals`]->>) {\n    return 1\n  }\n  return 0\n}\n");
+    assert_eq!(codes(&found), CLEAN, "{found:#?}");
+}
