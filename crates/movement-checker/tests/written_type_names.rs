@@ -177,7 +177,7 @@ fn a_written_type_on_an_edge_is_read_among_the_edges_targets() {
     let deals = wrote("write ops-[:Tables]-><Deals> { Amount: \"1\" }");
     assert_eq!(codes(&deals), CLEAN, "the one Deals the edge lands on: {deals:#?}");
     let another = wrote("write ops-[:Tables]-><Deals> { Stage: \"Won\" }");
-    assert!(!codes(&another).is_empty(), "the write is handed Ops' Deals, which has no Stage: {another:#?}");
+    assert_eq!(codes(&another), ["MOV_WRITE_UNKNOWN_FIELD"], "the write is handed Ops' Deals, which has no Stage: {another:#?}");
     let contacts = wrote("write ops-[:Tables]-><Contacts> { Email: \"a@b.c\" }");
     assert_eq!(codes(&contacts), CLEAN, "{contacts:#?}");
     let both = wrote("write ops-[:Mixed]-><Deals> { Amount: \"1\" }");

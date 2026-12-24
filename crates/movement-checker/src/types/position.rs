@@ -699,6 +699,18 @@ pub fn type_name_in(schema: &InstanceSchema, name: &str) -> TypeName {
     type_name_among(name, &unions.chain(positions).collect::<Vec<_>>())
 }
 
+/// `type_name_among` over the types an edge lands on: its target and, where
+/// the target is a union, each of its variants. The edge already says which
+/// types it can land on, so a name is read there before the whole connection.
+pub fn type_name_on_edge(schema: &InstanceSchema, target: &str, name: &str) -> TypeName {
+    let variants = schema.unions.as_ref().and_then(|u| u.get(target)).into_iter().flatten().map(String::as_str);
+    let types: Vec<(&str, &str)> = std::iter::once(target)
+        .chain(variants)
+        .map(|key| (key, schema.positions.get(key).and_then(|p| p.display_name.as_deref()).unwrap_or(key)))
+        .collect();
+    type_name_among(name, &types)
+}
+
 /// The record a type name names in `instance`: the type it stands for, else
 /// what the root collection of that name holds. A name two types show
 /// names none; where it is written, the checker says so.

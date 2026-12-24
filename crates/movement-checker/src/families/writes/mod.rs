@@ -719,9 +719,19 @@ impl Checker<'_> {
             );
         }
 
-        // The written type by its key; a name that stands for no type is
-        // kept as written, for the rules below to refuse by its words.
-        let explicit_key = match explicit_type.map(|explicit| (explicit, crate::types::position::type_name_in(&instance.schema, explicit))) {
+        // The written type by its key, read among the types the edge lands
+        // on; a polymorphic edge that names no union of them leaves the
+        // whole connection. A name that stands for no type is kept as
+        // written, for the rules below to refuse by its words.
+        let enumerates_targets = edge.polymorphic != Some(true) || instance.schema.unions.as_ref().is_some_and(|u| u.contains_key(&edge.target));
+        let read = |explicit: &str| {
+            if enumerates_targets {
+                crate::types::position::type_name_on_edge(&instance.schema, &edge.target, explicit)
+            } else {
+                crate::types::position::type_name_in(&instance.schema, explicit)
+            }
+        };
+        let explicit_key = match explicit_type.map(|explicit| (explicit, read(explicit))) {
             None => None,
             Some((_, crate::types::position::TypeName::Stands(key))) => Some(key),
             Some((explicit, crate::types::position::TypeName::Unknown)) => Some(explicit.to_string()),
