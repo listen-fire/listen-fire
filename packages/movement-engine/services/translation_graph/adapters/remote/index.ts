@@ -157,9 +157,8 @@ export interface RemoteManifest {
   settingNames?: readonly string[];
   /** The settings the module declares (protocol `settings`), as it declares them. */
   settings?: readonly WireModuleSettingShape[];
-  /** Whether it declares webhooks (protocol `inbound`), a poll (`poll`), and the names of its periodic tasks
-   *  (`periodic`): a host that serves none of them refuses the module by name. */
-  declaresInbound?: boolean;
+  /** Whether it declares a poll (protocol `poll`), and the names of its periodic tasks (`periodic`): a host that
+   *  serves neither refuses the module by name. */
   declaresPoll?: boolean;
   periodicNames?: readonly string[];
   /** The names of the module's entry position args (protocol `positionArgs`): a `jwtBearer` key may not be one. */
@@ -289,7 +288,6 @@ export async function fetchRemoteManifest(
     settingNames: (result.settings ?? []).map((setting) => setting.name),
     ...(result.settings !== undefined ? { settings: result.settings } : {}),
     positionArgNames: (result.positionArgs ?? []).map((arg) => arg.name),
-    declaresInbound: result.inbound !== undefined,
     declaresPoll: result.poll !== undefined,
     periodicNames: (result.periodic ?? []).map((task) => task.name),
   };
