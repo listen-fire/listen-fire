@@ -449,15 +449,22 @@ impl Checker<'_> {
             ));
         }
         let Some(schema) = self.graph_schema(id) else { return Ok(None) };
-        let key = match crate::types::position::type_name_in(&schema, root) {
-            crate::types::position::TypeName::Stands(key) => key,
-            crate::types::position::TypeName::Unknown => root.to_string(),
+        // A type only written to shows no name of its own, so it is named
+        // by its key; a type that is read is named only by the name it shows.
+        let (key, readable) = match crate::types::position::type_name_in(&schema, root) {
+            crate::types::position::TypeName::Stands(key) => {
+                let readable = schema.positions.get(&key).map(|p| &p.properties);
+                (Some(key), readable)
+            }
+            crate::types::position::TypeName::Unknown => ((!schema.positions.contains_key(root)).then(|| root.to_string()), None),
             crate::types::position::TypeName::Ambiguous(ambiguity) => {
                 return Err(TypeNameRefusal::Report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&schema, graph)));
             }
         };
-        let readable = schema.positions.get(&key).map(|p| &p.properties);
-        let writable = schema.writable_roots.get(&key).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(&key))).map(|r| &r.fields);
+        let writable = key
+            .as_ref()
+            .and_then(|key| schema.writable_roots.get(key).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(key))))
+            .map(|r| &r.fields);
         if readable.is_none() && writable.is_none() {
             let mut available: Vec<&String> = schema.writable_roots.keys().collect();
             for key in schema.positions.keys() {

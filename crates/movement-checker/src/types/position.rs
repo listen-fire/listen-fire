@@ -672,9 +672,8 @@ impl TypeName {
 }
 
 /// The one place a written type name becomes a key, given each type's key
-/// beside the name it shows. A key spelled out stands for itself when no
-/// type shows that name: the key is the identity, so naming it can never
-/// pick another type.
+/// beside the name it shows. A program spells a type one way, by the name it
+/// shows: a key is a module's id, and written out it names nothing.
 pub fn type_name_among(name: &str, types: &[(&str, &str)]) -> TypeName {
     let mut showing: Vec<String> = Vec::new();
     for (key, _) in types.iter().filter(|(_, shown)| *shown == name) {
@@ -683,7 +682,6 @@ pub fn type_name_among(name: &str, types: &[(&str, &str)]) -> TypeName {
         }
     }
     match showing.len() {
-        0 if types.iter().any(|(key, _)| *key == name) => TypeName::Stands(name.to_string()),
         0 => TypeName::Unknown,
         1 => TypeName::Stands(showing.remove(0)),
         _ => TypeName::Ambiguous(Ambiguity { name: name.to_string(), keys: showing }),

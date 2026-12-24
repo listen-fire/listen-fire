@@ -27,13 +27,13 @@ pub fn event_address_of_hops(hops_raw: &str) -> Option<EventAddress> {
 }
 
 /// `event_address_of_hops` in a connection: the event is the key of the
-/// type its written name stands for, so it compares with a record's key.
+/// type its written name stands for, so it compares with a record's key. A
+/// name that stands for no one type addresses nothing: kept as written, it
+/// would compare with keys as a second spelling of a type.
 pub fn event_address_in(instance: &InstanceRef, hops_raw: &str) -> Option<EventAddress> {
     let address = event_address_of_hops(hops_raw)?;
-    match super::position::type_name_in(&instance.schema, &address.event).key() {
-        Some(event) => Some(EventAddress { event, ..address }),
-        None => Some(address),
-    }
+    let event = super::position::type_name_in(&instance.schema, &address.event).key()?;
+    Some(EventAddress { event, ..address })
 }
 
 /// `addressNarrowing`: a conjunction of `` `key` == "literal" ``.

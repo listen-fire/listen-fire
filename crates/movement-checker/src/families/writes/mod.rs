@@ -721,8 +721,8 @@ impl Checker<'_> {
 
         // The written type by its key, read among the types the edge lands
         // on; a polymorphic edge that names no union of them leaves the
-        // whole connection. A name that stands for no type is kept as
-        // written, for the rules below to refuse by its words.
+        // whole connection. Each written type beside the key it stands for:
+        // one that stands for none is refused below by its words.
         let enumerates_targets = edge.polymorphic != Some(true) || instance.schema.unions.as_ref().is_some_and(|u| u.contains_key(&edge.target));
         let read = |explicit: &str| {
             if enumerates_targets {
@@ -731,17 +731,17 @@ impl Checker<'_> {
                 crate::types::position::type_name_in(&instance.schema, explicit)
             }
         };
-        let explicit_key = match explicit_type.map(|explicit| (explicit, read(explicit))) {
+        let explicit = match explicit_type.map(|explicit| (explicit, read(explicit))) {
             None => None,
-            Some((_, crate::types::position::TypeName::Stands(key))) => Some(key),
-            Some((explicit, crate::types::position::TypeName::Unknown)) => Some(explicit.to_string()),
+            Some((explicit, crate::types::position::TypeName::Stands(key))) => Some((explicit, Some(key))),
+            Some((explicit, crate::types::position::TypeName::Unknown)) => Some((explicit, None)),
             Some((_, crate::types::position::TypeName::Ambiguous(ambiguity))) => {
                 self.report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &instance.name), span);
                 return Landing::default();
             }
         };
         let written = if edge.polymorphic == Some(true) {
-            let (Some(explicit), Some(explicit_key)) = (explicit_type, &explicit_key) else {
+            let Some((explicit, explicit_key)) = &explicit else {
                 let what = if purpose == Purpose::Write { "write creates" } else { "match finds" };
                 self.report(
                     codes::LINKED_NEEDS_TYPE,
@@ -751,11 +751,11 @@ impl Checker<'_> {
                 return Landing::default();
             };
             let variants = instance.schema.unions.as_ref().and_then(|u| u.get(&edge.target));
-            let fits = match variants {
-                Some(variants) => variants.iter().any(|v| v == explicit_key),
-                None => instance.schema.positions.contains_key(explicit_key),
-            };
-            if !fits {
+            let fitting = explicit_key.as_ref().filter(|key| match variants {
+                Some(variants) => variants.contains(key),
+                None => instance.schema.positions.contains_key(*key),
+            });
+            let Some(fitting) = fitting else {
                 let message = match variants {
                     Some(variants) => {
                         let shown = instance
@@ -770,11 +770,11 @@ impl Checker<'_> {
                 };
                 self.report(codes::LINKED_TYPE_MISMATCH, message, span);
                 return Landing::default();
-            }
-            explicit_key.clone()
+            };
+            fitting.clone()
         } else {
-            if let (Some(explicit), Some(explicit_key)) = (explicit_type, &explicit_key)
-                && *explicit_key != edge.target
+            if let Some((explicit, explicit_key)) = &explicit
+                && explicit_key.as_ref() != Some(&edge.target)
             {
                 self.report(
                     codes::LINKED_TYPE_MISMATCH,

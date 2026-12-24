@@ -2387,10 +2387,8 @@ impl crate::checker::Checker<'_> {
             self.report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &type_.graph), span);
             return;
         }
-        let keyed = self.is_type_by_key(type_.clone(), scope);
-        let type_ = &keyed;
         if let (Some(instance), Some(position)) = (&instance, &type_.position)
-            && crate::types::position::position_ref_in(instance, position).is_none()
+            && crate::types::position::type_name_in(&instance.schema, position) == crate::types::position::TypeName::Unknown
         {
             let mut available: Vec<&str> = instance.schema.unions.iter().flat_map(|u| u.keys()).map(String::as_str).collect();
             for name in instance.schema.positions.keys() {
@@ -2401,6 +2399,8 @@ impl crate::checker::Checker<'_> {
             let message = format!("'{}' has no position type '{position}'{}", type_.graph, it_has(&available));
             self.report(codes::UNKNOWN_POSITION, message, span);
         }
+        let keyed = self.is_type_by_key(type_.clone(), scope);
+        let type_ = &keyed;
         if let Some(hops) = &type_.hops_raw {
             self.check_address_pins(&type_.graph, hops, span, scope);
         }
