@@ -15,8 +15,19 @@ use serde_json::{Value, json};
 /// The retired ceiling: a child process never inherits it, since a host that sets it refuses every run.
 const RETIRED_CEILING: &str = "REMOTE_ADAPTER_MAX_CALLS_PER_RUN";
 
+/// How the module hands its Boards over.
+#[derive(Clone, Copy, Default)]
+struct Shape {
+    /// Each Board's records are stamped with the kind the sheet's hop
+    /// stamps its members with, `Table`, rather than the Board's own id.
+    by_kind: bool,
+    /// Each sheet hands its Board under the field id `t1`, as a module
+    /// whose member ids start afresh in every parent does.
+    one_field_id: bool,
+}
+
 /// The module on a loopback port of its own thread; its port.
-fn serve(by_kind: bool) -> u16 {
+fn serve(shape: Shape) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -40,7 +51,7 @@ fn serve(by_kind: bool) -> u16 {
                 continue;
             }
             let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let reply = json!({ "ok": true, "result": sheets(request["method"].as_str().unwrap_or_default(), &request["params"], by_kind) }).to_string();
+            let reply = json!({ "ok": true, "result": sheets(request["method"].as_str().unwrap_or_default(), &request["params"], shape) }).to_string();
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
         }
     });
@@ -56,16 +67,16 @@ fn position(record_type: &str, record_id: &str, data: Value) -> Value {
 }
 
 /// A sheet's hop: its one `Tables` member, a Board.
-fn sheet(type_id: &str, board: &str) -> Value {
+fn sheet(type_id: &str, board: &str, shape: Shape) -> Value {
+    let field_id = if shape.one_field_id { "t1" } else { board };
     json!({
         "descriptor": { "typeId": type_id, "displayName": "Spreadsheet", "fields": [field("Title")], "references": [{ "fieldId": "Tables", "name": "Tables", "targetTypeId": "Table", "cardinality": "many", "readable": true, "writable": false }] },
-        "targetPositions": { board: position("Table", board, json!({ "Name": "Board" })) },
+        "targetPositions": { field_id: position("Table", board, json!({ "Name": "Board" })) },
     })
 }
 
-/// `by_kind`: each Board's records are stamped with the kind the sheet's
-/// hop stamps its members with, `Table`, rather than the Board's own id.
-fn sheets(method: &str, params: &Value, by_kind: bool) -> Value {
+fn sheets(method: &str, params: &Value, shape: Shape) -> Value {
+    let by_kind = shape.by_kind;
     let at = &params["position"];
     let (kind, id) = (at["recordType"].as_str().unwrap_or_default(), at["identity"]["recordId"].as_str().unwrap_or_default());
     match method {
@@ -87,8 +98,8 @@ fn sheets(method: &str, params: &Value, by_kind: bool) -> Value {
                     "sh2": position("Spreadsheet", "sh2", json!({ "Title": "Other Sheet" })),
                 },
             }),
-            ("Spreadsheet", "sh1") => sheet("shtP", "bP"),
-            ("Spreadsheet", "sh2") => sheet("shtO", "bO"),
+            ("Spreadsheet", "sh1") => sheet("shtP", "bP", shape),
+            ("Spreadsheet", "sh2") => sheet("shtO", "bO", shape),
             ("Table", "bP") => json!({ "descriptor": { "typeId": "brdP", "displayName": "Board", "fields": [field("Name"), field("Owner")], "references": [] } }),
             ("Table", "bO") => json!({ "descriptor": { "typeId": "brdO", "displayName": "Board", "fields": [field("Name"), field("Size")], "references": [] } }),
             _ => Value::Null,
@@ -144,7 +155,11 @@ const OTHER: &str = "s-[y:Spreadsheets WHERE y.Title == \"Other Sheet\"]->-[u:Ta
 /// other sheet's Board has, so a read of it there is refused by name.
 #[test]
 fn a_field_only_the_other_sheets_board_has_is_refused() {
-    let project = Project::new("refused", serve(false),&format!("  o = {OTHER} {{ return u.Size }}\n  p = {PIPELINE} {{ return t.Size }}\n  return p"));
+    refused_off_the_pipeline_sheet("refused", Shape::default());
+}
+
+fn refused_off_the_pipeline_sheet(label: &str, shape: Shape) {
+    let project = Project::new(label, serve(shape), &format!("  o = {OTHER} {{ return u.Size }}\n  p = {PIPELINE} {{ return t.Size }}\n  return p"));
     let (code, checked) = project.lf(&["check"]);
     assert_ne!(code, 0, "{checked}");
     assert!(checked.contains("MOV_UNKNOWN_PROPERTY") && checked.contains("no field 'Size'"), "{checked}");
@@ -154,18 +169,38 @@ fn a_field_only_the_other_sheets_board_has_is_refused() {
 /// each hop on its own sheet's Board.
 #[test]
 fn each_sheets_board_read_by_its_own_field_checks_and_runs_on_its_own_records() {
-    checks_and_runs_on_its_own_records("runs", false);
+    checks_and_runs_on_its_own_records("runs", Shape::default());
 }
 
 /// A module that stamps each Board's records with the kind its sheet's hop
 /// stamps the Boards with: the hop on from a narrowed sheet keeps them.
 #[test]
 fn records_stamped_with_the_kind_the_sheets_hop_hands_over_are_kept() {
-    checks_and_runs_on_its_own_records("by-kind", true);
+    checks_and_runs_on_its_own_records("by-kind", Shape { by_kind: true, ..Shape::default() });
 }
 
-fn checks_and_runs_on_its_own_records(label: &str, by_kind: bool) {
-    let project = Project::new(label, serve(by_kind), &format!("  p = {PIPELINE} {{ return t.Owner }}\n  o = {OTHER} {{ return u.Size }}\n  return [p, o]"));
+/// The review's I-3: both sheets hand their Board under the field id `t1`,
+/// and both sheets are walked before either Board is described. Each Board
+/// is still described from its own sheet: the other sheet's field is
+/// refused, and the run reads each sheet's own Board.
+#[test]
+fn boards_two_sheets_hand_under_one_field_id_are_each_described_from_their_own_sheet() {
+    let both_sheets = "  a = s-[x:Spreadsheets WHERE x.Title == \"Pipeline Sheet\"]-> { return x.Title }\n  b = s-[y:Spreadsheets WHERE y.Title == \"Other Sheet\"]-> { return y.Title }\n";
+    let project = Project::new("one-field-id-refused", serve(Shape { one_field_id: true, ..Shape::default() }), &format!("{both_sheets}  p = {PIPELINE} {{ return t.Size }}\n  return p"));
+    let (code, checked) = project.lf(&["check"]);
+    assert_ne!(code, 0, "{checked}");
+    assert!(checked.contains("MOV_UNKNOWN_PROPERTY") && checked.contains("no field 'Size'"), "{checked}");
+    let project = Project::new("one-field-id-runs", serve(Shape { one_field_id: true, ..Shape::default() }), &format!("{both_sheets}  p = {PIPELINE} {{ return t.Owner }}\n  o = {OTHER} {{ return u.Size }}\n  return [p, o]"));
+    let (code, checked) = project.lf(&["check"]);
+    assert_eq!(code, 0, "{checked}");
+    let (code, ran) = project.lf(&["run", "m", "--json"]);
+    assert_eq!(code, 0, "{ran}");
+    let ran: Value = serde_json::from_str(&ran).unwrap_or_else(|e| panic!("not JSON ({e}): {ran}"));
+    assert_eq!(ran["runs"][0]["returned"]["value"], json!([["ops"], ["large"]]), "{ran}");
+}
+
+fn checks_and_runs_on_its_own_records(label: &str, shape: Shape) {
+    let project = Project::new(label, serve(shape), &format!("  p = {PIPELINE} {{ return t.Owner }}\n  o = {OTHER} {{ return u.Size }}\n  return [p, o]"));
     let (code, checked) = project.lf(&["check"]);
     assert_eq!(code, 0, "{checked}");
     let (code, ran) = project.lf(&["run", "m", "--json"]);
