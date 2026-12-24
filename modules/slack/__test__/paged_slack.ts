@@ -66,7 +66,6 @@ export function pagedSlack(data: PagedData, options: { bound?: number } = {}) {
       log: silent,
       fetch: slackFetch,
       files: { read: async function* () {} },
-      compose: async () => '',
       ...(readLimits !== undefined ? { readLimits } : {}),
     });
   const count = (method: string): number => requests.filter((request) => request.method === method).length;

@@ -82,7 +82,6 @@ import {
   type SlackMessageAt,
 } from './inbound';
 import { SLACK_MANIFEST } from './manifest';
-import { SLACK_MESSAGE_FUNCTION } from './compose';
 import {
   SLACK_CHANNELS_COLLECTION,
   SLACK_CHANNEL_EDGES,
@@ -129,8 +128,6 @@ export interface SlackSources extends SlackWriteHost {
    *  carries so the host redeems it on this same install. */
   credentialRef?: string;
   log: ModuleLog;
-  /** The composition function's model: the composed mrkdwn for a brief. */
-  compose(args: { instructions: string; data: unknown[] }): Promise<string>;
 }
 
 import { isNaturalOrder } from 'engine-contracts/expression/expression';
@@ -572,7 +569,6 @@ export class SlackAdapter extends BaseAdapter {
               'The message body. Required unless a File is attached or Blocks are ' +
               'set (at least one of Message / File / Blocks). Use Slack-native ' +
               'formatting (*bold*, _italic_, <url|text>).',
-            functions: [SLACK_MESSAGE_FUNCTION],
           },
           {
             fieldId: SLACK_MESSAGE_FIELDS.file,
@@ -2170,17 +2166,8 @@ export class SlackAdapter extends BaseAdapter {
     );
   }
 
-  /**
-   * SLACK_MESSAGE — the field function advertised on the message `text`
-   * fields. Composes a Slack-formatted message (roster-free; `@[Name]`
-   * mention tokens are resolved at the write boundary). No Slack client
-   * needed — composition is a pure LLM call.
-   *
-   */
+  /** The Slack message fields offer no function, so a call to any name is an unknown one. */
   async invokeFieldFunction(input: InvokeFieldFunctionInput): Promise<unknown> {
-    if (input.functionName.toUpperCase() === SLACK_MESSAGE_FUNCTION.name) {
-      return this.sources.compose(input.args as { instructions: string; data: unknown[] });
-    }
     throw new Error(
       `SlackAdapter.invokeFieldFunction: unknown function "${input.functionName}" ` +
         `on "${input.recordType}.${input.fieldId}".`,

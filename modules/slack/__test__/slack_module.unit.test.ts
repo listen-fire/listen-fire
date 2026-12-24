@@ -12,7 +12,7 @@ import { createServer, type Server } from 'node:http';
 import { noCredential, refusingKv } from 'module-kit';
 import { makeMetaPosition } from 'movement-engine/public/catalog';
 
-import { slackModule, slackModuleWith, type SlackHosted } from '../index';
+import { slackModule } from '../index';
 import { loadedSlack, refusingStreams } from './loaded';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
@@ -82,9 +82,8 @@ function unnamedChannel(id: string) {
   return { recordId: id, recordType: 'Channel', fields: { id, name: null, Id: id, Name: null }, unknown: ['Name'] };
 }
 
-function load(input: { credential: ModuleCredential; hosted?: SlackHosted; files?: ModuleFileStreams; fetch?: typeof fetch; log?: ModuleLog; settings?: Record<string, string> }) {
-  const definition = input.hosted === undefined ? slackModule : slackModuleWith(input.hosted);
-  return loadedSlack(definition, {
+function load(input: { credential: ModuleCredential; files?: ModuleFileStreams; fetch?: typeof fetch; log?: ModuleLog; settings?: Record<string, string> }) {
+  return loadedSlack(slackModule, {
     tenant: 'team-1',
     credential: input.credential,
     ...(input.fetch !== undefined ? { fetch: input.fetch } : {}),
@@ -116,17 +115,11 @@ describe('@lf/slack', () => {
     );
   });
 
-  it('the composition function refuses without a host model, and writes with one', async () => {
-    const invoke = (adapter: ReturnType<typeof load>['adapter']) =>
-      adapter.invokeFieldFunction?.({ recordType: 'Message', fieldId: 'Message', functionName: 'SLACK_MESSAGE', args: { instructions: 'say hi', data: ['x'] } } as never);
-    await expect(invoke(load({ credential: credential({ accessToken: 'xoxb-1' }) }).adapter)).rejects.toThrow(/needs a model/);
-    const asked: string[] = [];
-    const hosted = load({
-      credential: credential({ accessToken: 'xoxb-1' }),
-      hosted: { chat: async (input) => (asked.push(input.userMessage), '  *hi*  ') },
-    });
-    await expect(invoke(hosted.adapter)).resolves.toBe('*hi*');
-    expect(asked).toEqual(['say hi\n\nData you can use:\n- x']);
+  it('a field function call is answered as an unknown function, for any name', async () => {
+    const { adapter } = load({ credential: credential({ accessToken: 'xoxb-1' }) });
+    await expect(
+      adapter.invokeFieldFunction?.({ recordType: 'Message', fieldId: 'Message', functionName: 'SLACK_MESSAGE', args: {} } as never),
+    ).rejects.toThrow('SlackAdapter.invokeFieldFunction: unknown function "SLACK_MESSAGE" on "Message.Message".');
   });
 
   it('a top-level message is one Messages arrival keyed by its channel, carrying the channel by name', async () => {

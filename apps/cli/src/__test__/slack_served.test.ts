@@ -123,3 +123,25 @@ test('the module under test is built as a component that declares files and reac
   assert.deepEqual(field('capabilities'), ['files']);
   assert.deepEqual(field('reaches'), ['slack.com', 'files.slack.com']);
 });
+
+test('listen-fire check refuses SLACK_MESSAGE by name', { timeout: 5 * 60_000 }, async () => {
+  build();
+  const retired = `${HEADER}
+function say_hello(run: <manual-[:Invocations]->>) {
+  general = only(chat-[c:Channels WHERE c.Name == "general"]->)
+  if (general == null) { fail("no channel general") }
+  write general-[:Messages]-> { Message: SLACK_MESSAGE("Say hello") }
+}
+
+listen to manual-[:Invocations]-> fire say_hello
+`;
+  const world = await slackWorld(retired);
+  try {
+    const checked = lf(world.dir, 'check');
+    assert.notEqual(checked.code, 0, checked.out);
+    assert.match(checked.out, /MOV_FUNCTION_UNKNOWN/, checked.out);
+    assert.match(checked.out, /SLACK_MESSAGE/, checked.out);
+  } finally {
+    await world.close();
+  }
+});

@@ -62,9 +62,8 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
   const inProcess: typeof import('module-kit/in_process') = require('module-kit/in_process');
   const fake = await fakeSlack();
   const quiet = { debug() {}, info() {}, warn() {}, error() {} };
-  const chat = async () => 'composed';
   // Built once, as the platform's Slack line builds its definition.
-  const definition = slack.slackModuleWith({ chat });
+  const definition = slack.slackModule;
 
   const adapterFor = (accessToken: string) => {
     if (mode === 'legacy') {
@@ -76,7 +75,6 @@ async function runOne(mode: Mode): Promise<Record<string, number>> {
         log: quiet,
         fetch,
         files: { read: async function* () {} },
-        compose: (args) => slack.composeSlackMessage(chat, args),
       });
     }
     // As the platform's secrets family answers: the same fields until they change.

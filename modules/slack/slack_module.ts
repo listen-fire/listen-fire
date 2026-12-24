@@ -4,10 +4,6 @@
 // the Web API client from them per call, so a credential edited between calls
 // is read by the next one. `ctx.config.baseUrlOverride` (the dev loop's fake)
 // wins over the credential's own base URL.
-//
-// One thing a module cannot do alone comes from the host when it has it: the
-// model the composition function (`SLACK_MESSAGE`) writes with. Every other
-// host runs `slackModule`, which has no model.
 
 import type { FileRef } from 'movement-engine/public/adapter';
 
@@ -15,19 +11,11 @@ import { defineFilesModule, type ModuleContext, type ModuleFileStreams } from 'm
 
 import { SlackAdapter, type SlackSources } from './adapter';
 import { SLACK_CALL_SETTING_DECLARATIONS, SLACK_LOOKUP_SETTING_DECLARATIONS, callSettingsFrom, createSlackClient, lookupSettingsFrom, slackCredsParser, type SlackAPIClient } from './api_client';
-import { composeSlackMessage, type SlackComposeChat } from './compose';
 import { SLACK_MANIFEST } from './manifest';
 import { SLACK_READ_LIMIT_DECLARATIONS, readLimitsFrom } from './paged_reads';
 
-/** What a host may give the module beyond its context. */
-export interface SlackHosted {
-  /** The model the composition function writes with. */
-  chat?: SlackComposeChat;
-}
-
 /** The adapter's sources over a module context that lends file streams. */
-export function slackSourcesWith(ctx: ModuleContext<ModuleFileStreams>, hosted: SlackHosted = {}): SlackSources {
-  const { chat } = hosted;
+export function slackSourcesWith(ctx: ModuleContext<ModuleFileStreams>): SlackSources {
   // The client for the fields last read: a host hands back the same fields
   // until the credential changes, so one parse serves until then.
   let last: { fields: unknown; client: SlackAPIClient | null } | undefined;
@@ -70,20 +58,10 @@ export function slackSourcesWith(ctx: ModuleContext<ModuleFileStreams>, hosted: 
     log: ctx.log,
     fetch: ctx.fetch,
     files: { read: (file) => ctx.files.read(file) },
-    compose: async (args) => {
-      if (chat === undefined) {
-        throw new Error(
-          'SlackAdapter.invokeFieldFunction: composing a Slack message needs a model, ' +
-            'and this host gives the Slack module none. Write the message text instead.',
-        );
-      }
-      return composeSlackMessage(chat, args);
-    },
   };
 }
 
-/** The module, over what `hosted` adds to each context. */
-export function defineSlackModule(hosted: SlackHosted = {}) {
+export function defineSlackModule() {
   return defineFilesModule({
     kind: 'adapter',
     name: '@lf/slack',
@@ -122,7 +100,7 @@ export function defineSlackModule(hosted: SlackHosted = {}) {
       redactFields: ['token'],
     },
     create: (ctx) => {
-      const adapter = new SlackAdapter(slackSourcesWith(ctx, hosted));
+      const adapter = new SlackAdapter(slackSourcesWith(ctx));
       // A download is answered with the response body, which the kit stores through the host.
       return Object.assign(adapter, { resolveFileRef: (input: { ref: FileRef }) => adapter.download(input) });
     },

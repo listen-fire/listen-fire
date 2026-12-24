@@ -1,6 +1,6 @@
 // A caller outside this repository (the hosted platform) builds the names the
 // package's Node entry exports from a token, a base URL and a fetch: the
-// client, the module over what a host adds to it, and the adapter from its
+// client, the module, and the adapter from its
 // sources. Each still works there; the adapter's `download` answers the body
 // Slack sent, as a stream, with the size `files.info` states. A module served
 // by Node moves no file bytes, and the kit says so by name.
@@ -8,7 +8,7 @@
 import { filesOnNode } from 'module-kit/serve';
 import { ownedFileSource } from 'movement-engine/public/adapter';
 
-import { SlackAdapter, createSlackClient, defineSlackModule, slackModule, slackModuleWith } from '../index';
+import { SlackAdapter, createSlackClient, defineSlackModule, slackModule } from '../index';
 
 const silent = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
 
@@ -39,7 +39,6 @@ describe('what the Node entry exports, built from a token, a base URL and a fetc
       log: silent,
       fetch: slack,
       files: { read: async function* () {} },
-      compose: async () => '',
     });
     const answer = await adapter.download({ ref });
     expect(await textOf(answer.source)).toBe('bytes');
@@ -47,8 +46,7 @@ describe('what the Node entry exports, built from a token, a base URL and a fetc
     expect(answer.contentType).toBe('audio/ogg');
   });
 
-  it('slackModuleWith takes what a host adds and nothing for file bytes', () => {
-    expect(slackModuleWith({ chat: async () => 'composed' }).name).toBe('@lf/slack');
+  it('defineSlackModule names the module', () => {
     expect(defineSlackModule().name).toBe('@lf/slack');
   });
 });

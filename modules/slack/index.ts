@@ -2,21 +2,15 @@
 // Node process it moves no file bytes (the kit says so by name); built as a
 // component it does.
 
-import { defineSlackModule, type SlackHosted } from './slack_module';
+import { defineSlackModule } from './slack_module';
 
-/** The module, over what `hosted` adds to each context. */
-export function slackModuleWith(hosted: SlackHosted) {
-  return defineSlackModule(hosted);
-}
-
-export const slackModule = slackModuleWith({});
+export const slackModule = defineSlackModule();
 
 export default slackModule;
 
-export { defineSlackModule, slackSourcesWith, type SlackHosted } from './slack_module';
+export { defineSlackModule, slackSourcesWith } from './slack_module';
 export * from './adapter';
 export * from './api_client';
-export * from './compose';
 export * from './file_bodies';
 export * from './handbook_section';
 export * from './history_window';

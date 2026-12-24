@@ -1,6 +1,6 @@
 // Write-time mention resolution + a minimal mrkdwn safety net (C8).
 //
-// SLACK_MESSAGE composes roster-free, emitting `@[Name]` mention tokens. The
+// A program writes a message with `@[Name]` mention tokens in its text. The
 // channel — and therefore the member roster — is only known here, at the write
 // boundary, so this is where tokens become real `<@U…>` mentions. Resolution
 // is deterministic and channel-scoped:
@@ -94,7 +94,7 @@ export function stripMentionMarkup(text: string): string {
 
 /**
  * Minimal markdown → Slack mrkdwn normaliser (the P6 safety net). Defends
- * against stray markdown the composer's system prompt didn't suppress; it is a
+ * against stray markdown in a program's text, which Slack shows as raw characters; it is a
  * backstop, not the mechanism.
  */
 export function normalizeMrkdwn(text: string): string {
@@ -140,7 +140,7 @@ async function fetchChannelRoster(input: { client: SlackClient; channelId: strin
 }
 
 /**
- * Finalise a composed message for posting: resolve `@[Name]` mentions against
+ * Finalise a message's text for posting: resolve `@[Name]` mentions against
  * the channel roster and apply the mrkdwn safety net. The roster is fetched
  * only when the text actually carries mention tokens (the common case posts
  * nothing extra).

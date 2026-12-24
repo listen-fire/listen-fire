@@ -35,3 +35,20 @@ describe('the channel type\'s description when Slack is failing', () => {
     expect(listed.filter((method) => method === 'conversations.list')).toHaveLength(4);
   });
 });
+
+describe('the message type\'s text field', () => {
+  it('the message\'s text field offers no function', async () => {
+    const { adapter } = loadedSlack(slackModule, {
+      tenant: 't',
+      credential: { name: 'slack', fields: async () => ({ accessToken: 'xoxb-describe', baseUrl: 'http://slack.test/api/' }), update: async () => {} },
+      fetch: async () => new Response('down', { status: 500 }),
+      log: silent,
+      files: refusingStreams('no files'),
+      kv: refusingKv('no kv'),
+    });
+    const descriptor = await adapter.describe('slack:message');
+    const text = descriptor?.fields.find((field) => field.fieldId === 'text');
+    expect(text).toBeDefined();
+    expect(text?.functions).toBeUndefined();
+  });
+});
