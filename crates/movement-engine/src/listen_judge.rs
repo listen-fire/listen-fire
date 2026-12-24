@@ -296,10 +296,11 @@ pub fn as_declared_fields(fields: Json, schema: Option<&movement_parser::catalog
     Json::Object(fields)
 }
 
-/// What a listen reads an arrival's records against: the schema of its
-/// connection, and the module's field ids of each type, by key.
+/// What a listen reads an arrival's records against: its plan, the schema
+/// of its connection, and the module's field ids of each type, by key.
 #[derive(Clone, Copy)]
 pub struct Reading<'r> {
+    pub plan: &'r ListenPlan,
     pub schema: Option<&'r movement_parser::catalog::types::InstanceSchema>,
     pub field_ids: &'r HashMap<String, serde_json::Map<String, Json>>,
 }
@@ -310,7 +311,9 @@ pub struct Reading<'r> {
 /// filled as declared (`as_declared_fields`). Both hosts read an arrival
 /// here, so a stamp means one thing to both. A stamp two types show is read
 /// as neither: Err, its one message, for the host to call the arrival
-/// undecided.
+/// undecided. Only the stamps the judge reads are read: a parent is read
+/// only by a traversal with an earlier hop (`carried_record`), so a listen
+/// of one hop is handed its parents as they came.
 pub fn arrival_as_read(arrival: &PlanArrival, reading: Reading<'_>) -> Result<PlanArrival, String> {
     let named = |record: &ArrivedRecord| -> Result<ArrivedRecord, String> {
         let record_type = match (reading.schema, record.record_type.as_deref()) {
@@ -328,7 +331,11 @@ pub fn arrival_as_read(arrival: &PlanArrival, reading: Reading<'_>) -> Result<Pl
         let fields = as_declared_fields(fields, reading.schema, record_type.as_deref(), &record.unknown);
         Ok(ArrivedRecord { record_type, fields, unknown: record.unknown.clone() })
     };
-    let parents = arrival.parents.iter().map(|p| p.as_ref().map(named).transpose()).collect::<Result<_, _>>()?;
+    let reads_parents = reading.plan.member_plans().iter().any(|plan| plan.hops.len() > 1);
+    let parents = match reads_parents {
+        true => arrival.parents.iter().map(|p| p.as_ref().map(named).transpose()).collect::<Result<_, _>>()?,
+        false => arrival.parents.clone(),
+    };
     Ok(PlanArrival { landing: named(&arrival.landing)?, parents, ..arrival.clone() })
 }
 

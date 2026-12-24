@@ -216,7 +216,7 @@ impl Listen {
         };
         // Read as the engine's own judge reads it: a stamp two types show is
         // judged as neither, and the arrival is undecided, saying so.
-        Some(arrival_as_read(&reported, Reading { schema: self.schema.as_ref(), field_ids: &self.field_ids }).map_err(|reason| Verdict::Undecided { reason: UndecidedReason::Unjudgeable(reason) }))
+        Some(arrival_as_read(&reported, Reading { plan, schema: self.schema.as_ref(), field_ids: &self.field_ids }).map_err(|reason| Verdict::Undecided { reason: UndecidedReason::Unjudgeable(reason) }))
     }
 
     /// The edges a run of this listen waits on off `parent`, a record its
@@ -225,6 +225,10 @@ impl Listen {
     /// none owed, empty. Err, the one message, when two types show its stamp:
     /// whether a wait is owed depends on which type it is.
     pub fn awaited_off(&self, parent: &Js) -> Result<&[String], String> {
+        // A stamp is read only where some wait is owed off a carried record.
+        if self.trigger_awaits.carried.is_empty() {
+            return Ok(&[]);
+        }
         let Some(stamp) = parent.get("recordType").and_then(Js::as_str) else { return Ok(&[]) };
         let key = match self.schema.as_ref().map(|schema| stamped(schema, stamp)) {
             Some(Stamped::Key(key)) => key,

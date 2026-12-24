@@ -347,7 +347,7 @@ impl Listen {
     pub fn judge(&self, arrival: &PlanArrival, judging: Judging<'_>) -> ListenVerdict {
         // A stamp two types show is judged as neither: the arrival is
         // undecided, saying so.
-        match crate::listen_judge::arrival_as_read(arrival, crate::listen_judge::Reading { schema: self.schema.as_ref(), field_ids: &self.field_ids }) {
+        match crate::listen_judge::arrival_as_read(arrival, crate::listen_judge::Reading { plan: &self.plan, schema: self.schema.as_ref(), field_ids: &self.field_ids }) {
             Ok(arrival) => crate::listen_judge::judge_arrival(&self.plan, &arrival, judging),
             Err(reason) => ListenVerdict::Undecided { reason: crate::listen_judge::UndecidedReason::Unjudgeable(reason) },
         }
