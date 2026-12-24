@@ -18,10 +18,10 @@ const STARTER_MOVEMENT: &str = r#"# A movement is a program the host runs when s
 #   listen to cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1"]-> fire hello
 #
 # (and type the parameter `<cron-[:Ticks]->>`). To react to a system's events,
-# install it under externals/ and connect it:
+# add its module (`listen-fire add @lf/attio`) and connect it by name:
 #
-#   crm = connect #acme_crm using acme
-#   listen to crm-[:Companies]-> fire greet
+#   crm = connect `@lf/attio` using acme
+#   listen to crm-[:Companies]->-[c:Changes WHERE c.Kind == "created"]-> fire greet
 function hello(run: <manual-[:Invocations]->>) {
   return "Hello, ${run.`Run by (name)`}!"
 }
@@ -193,6 +193,13 @@ mod tests {
         assert!(ignored.lines().any(|l| l == ".lf/") && ignored.lines().any(|l| l == "secrets.yaml"));
         assert!(made(&root).is_empty());
         fs::remove_dir_all(root.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn the_starter_shows_a_module_added_from_the_list_and_connected_by_its_name() {
+        assert!(STARTER_MOVEMENT.contains("#   crm = connect `@lf/attio` using acme\n"), "{STARTER_MOVEMENT}");
+        assert!(STARTER_MOVEMENT.contains("add its module (`listen-fire add @lf/attio`)"), "{STARTER_MOVEMENT}");
+        assert!(!STARTER_MOVEMENT.contains("externals/"), "{STARTER_MOVEMENT}");
     }
 
     #[cfg(unix)]
