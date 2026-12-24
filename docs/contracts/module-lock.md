@@ -53,6 +53,7 @@ interface ModuleManifest {
   - This release runs and publishes a module that fills the limiter, models, judge, ocr or files role. It can add and store a module that fills any other role, and refuses to run or publish it. [A module that fills a role](role-modules.md) has the rest. What each part does with a module that fills the limiter role:
     - `add` stores the module and ends with `next: listen-fire connect limiter=@lf/postgres`, with the module's own written name. A module that declares `connect` adds the line `It may open connections, only to addresses you give it in its settings.` before it.
     - `add` of any component that declares `models` (an adapter, a plugin or a judge) prints the line `It may ask your models role for answers; each call is charged to the run.` before it stores the module. `modules show` of an added adapter or plugin that declares it prints the line too.
+    - `add` of a component prints one line for each capability its manifest declares, after the line on its address and in the order `state`, `connect`, `models`, `files`: `It may keep data of its own between calls (module state).`, the line on connections above, the line on models above, and `It may read the files a step hands it, and store files it fetches.`
     - `connect` asks the module's settings, writes its entry in the secrets file and opens the module once. It fetches nothing: a module that is not added answers `{written} is not installed here: listen-fire add {written}`.
     - `modules show <written name>` prints the lock's facts, `fills the limiter role`, the settings that give an address, the settings and whether `connect` has set it up. It never prints a setting's value.
     - `modules publish` publishes it, with `It fills the limiter role.` in the preview, and `It may open connections, only to addresses its operator gives in its settings.` when it declares `connect`.
@@ -387,7 +388,12 @@ Install it? [y/N]
 - The four lines that begin "listen-fire does not limit" and "Before each start" are listen-fire's own for every Node module. They are never read from the list's entry.
 - A module whose entry holds `holdsKey` gets one more line, before the line on its source: `Its author says it holds a key: "<the entry's sentence>"`. The three Google modules (`@listen-fire/document-ai`, `@listen-fire/models` and `@listen-fire/wake-cloud-tasks`) take a service account's private key as a setting and sign with it themselves, so each entry says so ([which modules are still sent a key](signing-in-with-a-key.md#which-modules-are-still-sent-a-key)).
 - A module that may reach any host gets `Its author says it may reach any host: "<the entry's sentence>"` in place of the line on its hosts.
-- A version whose entry names `capabilities` gets one line for each, after the lines its author's words give and before the line on its source, in the order `state`, `connect`, `models`, `files`. For `models` it is `It may ask your models role for answers; each call is charged to the run.`. Once npm has placed the package, its install entry must declare the same capabilities, or the install is refused by name (`NODE_MODULE_CAPABILITIES_DIFFER`, [modules-list.md](modules-list.md#what-add-does-with-an-entry)).
+- A version whose entry names `capabilities` gets one line for each, after the lines its author's words give and before the line on its source, in the order `state`, `connect`, `models`, `files`. Each says what listen-fire does for a Node process that declares it:
+  - `state`: `It declares module state. listen-fire lends a Node module no state.`
+  - `connect`: `It declares that it opens connections. listen-fire does not hold a Node module to the addresses in its settings.`
+  - `models`: `It may ask your models role for answers; each call is charged to the run.`, the line a component gets.
+  - `files`: `It declares files. listen-fire lends a Node module no files.`
+- Once npm has placed the package, its install entry must declare the same capabilities, or the install is refused by name (`NODE_MODULE_CAPABILITIES_DIFFER`, [modules-list.md](modules-list.md#what-add-does-with-an-entry)). An install entry that is not there, cannot be read, is not YAML, or gives a `capabilities` that is not a list of names refuses the install (`NODE_MODULE_START_UNREADABLE`, the code a start gives the same entry), such as `` @acme/doc 1.0.0's install entry lf-external.yaml gives a `capabilities` that is not a list of names. Nothing from it ran. Nothing was added. ``
 - `add` ends its question with `Add it?`, and `install` and `update` with `Install it?`.
 
 ### Starting it
@@ -452,6 +458,7 @@ Each is raised by `add`, `install` or `update` before `lf.lock` is written, and 
 | `NODE_MODULE_TREE_DIFFERS`, `NODE_MODULE_LISTING_DIFFERS` | The packages npm placed, their install scripts, or the list's counts are not what the shrinkwrap pins (above). |
 | `NODE_MODULE_HOSTS_DIFFER` | The `lfNode` block of the module's `package.json` does not say the hosts the list's entry says. |
 | `NODE_MODULE_CAPABILITIES_DIFFER` | The package's install entry declares a capability the list's entry for the version does not name, or the reverse. |
+| `NODE_MODULE_START_UNREADABLE` | The package's install entry is not there, cannot be read, is not YAML, or gives a `capabilities` that is not a list of names. |
 
 ### `update` and `remove`
 
@@ -503,7 +510,7 @@ The same module once `lf.lock` pins it:
 
 The "..." stands for the other three lines of the warning that name what listen-fire does not limit.
 
-- A module whose install entry declares capabilities gets one line for each after the line on its hosts, such as `  Its install entry says: It may ask your models role for answers; each call is charged to the run.` Before install, the warning's lines come from the list entry.
+- A module whose install entry declares capabilities gets one line for each after the line on its hosts, the warning's line for a Node module after `Its install entry says: `, such as `  Its install entry says: It may ask your models role for answers; each call is charged to the run.` Before install, the warning's lines come from the list entry.
 
 - `Installed here` is printed only when a start would take the folder as this machine's own install: this machine holds its install record, the folder carries the recorded value, no `node_modules` folder lies above it, and npm's record names the lock's package. Otherwise the first line is `@acme/doc 1.0.0 is a Node module, not a WebAssembly component. Not installed on this machine.`, the next is `  A start of it would be refused (NODE_MODULE_NOT_INSTALLED_HERE): <the start's own text>`, and then come only the lock's lines (the npm package, the node it needs, the lines that say what listen-fire does not limit, and the sentence about the list). No fact is read from the folder. A folder a start would take, whose npm record is not the lock's package, says `Not installed in this folder: <why>. listen-fire install installs it, and shows what it may do before it asks.`
 - After install, the count is of the packages npm placed, taken from npm's record of them, and the size is measured on the folder. When the shrinkwrap pins another number, the count line ends with ` Its shrinkwrap pins 3, the number the modules list gave: npm leaves out the packages that are not for this system.` (the folder holds fewer) or ` ...: the folder holds more than that.`
