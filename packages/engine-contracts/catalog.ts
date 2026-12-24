@@ -14,6 +14,7 @@ import type { Expression } from './expression/expression';
 import type { EdgeCapability, EdgeSequencing, FieldCapability } from 'movement-lang/expression/types';
 
 import { uniquenessConstraintsSchema } from './uniqueness';
+import { canonicalJson } from './conformance/recording';
 import {
   expressionSchema,
   filterExpressionSchema,
@@ -1044,6 +1045,19 @@ export function retiredEntryKey(name: string, declared: object, keys: readonly s
   return retired === undefined
     ? undefined
     : `'${name}' declares '${retired}', retired in 0.13: declare a listenable edge (and the settings it replaces in 'listenSettingsBecome')`;
+}
+/** Why a module that lists two different types under one id is refused:
+ *  the id is a type's one identity, so the connection could not say which of
+ *  the two a record stamped with it is. One entry listed twice alike is one
+ *  type (listen-fire's describe refuses it in the same words, `one_type_per_id`). */
+export function oneTypePerId(entries: readonly SchemaEntryPoint[]): string | undefined {
+  for (const [at, entry] of entries.entries()) {
+    const other = entries.slice(0, at).find((earlier) => earlier.typeId === entry.typeId && canonicalJson(earlier) !== canonicalJson(entry));
+    if (other !== undefined) {
+      return `lists two different types under the id '${entry.typeId}' ('${other.displayName}' and '${entry.displayName}'): give each type its own id`;
+    }
+  }
+  return undefined;
 }
 export type RetiredReferenceKey = (typeof RETIRED_REFERENCE_KEYS)[number];
 
