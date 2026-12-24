@@ -3,10 +3,13 @@
 //! rewrite that is never safe: `listen-fire upgrade` lists it, and applies it
 //! only with `--all`.
 //!
-//! - A longer walk (`<chat-[:Channels]->-[:Messages]->-[:Files]->>`, as 0.12
-//!   allowed) names the record it lands on: `<chat-[:File]->>`.
 //! - A hop naming a position the connection no longer has, on a connection
 //!   with only one (a 0.12 system event kind), names that one.
+//!
+//! A longer walk (`<chat-[:Channels]->-[:Messages]->-[:Files]->>`, as 0.12
+//! allowed) needs no rewrite since 0.18.2: it is the record it lands on, as
+//! the same walk in a body is. From 0.13 to 0.18.1 it was refused and
+//! rewritten to that record's one hop.
 
 use movement_checker::{CheckOptions, Diagnostic, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;
@@ -48,37 +51,32 @@ fn rewritten(body: &str, d: &Diagnostic) -> String {
     format!("{}{}{}", &source[..start], edit["text"].as_str().unwrap(), &source[end..])
 }
 
-#[test]
-fn a_longer_walk_names_the_record_it_lands_on() {
-    let found = unknown_positions("function digest(f: <chat-[:Channels]->-[:Messages]->-[:Files]->>) {\n  return f.Name\n}\n");
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(
-        found[0].message,
-        "'<chat-[:Channels]->-[:Messages]->-[:Files]->>' names no position: a type's address is one hop off the system; its walk lands on 'File', so write `<chat-[:File]->>`"
-    );
-    assert_eq!(offered(&found[0]), (Some("<chat-[:File]->>"), None));
-    let edit = &found[0].fix.as_ref().unwrap()["edits"][0]["span"];
-    assert_eq!((edit["start"]["line"].as_u64(), edit["start"]["col"].as_u64()), (Some(4), Some(20)), "{edit}");
-    // The edit ends after the closing `>`: it replaces the whole type, brackets included.
-    assert_eq!((edit["end"]["line"].as_u64(), edit["end"]["col"].as_u64()), (Some(4), Some(20 + "<chat-[:Channels]->-[:Messages]->-[:Files]->>".len() as u64)), "{edit}");
-    assert_eq!(
-        rewritten("function digest(f: <chat-[:Channels]->-[:Messages]->-[:Files]->>) {\n  return f.Name\n}\n", &found[0]),
-        format!("{PRELUDE}function digest(f: <chat-[:File]->>) {{\n  return f.Name\n}}\n")
-    );
+/// Every refusal of the source, by code and message.
+fn refused(body: &str) -> Vec<(String, String)> {
+    let source = format!("{PRELUDE}{body}");
+    let catalog = CatalogSnapshot::load(CATALOG).unwrap();
+    let options = CheckOptions { upgrading_from: Some("0.12.13"), limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| (d.code, d.message)).collect()
 }
 
+/// Since 0.18.2 the walk is the record it lands on, as in a body, so there
+/// is nothing to rewrite.
 #[test]
-fn a_union_member_is_replaced_without_brackets_so_the_union_keeps_its_own() {
-    let body = "function digest(f: <chat-[:Channels]->-[:Messages]->-[:Files]-> | chat-[:Message]->>) {\n  return f.Name\n}\n";
-    let found = unknown_positions(body);
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(offered(&found[0]), (Some("chat-[:File]->"), None));
-    assert_eq!(
-        rewritten(body, &found[0]),
-        format!("{PRELUDE}function digest(f: <chat-[:File]-> | chat-[:Message]->>) {{\n  return f.Name\n}}\n")
-    );
-    let edit = &found[0].fix.as_ref().unwrap()["edits"][0]["span"];
-    assert_eq!(edit["start"]["col"].as_u64(), Some(20 + 1), "{edit}");
+fn a_longer_walk_is_the_record_it_lands_on() {
+    assert_eq!(refused("function digest(f: <chat-[:Channels]->-[:Messages]->-[:Files]->>) {\n  return f.Name\n}\n"), []);
+    let another = refused("function digest(f: <chat-[:Channels]->-[:Messages]->-[:Files]->>) {\n  return f.Text\n}\n");
+    assert_eq!(another.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_UNKNOWN_PROPERTY"], "{another:?}");
+    assert!(another[0].1.starts_with("File has no field 'Text'"), "{another:?}");
+}
+
+/// A union member written as a walk is the record it lands on too: the
+/// union is a File or a Message.
+#[test]
+fn a_union_member_written_as_a_walk_is_the_record_it_lands_on() {
+    let found = refused("function digest(f: <chat-[:Channels]->-[:Messages]->-[:Files]-> | chat-[:Message]->>) {\n  return f.Name\n}\n");
+    assert!(!found.iter().any(|(code, _)| code == "MOV_UNKNOWN_POSITION"), "{found:?}");
+    assert_eq!(found.len(), 1, "a File has a Name and a Message has none: {found:?}");
+    assert!(found[0].1.contains("File") && found[0].1.contains("Message"), "{found:?}");
 }
 
 #[test]
@@ -89,12 +87,14 @@ fn a_later_union_member_the_connection_no_longer_has_names_the_one_it_has() {
     assert_eq!(rewritten(body, &found[0]), format!("{PRELUDE}function issue(e: <chat-[:Message]-> | sys-[:Event]->>) {{\n  return e.Reason\n}}\n"));
 }
 
+/// A walk the catalog does not have is refused as the same walk in a body
+/// is: by the edge it does not know.
 #[test]
-fn a_walk_the_catalog_does_not_have_names_nothing_to_write() {
-    let found = unknown_positions("function digest(f: <chat-[:Channels]->-[:Mesages]->>) {\n  return f.Name\n}\n");
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].message, "'<chat-[:Channels]->-[:Mesages]->>' names no position: a type's address is one hop off the system");
-    assert!(found[0].fix.is_none());
+fn a_walk_the_catalog_does_not_have_is_refused_by_the_edge_it_does_not_know() {
+    let found = refused("function digest(f: <chat-[:Channels]->-[:Mesages]->>) {\n  return f.Name\n}\n");
+    let body = refused("function digest() {\n  chat-[:Channels]->-[f:Mesages]-> { x = f.Name }\n}\n");
+    assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{found:?}");
+    assert_eq!(found[0].1, body.iter().find(|(code, _)| code == "MOV_TRAVERSE_UNKNOWN_EDGE").expect("the body's walk is refused").1);
 }
 
 #[test]

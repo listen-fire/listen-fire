@@ -2170,6 +2170,14 @@ impl crate::checker::Checker<'_> {
             }
             return;
         }
+        if let Some(hops) = &reference.hops_raw
+            && crate::types::event_address::is_longer_walk(hops)
+        {
+            if !refused {
+                self.report_written_walk(&crate::binding_types::WrittenWalk::of(reference), scope);
+            }
+            return;
+        }
         if let Some(hops) = &reference.hops_raw {
             // A hop or a pin refused above already says why the address lands nowhere.
             if crate::types::event_address::position_from_address(instance, hops).is_none() && !refused {
@@ -2293,6 +2301,19 @@ fn one_hop(hops: &str) -> Option<EdgeStep> {
 }
 
 impl crate::checker::Checker<'_> {
+    /// A type written as a walk, where it is written: what the walk says where
+    /// it is refused, once, and the record it lands on. A walk that lands on
+    /// no record and says nothing is refused here, never left untyped.
+    pub(crate) fn report_written_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId) -> Option<Position> {
+        let (landed, diagnostics) = self.walked_type(walk, scope);
+        let refused = diagnostics.iter().any(Diagnostic::is_error);
+        self.push_typed(diagnostics);
+        if landed.is_none() && !refused {
+            self.report(codes::UNKNOWN_POSITION, format!("'<{}{}>' names no position", walk.graph, walk.hops.trim()), walk.span);
+        }
+        landed
+    }
+
     /// A type test's hop, read as the same hop off the system is in a type
     /// (`position_from_address`) and typed as a walk's hop is: its name holds
     /// the record it lands on, and its WHERE is typed there. Whether it lands

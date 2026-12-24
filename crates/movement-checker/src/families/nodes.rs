@@ -925,23 +925,8 @@ impl Checker<'_> {
         if let Some(hops) = &type_.hops_raw {
             self.report_meta_hops_in_type_ref(hops, type_.span);
         }
-        let symbol = self.scopes.symbol(id);
-        let start = symbol.types.pos.clone().or_else(|| match &symbol.types.field {
-            Some(Ty::Record(Some(p))) => Some((**p).clone()),
-            _ => None,
-        })?;
-        let probe = format!("{}{}.`__movement_head_probe__`", crate::families::names::spell_name(&type_.graph), type_.hops_raw.as_deref().unwrap_or(""));
-        let Ok(Expression::Traverse { steps, .. }) = crate::slots::expression_of_text(&probe) else { return None };
-        let (landed, diagnostics) = {
-            let env = self.typing_env(scope);
-            let mut typing = crate::types::Typing::new(&env, type_.span);
-            typing.address = true;
-            let landed = typing.walk_steps(Some(start), &steps, false);
-            (landed, std::mem::take(&mut typing.diagnostics))
-        };
-        for diagnostic in diagnostics {
-            self.push(diagnostic);
-        }
+        let (landed, diagnostics) = self.walked_type(&crate::binding_types::WrittenWalk::of(type_), scope);
+        self.push_typed(diagnostics);
         landed
     }
 

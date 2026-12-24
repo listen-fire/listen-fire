@@ -8,7 +8,7 @@ use movement_parser::lowering::expression::{Expression, LogicalOp, StaticValue, 
 
 use crate::families::walks::is_pure_predicate;
 
-use super::position::{InstanceRef, Position, name_written_for, position_ref_in, shown_name, type_name_in, written_type_names};
+use super::position::{InstanceRef, Position, type_name_in, written_type_names};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct EventAddress {
@@ -127,17 +127,19 @@ pub fn single_hop_edge(hops_raw: &str) -> Option<String> {
     Some(step.edge_type_id.clone())
 }
 
-/// Why an address names no position, in the author's words: what was looked
-/// for and, where the catalog says, what there is instead; and the address
-/// to write instead, where the catalog says which one it is.
+/// A type's address of more than one hop: a walk, typed as the same walk in
+/// a body is (`Checker::walked_type`).
+pub fn is_longer_walk(hops_raw: &str) -> bool {
+    let probe = format!("__movement_path_root__{}.`__movement_path_probe__`", hops_raw.trim());
+    matches!(crate::slots::expression_of_text(&probe), Ok(Expression::Traverse { steps, .. }) if steps.len() > 1)
+}
+
+/// Why a one hop address names no position, in the author's words: what was
+/// looked for and, where the catalog says, what there is instead; and the
+/// address to write instead, where the catalog says which one it is: on a
+/// connection that has only one position, that one.
 ///
-/// - A longer walk is typed by the record it lands on (as a settings
-///   listen's rewrite types its parameter): `<chat-[:File]->>` for
-///   `<chat-[:Channels]->-[:Messages]->-[:Files]->>`.
-/// - A hop naming no position, on a connection that has only one, names that
-///   one.
-///
-/// Neither is offered as a safe rewrite. Before 0.13 an address naming no
+/// It is not offered as a safe rewrite. Before 0.13 an address naming no
 /// position left its parameter untyped: typing it checks what went unchecked,
 /// and a fired parameter is seeded as that record. A hop naming a position
 /// the connection no longer has (one per kind of event) widens to the one it
@@ -145,20 +147,9 @@ pub fn single_hop_edge(hops_raw: &str) -> Option<String> {
 pub fn address_absence(instance: &InstanceRef, hops_raw: &str) -> Absence {
     let graph = &instance.name;
     let instead = |position: &str| format!("{}-[:{}]->", crate::families::names::spell_name(graph), crate::families::names::spell_name(position));
+    // A longer walk says why it lands nowhere itself (`walked_type`).
     let Some(edge) = single_hop_edge(hops_raw) else {
-        let written = format!("'<{graph}{}>' names no position: a type's address is one hop off the system", hops_raw.trim());
-        let landing = crate::families::listens::settings_become::walked_landing(&instance.schema, &format!("__movement_path_root__{}", hops_raw.trim()))
-            .map(|(landing, _)| landing)
-            .filter(|landing| position_ref_in(instance, landing).is_some());
-        let Some(landing) = landing else { return Absence { message: written, replacement: None } };
-        // Offered only where the name the landing shows stands for it alone.
-        return match name_written_for(&instance.schema, &landing) {
-            Some(name) => {
-                let replacement = instead(name);
-                Absence { message: format!("{written}; its walk lands on '{name}', so write `<{replacement}>`"), replacement: Some(replacement) }
-            }
-            None => Absence { message: format!("{written}; its walk lands on '{}'", shown_name(&instance.schema, &landing)), replacement: None },
-        };
+        return Absence { message: format!("'<{graph}{}>' names no position", hops_raw.trim()), replacement: None };
     };
     let schema = &instance.schema;
     let available = written_type_names(schema);

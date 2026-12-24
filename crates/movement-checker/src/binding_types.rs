@@ -699,12 +699,37 @@ impl Checker<'_> {
         }
         let Some(Position::Meta { instance }) = &self.scopes.symbol(id).types.pos else { return None };
         if let Some(hops) = &reference.hops_raw {
+            if crate::types::event_address::is_longer_walk(hops) {
+                return self.walked_type(&WrittenWalk::of(reference), scope).0;
+            }
             return crate::types::event_address::position_from_address(instance, hops);
         }
         match &reference.position {
             None => Some(Position::Meta { instance: instance.clone() }),
             Some(name) => crate::types::position::position_named(instance, name),
         }
+    }
+
+    /// A type written as a walk, typed by the same walk a function's body
+    /// takes from the same name (`walk_steps`, in its address mode), so the
+    /// two can never disagree: what it lands on, and what the walk says where
+    /// it is refused. Where the type is written that is reported once; every
+    /// other reading of the type stays silent.
+    pub(crate) fn walked_type(&self, walk: &WrittenWalk<'_>, scope: ScopeId) -> (Option<Position>, Vec<crate::Diagnostic>) {
+        let Resolution::Found(id) = self.scopes.resolve(scope, walk.graph) else { return (None, Vec::new()) };
+        let symbol = self.scopes.symbol(id);
+        let start = symbol.types.pos.clone().or_else(|| match &symbol.types.field {
+            Some(Ty::Record(Some(p))) => Some((**p).clone()),
+            _ => None,
+        });
+        let Some(start) = start else { return (None, Vec::new()) };
+        let probe = format!("{}{}.`__movement_head_probe__`", crate::families::names::spell_name(walk.graph), walk.hops);
+        let Ok(Expression::Traverse { steps, .. }) = crate::slots::expression_of_text(&probe) else { return (None, Vec::new()) };
+        let env = self.typing_env(scope);
+        let mut typing = Typing::new(&env, walk.span);
+        typing.address = true;
+        let landed = typing.walk_steps(Some(start), &steps, false);
+        (landed, typing.diagnostics)
     }
 
     /// The record a name names where a value type is written: a `type` alias
@@ -841,6 +866,20 @@ fn aggregated_bare_path(expr: &Expression) -> Option<(Option<&str>, &[movement_p
 pub enum NeedOwner {
     Function(crate::scope::SymbolId),
     Closure([usize; 4]),
+}
+
+/// A type written as a walk: the name it starts from, its hops as written,
+/// and where it is written.
+pub(crate) struct WrittenWalk<'a> {
+    pub graph: &'a str,
+    pub hops: &'a str,
+    pub span: movement_parser::ast::Span,
+}
+
+impl<'a> WrittenWalk<'a> {
+    pub fn of(reference: &'a TypeRef) -> WrittenWalk<'a> {
+        WrittenWalk { graph: &reference.graph, hops: reference.hops_raw.as_deref().unwrap_or(""), span: reference.span }
+    }
 }
 
 /// The function a parameter belongs to, for its need cell.
