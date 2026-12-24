@@ -157,6 +157,30 @@ fn a_union_made_otherwise_keeps_its_code() {
     assert_eq!(found, ["MOV_UNKNOWN_PROPERTY"]);
 }
 
+/// Where two types of the connection show `Memo` (two keys), the narrowing
+/// a refusal suggests is program text the checker accepts: a test it would
+/// refuse as naming two types is not offered.
+#[test]
+#[ignore = "fix round 4, the sweep's second mode: union_walk.rs offers `n is <crm-[:Memo]->>` where two types show Memo, and no spelling of one of two same named types is accepted yet (by name, hop, walk or key): the fix waits for the type written by its full walk"]
+fn a_suggested_narrowing_is_one_the_checker_accepts_where_two_types_show_its_name() {
+    let shared = CATALOG.replace(
+        r#""Remark":{"properties""#,
+        r#""tblMemo2":{"displayName":"Memo","properties":{"Text":"text"},"edges":{}},"Remark":{"properties""#,
+    );
+    let catalog = CatalogSnapshot::load(&shared).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let check = |body: &str| -> Vec<(String, String)> {
+        let source = format!("import {{ crm as m }} from adapters\ncrm = connect m\nfunction go() {{\n{body}\n}}\n");
+        check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| (d.code, d.message)).collect()
+    };
+    let found = check("  crm-[:Subjects]->-[n:Notes]-> { x = n.Mood }");
+    assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_UNION_MEMBER_ONLY"], "{found:#?}");
+    let suggested = check("  crm-[:Subjects]->-[n:Notes]-> {\n    if (n is <crm-[:Memo]->>) { x = n.Mood }\n  }");
+    if found[0].1.contains("<crm-[:Memo]->>") {
+        assert!(!suggested.iter().any(|(code, _)| code == "MOV_TYPE_NAME_AMBIGUOUS"), "the message offers `n is <crm-[:Memo]->>`: {}\nand the checker refuses it: {suggested:#?}", found[0].1);
+    }
+}
+
 /// A test of the union a walk lands on proves the value is that union, so
 /// what only one member offers stays refused in the arm, by the union's name
 /// or by its hop.
