@@ -329,7 +329,7 @@ export async function verifyProject(project: string): Promise<Map<string, Module
   return verdicts;
 }
 
-async function readLockBytes(paths: { project: string; modulesFolder: string }): Promise<Uint8Array> {
+export async function readLockBytes(paths: { project: string; modulesFolder: string }): Promise<Uint8Array> {
   const lockPath = join(paths.project, 'lf.lock');
   try {
     const found = await lstat(lockPath);
@@ -442,7 +442,11 @@ function kindRefusal(locked: Exclude<LockedModule, { runs: 'component' }>): Inst
   const refuse = (text: string) => new InstalledModuleRefused({ code: 'MODULE_KIND_NOT_INSTALLABLE', text });
   switch (locked.runs) {
     case 'node':
-      return refuse(`${name} ${version} runs as a Node process (runs: node, npm package ${locked.node.package}). @listen-fire/embed does not start Node modules.`);
+      return refuse(
+        locked.role === undefined
+          ? `${name} ${version} runs as a Node process (runs: node, npm package ${locked.node.package}). loadInstalledModules loads only components. Start it with startInstalledNodeModule.`
+          : `${name} ${version} runs as a Node process (runs: node, npm package ${locked.node.package}). @listen-fire/embed does not start a Node module that fills a role.`,
+      );
     case 'remote':
       return refuse(`${name} ${version} runs on a remote server (runs: remote). This release of @listen-fire/embed cannot load that kind of module yet.`);
     case 'mcp':

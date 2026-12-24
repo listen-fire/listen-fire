@@ -16,7 +16,8 @@
   "types": "index.ts",
   "type": "commonjs",
   "dependencies": {
-    "@listen-fire/module-kit": "workspace:^"
+    "@listen-fire/module-kit": "workspace:^",
+    "yaml": "2.5.0"
   },
   "peerDependencies": {
     "@listen-fire/engine": ">=0.18.1 <1.0.0",

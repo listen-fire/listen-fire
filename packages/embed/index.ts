@@ -180,6 +180,9 @@ export {
 } from './installed';
 export type { HostModels, ModuleHostLending, NodeRole } from 'module-kit/component_host';
 
+/** A module `listen-fire add` placed as a Node program, started with a token of its own, and what the product's doors ask of a token. */
+export { budgetRefusal, modelsRefusal, startInstalledNodeModule, startedModuleOf, type NodeModuleStart, type StartedModuleHolder, type StartedNodeModule } from './node_module';
+
 /** A role module wired by hand: a component loaded from bytes the product holds (`loadRoleBytes`), made what
  *  `createEmbeddedHost` takes (`packagedRole`), or the engine's object over one role alone. */
 export { loadRoleBytes, type RoleComponent, type RoleLoading } from 'module-kit/component_role_host';

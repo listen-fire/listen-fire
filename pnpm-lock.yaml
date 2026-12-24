@@ -1247,6 +1247,9 @@ importers:
       '@listen-fire/module-kit':
         specifier: workspace:^
         version: link:../module-kit
+      yaml:
+        specifier: 2.5.0
+        version: 2.5.0
     devDependencies:
       '@listen-fire/engine':
         specifier: workspace:^

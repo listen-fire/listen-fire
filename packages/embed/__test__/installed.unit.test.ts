@@ -265,10 +265,26 @@ describe('verifyInstalled', () => {
       refused: {
         code: 'MODULE_KIND_NOT_INSTALLABLE',
         message:
-          'ocr=@lf/gcp-document-ai 0.13.0 runs as a Node process (runs: node, npm package @listen-fire/document-ai). @listen-fire/embed does not start Node modules. (MODULE_KIND_NOT_INSTALLABLE)',
+          'ocr=@lf/gcp-document-ai 0.13.0 runs as a Node process (runs: node, npm package @listen-fire/document-ai). @listen-fire/embed does not start a Node module that fills a role. (MODULE_KIND_NOT_INSTALLABLE)',
       },
     });
     await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({ code: 'MODULE_KIND_NOT_INSTALLABLE' });
+  });
+
+  it('a Node adapter from the lock is refused by name, saying what starts it', async () => {
+    const dir = freshFolder();
+    const entry = {
+      listed: true,
+      node: { engines: '>=24.20.0 <25', integrity: `sha512-${Buffer.alloc(64, 3).toString('base64')}`, package: '@acme/crm-module', start: 'lf-external.yaml' },
+      range: '1',
+      version: '1.0.0',
+    };
+    writeFileSync(join(dir, 'lf.lock'), JSON.stringify({ lockVersion: 2, modules: { '@acme/crm': entry } }));
+    await expect(loadInstalledModules(join(dir, 'lf-modules'))).rejects.toMatchObject({
+      code: 'MODULE_KIND_NOT_INSTALLABLE',
+      message:
+        '@acme/crm 1.0.0 runs as a Node process (runs: node, npm package @acme/crm-module). loadInstalledModules loads only components. Start it with startInstalledNodeModule. (MODULE_KIND_NOT_INSTALLABLE)',
+    });
   });
 
   it('a protocol this package does not speak names the remedy for its direction', async () => {
