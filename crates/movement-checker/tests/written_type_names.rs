@@ -325,3 +325,27 @@ fn what_the_checker_offers_to_write_names_a_type_by_the_name_it_shows() {
     assert_eq!(codes(&none), ["MOV_LINKED_TYPE_MISMATCH"], "{none:#?}");
     assert!(none[0].message.contains("(Deals | Contacts)"), "{}", none[0].message);
 }
+
+/// A type only written to has no position, and its catalog entry carries no
+/// name it shows, so its key is what it shows. A borrowed type names it as
+/// it names any other: through the one function, among every type of the
+/// connection, so a name it and another type both show is refused.
+#[test]
+fn a_type_only_written_to_is_named_by_what_it_shows_among_every_type() {
+    let root = |field: &str| format!(r#"{{"fields":{{"{field}":"text"}},"requiredFields":[],"resultShape":{{"externalId":"text"}}}}"#);
+    let borrowed = |positions: &str, roots: &str, written: &str| {
+        let catalog = catalog_with(positions, &format!(r#""writableRoots":{{{roots}}}"#));
+        checked_against(&catalog, &format!("function score() {{\n  s: <pipeline-[:{written}]->.Amount> = \"1\"\n  return s\n}}\n"))
+    };
+    let alone = format!(r#""tblW":{}"#, root("Amount"));
+    let by_what_it_shows = borrowed(ONE_BASE, &alone, "tblW");
+    assert_eq!(codes(&by_what_it_shows), CLEAN, "{by_what_it_shows:#?}");
+    let by_another_name = borrowed(ONE_BASE, &alone, "Wins");
+    assert_eq!(codes(&by_another_name), ["MOV_BORROW_UNKNOWN_ROOT"], "{by_another_name:#?}");
+
+    // `Wins` is what the root only written to shows, and what `tblA` shows.
+    let shown_twice = r#"
+      "tblA":{"properties":{"Amount":"text"},"edges":{},"displayName":"Wins"}"#;
+    let both = borrowed(shown_twice, &format!(r#""Wins":{}"#, root("Amount")), "Wins");
+    assert_eq!(codes(&both), ["MOV_TYPE_NAME_AMBIGUOUS"], "{both:#?}");
+}
