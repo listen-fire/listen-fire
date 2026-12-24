@@ -347,6 +347,41 @@ fn a_record_field_of_a_union_with_a_member_the_catalog_does_not_describe_is_refu
     assert!(described.is_ok(), "{described:?}");
 }
 
+/// A `type` alias of a record field's type, used as the type of a node's own
+/// field: right, as it was before the borrowed type was held to the record.
+#[test]
+#[ignore = "finding D: the alias is refused MOV_UNKNOWN_TYPE_NAME as a node field's type (clean on 0.18.1)"]
+fn a_type_alias_of_a_record_field_types_a_node_s_field() {
+    let found = program_errors("import { crm } from adapters\nc = connect crm\ntype V = <c-[:Deal]->.Value>\nnode N {\n  v: <V>\n}\nfunction m() {\n  x = 1\n}\n");
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// The list fit rule (a list of records fits a list of held records member
+/// by member) refuses a list one of whose members is not a record of the type:
+/// the second member, and a null.
+#[test]
+fn a_list_written_in_place_is_held_to_the_record_s_type_at_every_member() {
+    let second = refused_on(Writes::InPlace, "  write deal { Values: [{ amount: 1, currency: \"x\" }, 7] }", "[{ amount: 1, currency: \"x\" }, 7]");
+    assert!(second.contains("'Values' on Deal"), "{second}");
+    refused_on(Writes::InPlace, "  write deal { Values: [{ amount: 1, currency: \"x\" }, { amount: \"oops\", currency: \"x\" }] }", "[{ amount: 1, currency: \"x\" }, { amount: \"oops\", currency: \"x\" }]");
+}
+
+#[test]
+fn a_list_of_a_record_and_a_null_is_refused_for_a_list_of_records() {
+    refused_on(Writes::InPlace, "  write deal { Values: [{ amount: 1, currency: \"x\" }, null] }", "[{ amount: 1, currency: \"x\" }, null]");
+}
+
+/// A list of records held in a name is held to the type as a list written in
+/// place is: the right one fits, a list with a wrong member is refused.
+#[test]
+fn a_list_of_records_held_in_a_name_is_held_to_the_record_s_type() {
+    clean(Writes::InPlace, "  ms = [{ amount: 1, currency: \"x\" }]\n  write deal { Values: ms }");
+    let wrong = errors(Writes::InPlace, "  ms = [{ amount: 1, currency: \"x\" }, 7]\n  write deal { Values: ms }");
+    assert_eq!(wrong.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_WRITE_FIELD_TYPE"], "{wrong:#?}");
+    let wrong = errors(Writes::InPlace, "  ms = [{ amount: \"oops\", currency: \"x\" }]\n  write deal { Values: ms }");
+    assert_eq!(wrong.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_WRITE_FIELD_TYPE"], "{wrong:#?}");
+}
+
 /// The codes `body` gets inside a function `m(deal)`, beside a node the
 /// program declares whose field `V` borrows a record field of a module's type
 /// (`<c-[:Deals]->.Value>`), in a catalog whose keys differ from the names
