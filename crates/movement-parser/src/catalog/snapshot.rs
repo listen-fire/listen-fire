@@ -3,7 +3,7 @@
 //! TypeScript answers them.
 
 use super::helpers::{credential_arg_of, entry_position_key_of, unwrap_credential_arg};
-use super::types::{AdapterSpec, CatalogSnapshot, CredentialSpec, InstanceSchema, PluginSpec, SnapshotCredential};
+use super::types::{AdapterSpec, CatalogSnapshot, Composite, CredentialSpec, FieldType, InstanceSchema, PluginSpec, PositionRef, SnapshotCredential};
 use crate::util::js;
 
 /// The snapshot versions this build reads (service/snapshot.ts
@@ -12,12 +12,14 @@ pub const SUPPORTED_CATALOG_SNAPSHOT_VERSIONS: &[u32] = &[3];
 
 impl CatalogSnapshot {
     /// The snapshot in `json`, refused when it does not read as one — a
-    /// member the TypeScript does not declare included, and a schema field
-    /// typed with what only the checker's typing builds.
+    /// member the TypeScript does not declare included, a schema field
+    /// typed with what only the checker's typing builds, and a field that
+    /// holds a record of a type the snapshot does not describe.
     pub fn load(json: &str) -> Result<CatalogSnapshot, String> {
         let snapshot: CatalogSnapshot = super::types::read_catalog(json)?;
         snapshot.check_contract_version()?;
         snapshot.check_schema_types()?;
+        snapshot.check_record_types()?;
         Ok(snapshot)
     }
 
@@ -54,6 +56,29 @@ impl CatalogSnapshot {
                     if !type_.is_schema() {
                         return refuse(format!("adapters.{name}.schemas[{key:?}] {at}.{field}"));
                     }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A field that holds a record of a type the schema does not describe
+    /// could be given any value: the checker has no members to hold it to.
+    /// As TypeScript refuses a reference to a type nobody declared, the
+    /// catalog is refused, and its builder told which field names what.
+    fn check_record_types(&self) -> Result<(), String> {
+        for (name, adapter) in self.adapters.iter() {
+            for (key, schema) in adapter.schemas.iter() {
+                let at = |holder: &str| format!("adapters.{name}.schemas[{key:?}] type {}", shown_or_key(schema, holder));
+                for (holder, position) in schema.positions.iter() {
+                    for (field, type_) in position.properties.iter() {
+                        missing_record_type(schema, type_).map_or(Ok(()), |missing| Err(missing.said(&at(holder), field)))?;
+                    }
+                }
+                let roots = schema.writable_roots.iter().chain(schema.create_shapes.iter().chain(schema.update_shapes.iter()).flat_map(|r| r.iter()));
+                for (root, shape) in roots {
+                    let holder = shape.position.as_deref().unwrap_or(root);
+                    check_write_shape(schema, shape, &|missing, field| missing.said(&format!("{} written", at(holder)), field))?;
                 }
             }
         }
@@ -150,6 +175,76 @@ impl CatalogSnapshot {
             return None;
         }
         at(Some(&credential))
+    }
+}
+
+/// What a record field names that its schema does not describe.
+enum MissingRecordType<'s> {
+    Type(&'s str),
+    Union(&'s str),
+    UnionMember { union: &'s str, member: &'s str },
+}
+
+impl MissingRecordType<'_> {
+    fn said(&self, at: &str, field: &str) -> String {
+        match self {
+            MissingRecordType::Type(missing) => {
+                format!("{at}: its field {field} holds a record of type {missing}, which the catalog does not describe: describe the type")
+            }
+            MissingRecordType::Union(missing) => {
+                format!("{at}: its field {field} holds a record of the union {missing}, which the catalog does not describe: describe the union")
+            }
+            MissingRecordType::UnionMember { union, member } => format!(
+                "{at}: its field {field} holds a record of the union {union}, whose member {member} the catalog does not describe: describe the type"
+            ),
+        }
+    }
+}
+
+fn shown_or_key<'s>(schema: &'s InstanceSchema, key: &'s str) -> &'s str {
+    schema.positions.get(key).and_then(|p| p.display_name.as_deref()).unwrap_or(key)
+}
+
+fn check_write_shape(
+    schema: &InstanceSchema,
+    shape: &super::types::WritableRootSchema,
+    refuse: &dyn Fn(MissingRecordType, &str) -> String,
+) -> Result<(), String> {
+    for (field, type_) in shape.fields.iter().chain(shape.result_shape.iter()) {
+        missing_record_type(schema, type_).map_or(Ok(()), |missing| Err(refuse(missing, field)))?;
+    }
+    for variant in shape.discriminated.iter().flat_map(|d| d.variants.values()) {
+        check_write_shape(schema, variant, refuse)?;
+    }
+    Ok(())
+}
+
+/// The first record type `type_` holds, at any depth, that `schema` does not
+/// describe.
+fn missing_record_type<'s>(schema: &'s InstanceSchema, type_: &'s FieldType) -> Option<MissingRecordType<'s>> {
+    let FieldType::Composite(composite) = type_ else { return None };
+    match composite {
+        Composite::List { of, .. } | Composite::MaybeAbsent { of } | Composite::Branded { of, .. } => missing_record_type(schema, of),
+        Composite::Dict { of, shape } => {
+            shape.iter().flat_map(|s| s.values().flatten()).find_map(|t| missing_record_type(schema, t)).or_else(|| missing_record_type(schema, of))
+        }
+        Composite::Tuple { of, rest } => {
+            of.iter().flatten().chain(rest.iter().filter_map(|r| r.of.as_deref())).find_map(|t| missing_record_type(schema, t))
+        }
+        Composite::Union { of } => of.iter().find_map(|t| missing_record_type(schema, t)),
+        Composite::Record { position: Some(PositionRef::Position { position }) } => {
+            (!schema.positions.contains_key(position)).then_some(MissingRecordType::Type(position))
+        }
+        Composite::Record { position: Some(PositionRef::Union { union }) } => {
+            let Some(members) = schema.unions.as_ref().and_then(|u| u.get(union)) else {
+                return Some(MissingRecordType::Union(union));
+            };
+            members
+                .iter()
+                .find(|member| !schema.positions.contains_key(member.as_str()))
+                .map(|member| MissingRecordType::UnionMember { union, member })
+        }
+        Composite::Record { position: None | Some(PositionRef::Meta {}) } | Composite::Enum { .. } | Composite::Owned { .. } => None,
     }
 }
 
