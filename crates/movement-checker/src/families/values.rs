@@ -1822,6 +1822,16 @@ impl crate::checker::Checker<'_> {
     /// `checkAddressPins` for the address `hops` off the instance `graph` names.
     /// Whether it refused any.
     pub fn check_address_pins(&mut self, graph: &str, hops: &str, span: movement_parser::ast::Span, scope: crate::scope::ScopeId) -> bool {
+        self.check_pins(graph, hops, span, scope, PinsChecked::AndChoices)
+    }
+
+    /// `check_address_pins` without the WHERE's choices: a type test's
+    /// WHERE is typed as a walk's, which holds a text to a field's choices.
+    pub fn check_action_pins(&mut self, graph: &str, hops: &str, span: movement_parser::ast::Span, scope: crate::scope::ScopeId) -> bool {
+        self.check_pins(graph, hops, span, scope, PinsChecked::ActionOnly)
+    }
+
+    fn check_pins(&mut self, graph: &str, hops: &str, span: movement_parser::ast::Span, scope: crate::scope::ScopeId, checked: PinsChecked) -> bool {
         let crate::scope::Resolution::Found(id) = self.scopes.resolve(scope, graph) else { return false };
         let instance = match &self.scopes.symbol(id).types.pos {
             Some(Position::Meta { instance }) => instance.clone(),
@@ -1830,8 +1840,12 @@ impl crate::checker::Checker<'_> {
         let schema = instance.schema.clone();
         let address = crate::types::event_address::event_address_in(&instance, hops);
         let pinned = address.as_ref().map(|address| address_pin_diagnostics(&schema, address)).unwrap_or_default();
+        let choices = match checked {
+            PinsChecked::AndChoices => type_where_enum_diagnostics(&schema, hops),
+            PinsChecked::ActionOnly => Vec::new(),
+        };
         let mut refused = false;
-        for found in pinned.into_iter().chain(type_where_enum_diagnostics(&schema, hops)) {
+        for found in pinned.into_iter().chain(choices) {
             refused |= found.severity.is_none();
             let mut diagnostic = crate::diagnostic::Diagnostic::error(found.code, found.message, span);
             diagnostic.severity = found.severity;
@@ -1839,6 +1853,13 @@ impl crate::checker::Checker<'_> {
         }
         refused
     }
+}
+
+/// What an address's check holds its WHERE to beyond its pins.
+#[derive(Clone, Copy)]
+enum PinsChecked {
+    AndChoices,
+    ActionOnly,
 }
 
 /// A WHERE written inside a parameter's type compares a field of the records

@@ -2269,6 +2269,58 @@ fn ruled_out_variant(type_: &movement_parser::lowering::condition::IsType, union
     union.variants.contains(&key).then_some(key)
 }
 
+/// A type test's one hop as the plain test of the type it lands on, by its
+/// key (`type_landed_by`): what a true test proves the value is.
+fn landed_as_type(instance: &crate::types::position::InstanceRef, graph: &str, hops: &str) -> Option<movement_parser::lowering::condition::IsType> {
+    let key = crate::types::position::type_landed_by(&instance.schema, &crate::types::event_address::single_hop_edge(hops)?).key()?;
+    Some(movement_parser::lowering::condition::IsType { graph: graph.to_string(), position: Some(key), hops_raw: None })
+}
+
+/// The `` `F` == "text" `` conjuncts of a type test's WHERE: each holds of
+/// the value where the test does.
+fn where_pins(hops: &str) -> Vec<(String, String)> {
+    one_hop(hops).and_then(|step| step.expression_filter.map(|filter| crate::types::event_address::conjunct_pins(&filter))).unwrap_or_default()
+}
+
+/// A type test's hop as a walk lowers it; none for more than one hop.
+fn one_hop(hops: &str) -> Option<EdgeStep> {
+    let probe = format!("__movement_path_root__{}.`__movement_path_probe__`", hops.trim());
+    let Expression::Traverse { steps, .. } = crate::slots::expression_of_text(&probe).ok()? else { return None };
+    match <[TraversalStep; 1]>::try_from(steps) {
+        Ok([TraversalStep::Edge(step)]) => Some(step),
+        _ => None,
+    }
+}
+
+impl crate::checker::Checker<'_> {
+    /// A type test's hop, read as the same hop off the system is in a type
+    /// (`position_from_address`) and typed as a walk's hop is: its name holds
+    /// the record it lands on, and its WHERE is typed there. Whether it lands
+    /// on a type; where it does not, that is reported.
+    fn check_is_walk(&mut self, instance: &crate::types::position::InstanceRef, hops: &str, span: movement_parser::ast::Span, scope: ScopeId) -> bool {
+        let (Some(landing), Some(step)) = (crate::types::event_address::position_from_address(instance, hops), one_hop(hops)) else {
+            let absence = crate::types::event_address::address_absence(instance, hops);
+            self.report(codes::UNKNOWN_POSITION, absence.message, span);
+            return false;
+        };
+        let diagnostics = {
+            let env = self.typing_env(scope);
+            let mut typing = Typing::new(&env, span);
+            typing.hop_landing(&step, Some(&landing));
+            typing.diagnostics
+        };
+        self.push_typed(diagnostics);
+        let mut warning = Diagnostic::error(
+            codes::IS_WHERE_MATCHES,
+            "Since 0.18.2 this test holds at run of a record the same hop lands on, its WHERE satisfied; from 0.13.0 to 0.18.1 it held of none, so its arm never ran".to_string(),
+            span,
+        );
+        warning.severity = Some(Severity::Warning);
+        self.push(warning);
+        true
+    }
+}
+
 /// The subject's pins extended by the test's; `None` when they contradict.
 fn merge_pins(subject: &[(String, String)], test: &[(String, String)]) -> Option<Vec<(String, String)>> {
     let mut merged = subject.to_vec();
@@ -2392,10 +2444,15 @@ impl crate::checker::Checker<'_> {
             let message = format!("'{}' has no position type '{position}'{}", type_.graph, it_has(&available));
             self.report(codes::UNKNOWN_POSITION, message, span);
         }
+        if let (Some(instance), Some(hops)) = (&instance, &type_.hops_raw)
+            && !self.check_is_walk(instance, hops, span, scope)
+        {
+            return;
+        }
         let Some(keyed) = self.is_type_by_key(type_.clone(), scope) else { return };
         let type_ = &keyed;
         if let Some(hops) = &type_.hops_raw {
-            self.check_address_pins(&type_.graph, hops, span, scope);
+            self.check_action_pins(&type_.graph, hops, span, scope);
         }
         if let (true, Some(instance), Some(position), None) = (bare, &instance, &type_.position, &type_.hops_raw)
             && let Some(value) = self.never_is(subject, scope, instance, position)
@@ -2410,14 +2467,27 @@ impl crate::checker::Checker<'_> {
             self.push(warning);
         }
         let (Some(into), Some(instance), true) = (narrow_into, instance, bare) else { return };
-        if self.narrow_is_true(subject, type_, scope, into) {
+        // A true test with a hop is a true test of the type the hop lands on
+        // and of each `x.F == "text"` its WHERE states, as `is <…[:T]->> &&
+        // v.F == "text"` narrows.
+        let Some(as_type) = (match &type_.hops_raw {
+            Some(hops) => landed_as_type(&instance, &type_.graph, hops),
+            None => Some(type_.clone()),
+        }) else {
+            return;
+        };
+        let narrowed = self.narrow_is_true(subject, &as_type, scope, into);
+        for (field, text) in type_.hops_raw.as_deref().map(where_pins).unwrap_or_default() {
+            self.narrow_by_choice(subject, &field, &text, true, into);
+        }
+        if narrowed {
             return;
         }
         let subject_pos = self.symbol_types(subject, scope).and_then(|t| t.pos.clone());
         // The same type guard on a value that may be a record or may be
         // something else (`v = COALESCE(org, "x")`): inside the arm it IS the
         // record the test names — TypeScript's `Org | string` narrowed.
-        if let (None, Some(position), None) = (&subject_pos, &type_.position, &type_.hops_raw)
+        if let (None, Some(position), None) = (&subject_pos, &as_type.position, &as_type.hops_raw)
             && let Resolution::Found(id) = self.scopes.resolve(scope, subject)
             && {
                 let types = &self.scopes.symbol(id).types;

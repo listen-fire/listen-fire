@@ -295,6 +295,11 @@ pub const LAZY_RETIRED: &str = "MOV_LAZY_RETIRED";
 /// never be (`n is <crm-[:Person]->>` where `n` is a Memo or a Remark), as
 /// TypeScript's "no overlap"; the test is always false.
 pub const IS_NO_OVERLAP: &str = "MOV_IS_NO_OVERLAP";
+/// 0.18.2, a warning: a type test that walks a hop
+/// (`x is <crm-[d:Deals WHERE d.Stage == "Won"]->>`) holds at run of a
+/// record the same hop lands on, its WHERE satisfied; from 0.13.0 to 0.18.1
+/// it held of none. Said where the test is written, for this release.
+pub const IS_WHERE_MATCHES: &str = "MOV_IS_WHERE_MATCHES";
 pub const READ_THROUGH_FIELD: &str = "MOV_READ_THROUGH_FIELD";
 pub const WALK_OFF_HELD_RECORD: &str = "MOV_WALK_OFF_HELD_RECORD";
 pub const WALK_ROOT_NOT_RECORD: &str = "MOV_WALK_ROOT_NOT_RECORD";

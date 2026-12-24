@@ -870,6 +870,21 @@ impl<'a> Typing<'a> {
         widen_tuples_joining(ty)
     }
 
+    /// A hop landing on `landing`: its name holds the record, and its WHERE
+    /// is typed there. A walk's hop and a type test's hop are typed by this
+    /// one rule.
+    pub fn hop_landing(&mut self, edge: &movement_parser::lowering::expression::EdgeStep, landing: Option<&Position>) {
+        if let Some(alias) = &edge.alias {
+            self.locals.insert(alias.clone(), landing.cloned());
+        }
+        if let Some(filter) = &edge.expression_filter {
+            let outer = self.hop_where.replace(HopWhere { alias: edge.alias.clone() });
+            let condition = self.infer_at(filter, landing);
+            crate::families::values::refuse_list_condition(self, filter, condition.as_ref());
+            self.hop_where = outer;
+        }
+    }
+
     /// `inferAt`: `expr` read with `position` as the record its bare names read.
     pub fn infer_at(&mut self, expr: &Expression, position: Option<&Position>) -> Option<Ty> {
         let exact = self.infer_exact_at(expr, position);
@@ -1093,15 +1108,7 @@ impl<'a> Typing<'a> {
                         None => (hop_order, Some(edge.edge_type_id.clone())),
                     };
                     crate::families::walks::observe_hop_order(self, edge, hop_order);
-                    if let Some(alias) = &edge.alias {
-                        self.locals.insert(alias.clone(), next.clone());
-                    }
-                    if let Some(filter) = &edge.expression_filter {
-                        let outer = self.hop_where.replace(HopWhere { alias: edge.alias.clone() });
-                        let condition = self.infer_at(filter, next.as_ref());
-                        crate::families::values::refuse_list_condition(self, filter, condition.as_ref());
-                        self.hop_where = outer;
-                    }
+                    self.hop_landing(edge, next.as_ref());
                     if let Some(order_by) = edge.cardinality.as_ref().and_then(|c| c.order_by.as_deref()) {
                         let key_ty = self.infer_at(order_by, next.as_ref());
                         crate::families::values::ordering_key(self, order_by, key_ty.as_ref(), &format!("ORDER BY on '{}'", edge.edge_type_id));
