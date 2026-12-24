@@ -939,8 +939,12 @@ mod tests {
     struct Sheets {
         asked: RefCell<Vec<String>>,
         failing: bool,
-        /// The pipeline sheet holds a `Deals` table too, with fields of its own.
+        /// The pipeline sheet holds a `Deals` table too, with fields of its
+        /// own; each `Deals` its own `Deal Note`, the pipeline's a `Log`
+        /// besides; each sheet a polymorphic `Tables` member labelled `Board`.
         clashing: bool,
+        /// Both sheets are titled `Pipeline Sheet`.
+        same_titles: bool,
     }
 
     fn member(kind: &str, id: &str, data: Js) -> Js {
@@ -966,7 +970,21 @@ mod tests {
     }
 
     fn keyed(id: &str, name: &str, fields: Vec<Js>) -> Js {
-        Js::Obj(obj! { "typeId" => Js::str(id), "displayName" => Js::str(name), "fields" => Js::Arr(fields), "references" => Js::Arr(Vec::new()) })
+        keyed_with(id, name, fields, Vec::new())
+    }
+
+    fn keyed_with(id: &str, name: &str, fields: Vec<Js>, references: Vec<Js>) -> Js {
+        Js::Obj(obj! { "typeId" => Js::str(id), "displayName" => Js::str(name), "fields" => Js::Arr(fields), "references" => Js::Arr(references) })
+    }
+
+    /// A sheet's polymorphic edge, to members of kind `Table`.
+    fn tables_edge() -> Js {
+        Js::Obj(obj! { "fieldId" => Js::str("Tables"), "name" => Js::str("Tables"), "targetTypeId" => Js::str("Table"), "cardinality" => Js::str("many"), "writable" => Js::Bool(true) })
+    }
+
+    /// A sheet's polymorphic `Tables` member labelled `Board`, its fields its own.
+    fn board(id: &str) -> Js {
+        member("Table", id, Js::Obj(obj! { "Name" => Js::str("Board") }))
     }
 
     impl Walk for Sheets {
@@ -983,12 +1001,29 @@ mod tests {
                     "descriptor" => descriptor("meta", vec![], vec![Js::Obj(obj! { "fieldId" => Js::str("Spreadsheet"), "name" => Js::str("Spreadsheet"), "targetTypeId" => Js::str("Spreadsheet") })]),
                     "targetPositions" => Js::Obj(obj! {
                         "sh1" => member("Spreadsheet", "sh1", data("Pipeline Sheet", "ops")),
-                        "sh2" => member("Spreadsheet", "sh2", data("Other Sheet", "sales")),
+                        "sh2" => member("Spreadsheet", "sh2", data(if self.same_titles { "Pipeline Sheet" } else { "Other Sheet" }, "sales")),
                     }),
                 }),
                 ("Spreadsheet", "sh1") if self.clashing => Js::Obj(obj! {
-                    "descriptor" => descriptor("Sheet — Pipeline Sheet", vec![], vec![keyed_edge("tblE", "Deals")]),
-                    "targetPositions" => Js::Obj(obj! { "tblE" => member("Table", "tblE", Js::Obj(obj! { "Name" => Js::str("Deals") })) }),
+                    "descriptor" => descriptor("Sheet — Pipeline Sheet", vec![], vec![keyed_edge("tblE", "Deals"), tables_edge()]),
+                    "targetPositions" => Js::Obj(obj! { "tblE" => member("Table", "tblE", Js::Obj(obj! { "Name" => Js::str("Deals") })), "bE" => board("bE") }),
+                }),
+                ("Table", "tblE") if self.clashing => Js::Obj(obj! {
+                    "descriptor" => keyed_with("tblE", "Deals", vec![text_field("Stage")], vec![keyed_edge("nE", "Deal Note"), keyed_edge("tblL", "Log")]),
+                    "targetPositions" => Js::Obj(obj! { "nE" => member("Note", "nE", Js::Obj(Obj::new())), "tblL" => member("Table", "tblL", Js::Obj(Obj::new())) }),
+                }),
+                ("Table", "tblD") if self.clashing => Js::Obj(obj! {
+                    "descriptor" => keyed_with("tblD", "Deals", vec![text_field("Amount")], vec![keyed_edge("nD", "Deal Note")]),
+                    "targetPositions" => Js::Obj(obj! { "nD" => member("Note", "nD", Js::Obj(Obj::new())) }),
+                }),
+                ("Note", "nE") => Js::Obj(obj! { "descriptor" => keyed("nE", "Deal Note", vec![text_field("Text")]) }),
+                ("Note", "nD") => Js::Obj(obj! { "descriptor" => keyed("nD", "Deal Note", vec![text_field("Body")]) }),
+                ("Table", "tblL") => Js::Obj(obj! { "descriptor" => keyed("tblL", "Log", vec![text_field("Text")]) }),
+                ("Table", "bE") => Js::Obj(obj! { "descriptor" => keyed("Board — bE", "Board", vec![text_field("Owner")]) }),
+                ("Table", "bD") => Js::Obj(obj! { "descriptor" => keyed("Board — bD", "Board", vec![text_field("Size")]) }),
+                ("Spreadsheet", "sh2") if self.clashing => Js::Obj(obj! {
+                    "descriptor" => descriptor("Sheet — Other Sheet", vec![], vec![keyed_edge("tblD", "Deals"), tables_edge()]),
+                    "targetPositions" => Js::Obj(obj! { "tblD" => member("Table", "tblD", Js::Obj(obj! { "Name" => Js::str("Deals") })), "bD" => board("bD") }),
                 }),
                 ("Spreadsheet", "sh1") => Js::Obj(obj! {
                     "descriptor" => descriptor("Sheet — Pipeline Sheet", vec![], vec![table_edge("tblC", "Companies")]),
@@ -1041,7 +1076,7 @@ mod tests {
     }
 
     fn refined(source: &str) -> (Js, Vec<String>) {
-        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: false };
+        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: false, same_titles: false };
         let schema = refined_with(&walk, source).expect("the walk answers");
         (schema, walk.asked.into_inner())
     }
@@ -1049,7 +1084,10 @@ mod tests {
     /// The clashing workspace refined by the chains of several files at
     /// once, as a project's check gathers them, and what the walk asked.
     fn refined_clashing(files: &[&str]) -> (Js, Vec<String>) {
-        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: true };
+        refined_over(Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: true, same_titles: false }, files)
+    }
+
+    fn refined_over(walk: Sheets, files: &[&str]) -> (Js, Vec<String>) {
         let walker = Walker::new(&walk, "sheets");
         let found: Vec<InstanceChain> = files.iter().flat_map(|file| chains(file)).collect();
         let schema = block_on(refine_instance_schema(schema(), &found.iter().collect::<Vec<_>>(), &Refining { adapter: "sheets", entries: &[], walker: &walker }))
@@ -1222,7 +1260,7 @@ mod tests {
 
     #[test]
     fn a_walk_the_module_fails_fails_the_refinement() {
-        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: true, clashing: false };
+        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: true, clashing: false, same_titles: false };
         let failed = refined_with(&walk, &program(SELECT)).unwrap_err();
         assert!(failed.contains("the sheet is gone"), "{failed}");
     }
@@ -1339,5 +1377,92 @@ mod tests {
         }
         let walked_only = format!("{header}{walked}");
         assert_eq!(checked(&refined_clashing(&[&walked_only, &b]).0, &walked_only), Vec::<(String, String)>::new(), "a walk to one sheet's Deals reads its own fields");
+    }
+
+    const PIPELINE_DEALS: &str = "s-[x:Spreadsheet WHERE x.Title == \"Pipeline Sheet\"]->-[d:Deals]->";
+    const OTHER_DEALS: &str = "s-[y:Spreadsheet WHERE y.Title == \"Other Sheet\"]->-[e:Deals]->";
+
+    fn checked_lines(lines: &[&str]) -> Vec<(String, String)> {
+        let source = program(&lines.join("\n"));
+        checked(&refined_clashing(&[&source]).0, &source)
+    }
+
+    fn codes(found: &[(String, String)]) -> Vec<&str> {
+        found.iter().map(|(code, _)| code.as_str()).collect()
+    }
+
+    /// Two members that each hold a type of one name hold two types: the
+    /// one walked first is not the other's, whichever comes first, and the
+    /// message names the type as the module shows it.
+    #[test]
+    fn two_members_that_each_hold_a_type_of_one_name_keep_two_types() {
+        let pipeline = format!("  p = {PIPELINE_DEALS} {{ return d.Stage }}");
+        let other_stage = format!("  o = {OTHER_DEALS} {{ return e.Stage }}");
+        let other_amount = format!("  o = {OTHER_DEALS} {{ return e.Amount }}");
+        let (pipeline, other_stage) = (pipeline.as_str(), other_stage.as_str());
+        for (lines, why) in [([pipeline, other_stage], "the other sheet's Deals walked second"), ([other_stage, pipeline], "the other sheet's Deals walked first")] {
+            let found = checked_lines(&lines);
+            assert_eq!(codes(&found), ["MOV_UNKNOWN_PROPERTY"], "{why}: {found:?}");
+            assert!(found[0].1.starts_with("Deals has no field 'Stage'") && found[0].1.contains("Amount") && !found[0].1.contains("tbl"), "{why}: {found:?}");
+        }
+        assert_eq!(checked_lines(&[&other_amount, pipeline]), Vec::<(String, String)>::new(), "the pipeline sheet's own Stage, walked second");
+    }
+
+    /// The types a member's type lands on are the member's too: each
+    /// sheet's `Deals` has its own `Deal Note`.
+    #[test]
+    fn a_landing_s_own_landings_are_the_member_s_own() {
+        let pipeline = format!("  p = {PIPELINE_DEALS}-[n:`Deal Note`]-> {{ return n.Text }}");
+        let other = format!("  o = {OTHER_DEALS}-[k:`Deal Note`]-> {{ return k.Text }}");
+        let (pipeline, other) = (pipeline.as_str(), other.as_str());
+        for lines in [[pipeline, other], [other, pipeline]] {
+            let found = checked_lines(&lines);
+            assert_eq!(codes(&found), ["MOV_UNKNOWN_PROPERTY"], "{found:?}");
+            assert!(found[0].1.starts_with("`Deal Note` has no field 'Text'") && found[0].1.contains("Body") && !found[0].1.contains("nD"), "{found:?}");
+        }
+    }
+
+    /// The review's I3: a write off a row of one sheet's `Deals`, along an
+    /// edge only that table has, checks clean once both tables are walked,
+    /// and the row's own type has the edge, so the run finds what it creates
+    /// from the row's stamp alone.
+    #[test]
+    fn a_write_off_a_row_along_an_edge_only_its_member_has_checks_and_types() {
+        let other = format!("  o = {OTHER_DEALS} {{ return e.Amount }}");
+        let write = format!("  {PIPELINE_DEALS} {{\n    write d-[:Log]-> {{ Text: \"n\" }}\n  }}");
+        let (other, write) = (other.as_str(), write.as_str());
+        for lines in [[other, write], [write, other]] {
+            let source = program(&lines.join("\n"));
+            let schema = refined_clashing(&[&source]).0;
+            assert_eq!(checked(&schema, &source), Vec::<(String, String)>::new(), "{source}");
+            let target = schema.get("positions").and_then(|p| p.get("tblE")).and_then(|p| p.get("edges")).and_then(|e| e.get("Log")).and_then(|e| e.get("target")).map(Js::to_json);
+            assert_eq!(target.as_deref(), Some(r#""tblL""#), "{}", schema.to_json());
+        }
+    }
+
+    /// The review's M2: two sheets of one title are two members, so a WHERE
+    /// on the title selects neither alone.
+    #[test]
+    fn two_members_of_one_label_are_two_members() {
+        let source = program(&format!("{SELECT}\n  write sheet-[:Companies]-> {{ Name: \"Acme\" }}"));
+        let (schema, _) = refined_over(Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: false, same_titles: true }, &[&source]);
+        assert_eq!(map(&schema, "refinements"), Vec::<(String, String)>::new(), "{}", schema.to_json());
+    }
+
+    /// The review's I2: a polymorphic member of one label through each
+    /// sheet, narrowed by a WHERE through each, in both orders, is two
+    /// refined positions with their own fields.
+    #[test]
+    #[ignore = "the review's I2, not built by stage 4: a Board reached through a refined sheet is not narrowed (a field only the other sheet's Board has passes on the pipeline's); the refinement key names the type and the WHERE, not the member the hop leaves from, so two sheets' Boards share one key"]
+    fn a_member_of_one_label_through_each_of_two_members_is_two_refined_types() {
+        let pipeline = "  p = s-[x:Spreadsheet WHERE x.Title == \"Pipeline Sheet\"]->-[t:Tables WHERE t.Name == \"Board\"]-> { return t.Owner }";
+        let other = "  o = s-[y:Spreadsheet WHERE y.Title == \"Other Sheet\"]->-[u:Tables WHERE u.Name == \"Board\"]-> { return u.Size }";
+        let pipeline_size = pipeline.replace("t.Owner", "t.Size");
+        for lines in [[pipeline, other], [other, pipeline]] {
+            assert_eq!(checked_lines(&lines), Vec::<(String, String)>::new(), "{lines:?}");
+        }
+        for lines in [[pipeline_size.as_str(), other], [other, pipeline_size.as_str()]] {
+            assert_eq!(codes(&checked_lines(&lines)), ["MOV_UNKNOWN_PROPERTY"], "the pipeline sheet's Board has no Size: {lines:?}");
+        }
     }
 }
