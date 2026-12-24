@@ -299,7 +299,7 @@ pub fn read_placed(at: PlacedAt<'_>) -> Result<Placed, String> {
         },
         _ => return Err(format!("{PACKAGE_JSON} of {} has no \"lfNode\" block that says the hosts it reaches", pin.package)),
     };
-    let capabilities = entry_capabilities(&package, &pin.start).map_err(|why| format!("{}: {why}", pin.package))?;
+    let capabilities = entry_capabilities(&package, &pin.start).map_err(|fault| fault.said(&pin.package, &pin.start))?;
     let installed_bytes = bytes_under(&node_modules).map_err(|e| format!("node_modules cannot be measured ({e})"))?;
     let pinned = pinned_facts(entries, &pin.package, version);
     let others: Map<String, Value> = placed_by_npm.iter().filter(|(path, _)| **path != top).map(|(path, entry)| (path.clone(), entry.clone())).collect();
@@ -541,20 +541,53 @@ pub fn stage(npm: &Path, install: &NodeInstall<'_>) -> Result<Staged, Refusal> {
     // The package.json npm placed is, byte for byte, the one read here.
     hosts_agree(&tarball.package, install)?;
     let package = folder.join("node_modules").join(&install.pin.package);
-    let declared = entry_capabilities(&package, &install.pin.start).map_err(|why| Refusal { code: "MODULE_CAPABILITY_NOT_LENT", message: format!("{}: {why}. Nothing from it ran. {}", install.name, install.outcome) })?;
+    let declared = entry_capabilities(&package, &install.pin.start).map_err(|fault| fault.refusal(install))?;
     capabilities_agree(&declared, install)?;
     Ok(staged)
 }
 
 /// What the install entry (`start`) of a placed package declares in `capabilities`, read as a start reads that
-/// member and nothing else of the file. A file that is not there or is not YAML declares nothing here: a start
-/// refuses it by name, so nothing it declares is ever lent.
-fn entry_capabilities(package: &Path, start: &str) -> Result<Vec<Capability>, String> {
-    let Ok(text) = std::fs::read_to_string(package.join(start)) else { return Ok(Vec::new()) };
-    let Ok(entry) = serde_yaml::from_str::<serde_yaml::Value>(&text) else { return Ok(Vec::new()) };
+/// member, and nothing else of the file. A file this cannot read is refused, never taken for one that declares nothing.
+fn entry_capabilities(package: &Path, start: &str) -> Result<Vec<Capability>, EntryFault> {
+    let text = std::fs::read_to_string(package.join(start)).map_err(|e| EntryFault::Unreadable(format!("cannot be read ({e})")))?;
+    let entry = serde_yaml::from_str::<serde_yaml::Value>(&text).map_err(|e| EntryFault::Unreadable(format!("is not YAML ({})", shown(&e.to_string()))))?;
     let Some(listed) = entry.get("capabilities") else { return Ok(Vec::new()) };
-    let names = listed.as_sequence().and_then(|items| items.iter().map(serde_yaml::Value::as_str).collect::<Option<Vec<&str>>>()).ok_or_else(|| format!("its install entry {} gives a `capabilities` that is not a list of names", shown(start)))?;
-    crate::capabilities::declared_names(names)
+    let names = listed
+        .as_sequence()
+        .and_then(|items| items.iter().map(serde_yaml::Value::as_str).collect::<Option<Vec<&str>>>())
+        .ok_or_else(|| EntryFault::Unreadable("gives a `capabilities` that is not a list of names".to_string()))?;
+    crate::capabilities::declared_names(names).map_err(EntryFault::NotLent)
+}
+
+/// Why an install entry's `capabilities` were not read.
+#[derive(Debug, PartialEq, Eq)]
+enum EntryFault {
+    /// What is wrong with the file, said after its name (`cannot be read (...)`).
+    Unreadable(String),
+    /// It names a capability this listen-fire does not lend (crate::capabilities::not_lent).
+    NotLent(String),
+}
+
+impl EntryFault {
+    /// The refusal of the install, by name, as a start refuses the same entry.
+    fn refusal(self, install: &NodeInstall<'_>) -> Refusal {
+        let then = format!("Nothing from it ran. {}", install.outcome);
+        match self {
+            EntryFault::Unreadable(why) => Refusal {
+                code: crate::node_start::ENTRY_UNREADABLE,
+                message: format!("{} {}'s install entry {} {why}. {then}", install.name, install.version, shown(&install.pin.start)),
+            },
+            EntryFault::NotLent(why) => Refusal { code: "MODULE_CAPABILITY_NOT_LENT", message: format!("{}: {why}. {then}", install.name) },
+        }
+    }
+
+    /// The same, as `modules show` says why it cannot read an installed folder.
+    fn said(self, package: &str, start: &str) -> String {
+        match self {
+            EntryFault::Unreadable(why) => format!("{package}'s install entry {} {why}", shown(start)),
+            EntryFault::NotLent(why) => format!("{package}: {why}"),
+        }
+    }
 }
 
 /// The capabilities the install entry declares are the ones the list entry names, which `add` printed before npm
@@ -1554,7 +1587,7 @@ mod tests {
     }
 
     #[test]
-    fn an_install_entry_is_read_for_its_capabilities_alone() {
+    fn an_install_entry_is_read_for_its_capabilities_alone_and_one_it_cannot_read_is_refused() {
         let scratch = std::env::temp_dir().join(format!("lf-entry-capabilities-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&scratch).unwrap();
         let read = |text: &str| {
@@ -1565,10 +1598,10 @@ mod tests {
         assert_eq!(read("name: doc\nkind: adapter\ncommand: node\ncapabilities: [models, models]\n"), Ok(vec![Capability::Models]));
         assert_eq!(read("name: doc\ncapabilities:\n  - files\n  - state\n"), Ok(vec![Capability::Files, Capability::State]));
         assert_eq!(read("name: doc\n"), Ok(vec![]));
-        assert_eq!(read(": [not yaml"), Ok(vec![]), "a start refuses a file it cannot read");
-        assert_eq!(read("capabilities: [bogus]\n"), Err("lf.capabilities names \"bogus\", which this listen-fire does not lend (it lends: state, connect, models, files)".to_string()));
-        assert_eq!(read("capabilities: models\n"), Err("its install entry lf-external.yaml gives a `capabilities` that is not a list of names".to_string()));
-        assert_eq!(entry_capabilities(&scratch, "absent.yaml"), Ok(vec![]));
+        assert!(matches!(read(": [not yaml"), Err(EntryFault::Unreadable(why)) if why.starts_with("is not YAML (")));
+        assert_eq!(read("capabilities: [bogus]\n"), Err(EntryFault::NotLent("lf.capabilities names \"bogus\", which this listen-fire does not lend (it lends: state, connect, models, files)".to_string())));
+        assert_eq!(read("capabilities: models\n"), Err(EntryFault::Unreadable("gives a `capabilities` that is not a list of names".to_string())));
+        assert!(matches!(entry_capabilities(&scratch, "absent.yaml"), Err(EntryFault::Unreadable(why)) if why.starts_with("cannot be read (")));
         std::fs::remove_dir_all(&scratch).unwrap();
     }
 
@@ -1778,6 +1811,7 @@ mod tests {
         std::fs::write(made.0.join(PLACED_RECORD), json!({ "packages": { "node_modules/@acme/doc": { "version": "1.0.0", "integrity": integrity } } }).to_string()).unwrap();
         std::fs::write(package.join(SHRINKWRAP), shrinkwrap).unwrap();
         std::fs::write(package.join(PACKAGE_JSON), json!({ "lfNode": { "reaches": ["doc.example"] } }).to_string()).unwrap();
+        std::fs::write(package.join("lf-external.yaml"), "name: doc\n").unwrap();
         let pin = NodePin { package: "@acme/doc".to_string(), start: "lf-external.yaml".to_string(), integrity: crate::node_module::tests::integrity(1), engines: crate::node_module::Engines::parse(">=24").unwrap() };
         (made, pin)
     }

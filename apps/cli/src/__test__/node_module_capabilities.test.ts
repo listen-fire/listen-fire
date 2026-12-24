@@ -4,11 +4,11 @@
 // on loopback (node_module_world.ts). Without node 24 and npm or openssl, a test skips by name.
 
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { NAME, SKIP, type World, LIST_ENTRY, escaped, facts, lockEntry, lockOf, loggingNpm, nothingLeft, publishTop, run, world } from './node_module_world';
+import { NAME, PACKAGE, SKIP, type World, LIST_ENTRY, cloned, escaped, facts, installed, lockEntry, lockOf, lockText, loggingNpm, nothingLeft, publishTop, run, world } from './node_module_world';
 
 const MODELS_LINE = 'It may ask your models role for answers; each call is charged to the run.';
 
@@ -126,6 +126,77 @@ test('state, connect and files on a Node entry are printed with what listen-fire
   const positions = (out: string) => NODE_LINES.map((line) => out.indexOf(line));
   assert.deepEqual([...positions(added.stderr)].sort((a, b) => a - b), positions(added.stderr), 'in the order state, connect, files');
   for (const promise of ['only to addresses you give it', 'keep data of its own between calls', 'the files a step hands it']) assert.ok(!added.out.includes(promise), added.out);
+});
+
+/** The install entry is no file listen-fire can read: each case, how its install entry is made, and what it says. */
+const UNREADABLE: { what: string; start?: string; entry?: string; says: RegExp }[] = [
+  { what: 'missing', start: 'missing.yaml', says: /@acme\/doc 1\.0\.0's install entry missing\.yaml cannot be read \(.+\)\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_START_UNREADABLE\)/ },
+  { what: 'not YAML', entry: '{ name: doc, kind: [adapter\n', says: /@acme\/doc 1\.0\.0's install entry lf-external\.yaml is not YAML \(.+\)\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_START_UNREADABLE\)/ },
+  { what: 'capabilities not a list', entry: installEntry('models'), says: /@acme\/doc 1\.0\.0's install entry lf-external\.yaml gives a `capabilities` that is not a list of names\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_START_UNREADABLE\)/ },
+];
+
+for (const { what, start, entry, says } of UNREADABLE) {
+  test(`an install entry listen-fire cannot read (${what}) refuses the install by name, and nothing is left`, { skip: SKIP }, async () => {
+    const at = await world();
+    const integrity = publishTop(at, '1.0.0', entry === undefined ? {} : { files: { 'lf-external.yaml': entry } });
+    at.list.put(NAME, JSON.stringify({ name: NAME, hosts: ['doc.example'], node: { package: PACKAGE, start: start ?? 'lf-external.yaml', versions: { '1.0.0': facts(integrity) } } }));
+    const refused = await run(at, ['add', NAME, '--yes']);
+    assert.equal(refused.code, 1, refused.out);
+    assert.match(refused.out, says);
+    nothingLeft(at, undefined);
+    noInstallRecord(at);
+  });
+}
+
+// A guard: npm's tree is checked for links before the install entry is read, so its `capabilities` are never read through one.
+test('an install entry that is a link in the placed package is refused before it is read', { skip: SKIP }, async () => {
+  const at = await world();
+  const outside = join(at.scratch, 'outside.yaml');
+  writeFileSync(outside, installEntry('[models]'));
+  const integrity = publishTop(at, '1.0.0');
+  at.list.put(NAME, JSON.stringify({ name: NAME, hosts: ['doc.example'], node: { package: PACKAGE, start: 'linked.yaml', versions: { '1.0.0': { ...facts(integrity), capabilities: ['models'] } } } }));
+  const linked = `require("fs").symlinkSync(${JSON.stringify(outside)}, ${JSON.stringify(join('node_modules', PACKAGE, 'linked.yaml'))})`;
+  const npm = loggingNpm(at, linked);
+  const refused = await run(at, ['add', NAME, '--yes'], { LF_NPM: npm.npm });
+  assert.equal(refused.code, 1, refused.out);
+  assert.match(refused.out, /npm placed node_modules\/@lf-test\/doc-module\/linked\.yaml as a link to \S+outside\.yaml, which is not a command link inside node_modules\. Nothing from it ran\. Nothing was added\. \(NODE_MODULE_TREE_DIFFERS\)/);
+  nothingLeft(at, undefined);
+  noInstallRecord(at);
+});
+
+test('install from lf.lock, its frozen form and update print the lines before npm runs and refuse a mismatch', { skip: SKIP }, async () => {
+  for (const args of [['install', '--yes'], ['install', '--frozen', '--yes']]) {
+    const at = await world();
+    const integrity = publishedAndListed(at, { listed: ['models'] });
+    const lock = cloned(at, '1.0.0', integrity);
+    const refused = await run(at, args, { LF_NPM: join(at.scratch, 'no-such-npm') });
+    assert.equal(refused.code, 1, refused.out);
+    assert.equal(lines(refused.stderr, MODELS_LINE), 1, `${args.join(' ')}: ${refused.out}`);
+    assert.match(refused.out, /\(NODE_MODULE_NPM_MISSING\)/);
+    const differs = await run(at, args);
+    assert.equal(differs.code, 1, differs.out);
+    assert.equal(lines(differs.stderr, MODELS_LINE), 1, differs.out);
+    assert.match(differs.out, /The modules list says @acme\/doc 1\.0\.0 declares the capability models, and its install entry lf-external\.yaml does not\. Nothing from it ran\. .*\(NODE_MODULE_CAPABILITIES_DIFFER\)/);
+    nothingLeft(at, lock);
+    noInstallRecord(at);
+  }
+  const at = await world();
+  const first = publishTop(at, '1.0.0');
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': facts(first) }));
+  assert.equal((await run(at, ['add', NAME, '--yes'])).code, 0);
+  const lock = lockText(at);
+  const newer = publishTop(at, '1.7.0');
+  at.list.put(NAME, LIST_ENTRY({ '1.0.0': facts(first), '1.7.0': { ...facts(newer), capabilities: ['models'] } }));
+  const missing = await run(at, ['update', '--yes'], { LF_NPM: join(at.scratch, 'no-such-npm') });
+  assert.equal(missing.code, 1, missing.out);
+  assert.equal(lines(missing.stderr, MODELS_LINE), 1, missing.out);
+  assert.match(missing.out, /\(NODE_MODULE_NPM_MISSING\)/);
+  const differs = await run(at, ['update', '--yes']);
+  assert.equal(differs.code, 1, differs.out);
+  assert.equal(lines(differs.stderr, MODELS_LINE), 1, differs.out);
+  assert.match(differs.out, /The modules list says @acme\/doc 1\.7\.0 declares the capability models, and its install entry lf-external\.yaml does not\. Nothing from it ran\. .*\(NODE_MODULE_CAPABILITIES_DIFFER\)/);
+  assert.equal(lockText(at), lock);
+  assert.equal(JSON.parse(readFileSync(join(installed(at, PACKAGE), 'package.json'), 'utf8')).version, '1.0.0');
 });
 
 test('an entry that names a capability this listen-fire does not lend, or whose capabilities are not names, is refused when the list is read', { skip: SKIP }, async () => {

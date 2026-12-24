@@ -259,6 +259,10 @@ pub fn installed_here(held: &Installed, pin: &NodePin) -> Result<(), Refusal> {
 /// The names a Node module's install entry may not set in the process's environment, compared in ASCII upper
 /// case: these prefixes, and these names (listen-fire gives the process the last seven itself).
 const REFUSED_PREFIXES: &[&str] = &["NODE_", "LD_", "DYLD_", "NPM_CONFIG_"];
+/// The code of an install entry listen-fire cannot read: as a start reads it, and as an install reads its `capabilities`
+/// (crate::node_install).
+pub(crate) const ENTRY_UNREADABLE: &str = "NODE_MODULE_START_UNREADABLE";
+
 const REFUSED_NAMES: &[&str] = &["HOME", "PATH", "OPENSSL_CONF", "MODULE_TOKEN", "PORT", "MODULE_SOCKET", "LF_EXIT_WITH_PARENT", "LF_HOST_URL", "LF_HOST_TOKEN"];
 
 /// Upper case in ASCII only, as the list's own check compares: a letter outside ASCII makes another name.
@@ -445,7 +449,7 @@ impl NodeStart {
     }
 
     fn unreadable(&self, why: String) -> Refusal {
-        Refusal { code: "NODE_MODULE_START_UNREADABLE", message: format!("{why}. {} {} was not started.", self.name, self.version) }
+        Refusal { code: ENTRY_UNREADABLE, message: format!("{why}. {} {} was not started.", self.name, self.version) }
     }
 }
 
