@@ -237,6 +237,32 @@ fn a_listen_on_an_arrival_whose_stamp_two_types_show_is_undecided_naming_both() 
     assert!(reason.contains("a record's type is 'Shelved'") && reason.contains("'Book'") && reason.contains("'Case'"), "{reason}");
 }
 
+/// 0.18.2: a listen of one hop reads no record its arrival carries from
+/// further up, so a parent whose stamp both `Book` and `Case` show leaves
+/// the arrival judged by its landing alone.
+#[test]
+fn a_parent_a_one_hop_listen_never_reads_leaves_its_arrival_judged_whatever_its_stamp() {
+    let mut json = catalog_json();
+    let positions = &mut json["adapters"]["shelf"]["schemas"][""]["positions"];
+    for shown in ["Book", "Case"] {
+        positions[shown]["displayName"] = json!("Shelved");
+    }
+    let catalog = Catalog::from_json(&json.to_string()).unwrap();
+    let source = "import { shelf } from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {\n  return 1\n}\nlisten to store-[x:Book WHERE count(x.Tags) == 0]-> fire m\n";
+    let found = listens(source, &catalog, LANGUAGE_VERSION).unwrap();
+    let parent = ArrivedRecord { record_type: Some("Shelved".into()), fields: json!({}), unknown: Vec::new() };
+    let arrival = PlanArrival {
+        edge: "Book".into(),
+        key: None,
+        landing: ArrivedRecord { record_type: Some("Book".into()), fields: Data::to_json(&book(Cell::Missing)), unknown: Vec::new() },
+        parents: vec![Some(parent)],
+        taken_applied: false,
+        scoped: false,
+    };
+    let none = PluginAnswers::default();
+    assert_eq!(found[0].judge(&arrival, Judging { now_ms: 0.0, answers: &none }), ListenVerdict::Fires);
+}
+
 /// The judge of a listen's filter reads an arrival's list cells as a run
 /// does.
 #[test]
