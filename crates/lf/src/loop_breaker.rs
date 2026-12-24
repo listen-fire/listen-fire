@@ -410,6 +410,26 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// For the owner's decision, not a fix: 0.18.1 kept a create under the
+    /// name its type shows (`Deals`, keyed `tblA` here), and after an
+    /// upgrade in place its echo arrives stamped with the key. Does the loop
+    /// guard still see its own write?
+    #[test]
+    #[ignore = "the owner's decision: the guard matches an echo stamped `tblA` as written and as the key it names, never as the name `Deals` 0.18.1 kept the write under, so it misses its own write once after an upgrade in place"]
+    fn a_write_0_18_1_kept_under_the_name_its_type_shows_is_seen_in_an_echo_stamped_with_the_key() {
+        let schema = crate::routing::tests::deals_listen("Stages").schema.unwrap();
+        let (dir, store) = state_file();
+        let a = run(&store, &[]);
+        write(&store, &a, 0, ("Deals", "deal-1"), 0);
+        let mut echo = company_arrival("deal-1", None);
+        echo.edge = "Deals".into();
+        echo.landing = Some(Js::parse(br#"{"recordId":"deal-1","recordType":"tblA","fields":{}}"#).unwrap());
+        let since = iso_at(since_of(&echo, 20_000, ms(T0) + 1_000));
+        let chain = chain_of(&store, &records_of(&echo, Matching { adapter: "acme_crm", landing_type: "tblA", schema: Some(&schema) }), &since).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(chain, [a], "the write 0.18.1 kept under the name is the echo's");
+    }
+
     #[test]
     fn a_write_older_than_the_ledger_keeps_is_forgotten_as_the_next_is_kept() {
         let (dir, store) = state_file();
