@@ -309,5 +309,20 @@ mod tests {
         assert_eq!(records, ["Company", "Person"]);
         assert!(ask(json!({ "address": "#crm:workspace-[:Company]->" })).get("records").is_none());
     }
+
+    /// A type described only for the record field that holds it is not a
+    /// record type the connection lists, as it was not on 0.18.1, when the
+    /// catalog did not hold it.
+    #[test]
+    fn a_type_held_only_by_a_record_field_is_not_listed() {
+        let holding = CATALOG
+            .replace(r#""Id":"text"},"edges""#, r#""Id":"text","Value":{"kind":"record","position":{"kind":"position","position":"money"}}},"edges""#)
+            .replace(r#""Person":{"properties":{"Email":"text"},"edges":{}}}"#, r#""Person":{"properties":{"Email":"text"},"edges":{}},"money":{"properties":{"amount":"number"},"edges":{},"heldOnly":true}}"#);
+        assert_ne!(holding, CATALOG);
+        let answer = describe_query_json(&holding, &json!({ "address": "#crm:workspace" }).to_string(), &NativeZones);
+        assert_eq!(answer["diagnostics"], json!([]), "{answer}");
+        let records: Vec<&str> = answer["records"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+        assert_eq!(records, ["Company", "Person"]);
+    }
 }
 

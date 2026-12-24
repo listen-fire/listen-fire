@@ -12,9 +12,18 @@ use serde_json::Value;
 /// `money_readable`, a module that lists `money` as a type a program reads;
 /// otherwise one that marks it not readable, a type only ever held in a
 /// deal's `Value`.
+/// `value_is_text`, a deal whose `Value` is text, so nothing holds the not
+/// readable `money`: the catalog 0.18.1 made of the module, which held no
+/// `money` at all.
+/// `money_unlisted`, a module that never lists the `money` its deal's
+/// `Value` holds, so the tool cannot describe it; `value_names_no_type`, one
+/// whose `Value` holds a record of no type, a fault the tool refused before.
 #[derive(Clone, Default)]
 struct Deals {
     money_readable: bool,
+    value_is_text: bool,
+    money_unlisted: bool,
+    value_names_no_type: bool,
 }
 
 impl Deals {
@@ -32,7 +41,8 @@ impl Adapter for Deals {
 
     async fn list_entry_points(&self, _: &Ctx) -> Answer<Vec<EntryPoint>> {
         let money = EntryPoint { type_id: self.money_id().into(), display_name: "money".into(), writable: false, readable: self.money_readable, description: None, rest: Obj::new() };
-        Ok(vec![EntryPoint { type_id: "Deal".into(), display_name: "Deal".into(), writable: true, readable: true, description: None, rest: Obj::new() }, money])
+        let deal = EntryPoint { type_id: "Deal".into(), display_name: "Deal".into(), writable: true, readable: true, description: None, rest: Obj::new() };
+        Ok(if self.money_unlisted { vec![deal] } else { vec![deal, money] })
     }
 
     async fn describe(&self, _: &Ctx, request: Describe) -> Answer<Option<TypeDescriptor>> {
@@ -46,9 +56,11 @@ impl Adapter for Deals {
         };
         let money_id = self.money_id();
         Ok(match request.type_id.as_str() {
+            "Deal" if self.value_is_text => Some(descriptor("Deal", "Deal", vec![Field::new("Name", "string", true, true), Field::new("Flag", "boolean", true, false), Field::new("Value", "string", true, false)])),
             "Deal" => {
                 let mut value = Field::new("Value", "record", true, false);
-                value.rest = obj! { "record" => Js::from(obj! { "typeId" => Js::str(money_id) }) };
+                let held = if self.value_names_no_type { "" } else { money_id };
+                value.rest = obj! { "record" => Js::from(obj! { "typeId" => Js::str(held) }) };
                 Some(descriptor("Deal", "Deal", vec![Field::new("Name", "string", true, true), Field::new("Flag", "boolean", true, false), value]))
             }
             id if id == money_id => Some(descriptor(money_id, "money", vec![Field::new("amount", "number", false, true), Field::new("currency", "string", false, true)])),
@@ -91,13 +103,27 @@ impl Project {
 
     /// The error codes `listen-fire check` gives a function whose body is `line`.
     fn errors(&self, line: &str) -> Vec<String> {
-        let movement = format!("import {{ deals }} from adapters\nd = connect deals\n\nfunction m() {{\n  {line}\n}}\n");
+        self.said(&format!("function m() {{\n  {line}\n}}")).into_iter().map(|(code, _)| code).collect()
+    }
+
+    /// Each error `listen-fire check` gives `functions` beside the connection
+    /// `d`, by its code and its message.
+    fn said(&self, functions: &str) -> Vec<(String, String)> {
+        let movement = format!("import {{ deals }} from adapters\nd = connect deals\n\n{functions}\n");
         std::fs::write(self.0.join("movements/m.mvt"), movement).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(["check", "--json"]).current_dir(&self.0).output().unwrap();
         let out = String::from_utf8_lossy(&out.stdout);
         let checked: Value = serde_json::from_str(&out).unwrap_or_else(|e| panic!("not JSON ({e}): {out}"));
         let diagnostics = checked["diagnostics"].as_array().unwrap_or_else(|| panic!("no diagnostics: {checked}"));
-        diagnostics.iter().filter(|d| d["severity"] == "error").map(|d| d["code"].as_str().unwrap_or_default().to_string()).collect()
+        let text = |d: &Value, key: &str| d[key].as_str().unwrap_or_default().to_string();
+        diagnostics.iter().filter(|d| d["severity"] == "error").map(|d| (text(d, "code"), text(d, "message"))).collect()
+    }
+
+    /// What `listen-fire catalog` shows of the project, each line that
+    /// names a deal's `Value` left out.
+    fn shown(&self) -> Vec<String> {
+        let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).arg("catalog").current_dir(&self.0).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).lines().filter(|line| !line.contains("Value")).map(String::from).collect()
     }
 
     /// The catalog the check read, for a failure's message.
@@ -116,7 +142,7 @@ impl Drop for Project {
 
 #[test]
 fn check_holds_a_value_written_to_a_record_field_to_the_record_s_type() {
-    let project = Project::new(serve(Deals { money_readable: true }));
+    let project = Project::new(serve(Deals { money_readable: true, ..Deals::default() }));
     let none: Vec<String> = Vec::new();
     assert_eq!(project.refused("Value: { amount: 7, currency: \"USD\" }"), none);
     for refused in ["Value: 7", "Value: { amount: \"oops\", currency: \"USD\" }", "Value: { amount: 7 }", "Flag: 7"] {
@@ -130,7 +156,7 @@ fn check_holds_a_value_written_to_a_record_field_to_the_record_s_type() {
 /// not reachable: a program walks to `money` no more than before.
 #[test]
 fn a_record_field_of_a_type_no_program_reads_is_held_to_that_type() {
-    let project = Project::new(serve(Deals { money_readable: false }));
+    let project = Project::new(serve(Deals::default()));
     let catalog: Value = serde_json::from_str(&project.catalog()).unwrap();
     assert!(catalog["schemas"][""]["collections"].get("money").is_none(), "{catalog}");
     assert_eq!(project.errors("x = d-[:money]->"), ["MOV_TRAVERSE_UNKNOWN_EDGE"]);
@@ -139,4 +165,46 @@ fn a_record_field_of_a_type_no_program_reads_is_held_to_that_type() {
     for refused in ["Value: 7", "Value: { amount: \"oops\", currency: \"USD\" }", "Value: { amount: 7 }"] {
         assert_eq!(project.refused(refused), ["MOV_WRITE_FIELD_TYPE"], "{refused}: {catalog}");
     }
+}
+
+/// A type the catalog holds only because a record field holds it is named,
+/// offered and listed exactly as on 0.18.1, whose catalog did not hold it:
+/// each program gets the refusal it got then, word for word, and the
+/// catalog's text shows it nowhere. As TypeScript holds a value to a type its
+/// module does not export, and lets nobody outside name it.
+#[test]
+fn a_type_held_only_by_a_record_field_is_named_and_listed_as_on_0_18_1() {
+    let held = Project::new(serve(Deals::default()));
+    let released = Project::new(serve(Deals { value_is_text: true, ..Deals::default() }));
+    let programs = [
+        // a type test, by the walk and by the type
+        "function m(x: <d-[:Deal]->>) {\n  if (x is <d-[:money]->>) {\n    y = 1\n  }\n}",
+        "function m(x: <d-[:Deal]->>) {\n  if (x is <d.money>) {\n    y = 1\n  }\n}",
+        // a declared parameter
+        "function m(x: <d-[:money]->>) {\n  y = 1\n}",
+        // a borrowed field type
+        "function m() {\n  v: <d-[:money]->.amount> = 7\n}",
+        // a node's landing
+        "function m() {\n  n = node { m: <d-[:money]->> }\n}",
+        // a walk off the connection, and off a deal
+        "function m() {\n  x = d-[:money]->\n}",
+        "function m(x: <d-[:Deal]->>) {\n  y = x-[:money]->\n}",
+        // a write to it
+        "function m() {\n  write d-[:money]-> { amount: 7 }\n}",
+        // the \"it has:\" lists of an unknown type, each place that lists them
+        "function m(x: <d-[:Deal]->>) {\n  if (x is <d.Dael>) {\n    y = 1\n  }\n}",
+        "function m(x: <d-[:Dael]->>) {\n  y = 1\n}",
+        "function m() {\n  v: <d-[:Dael]->.amount> = 7\n}",
+    ];
+    assert_eq!(held.shown(), released.shown());
+    let mut differ: Vec<String> = Vec::new();
+    for program in programs {
+        let then = released.said(program);
+        assert!(!then.is_empty(), "0.18.1 refused it: {program}");
+        let now = held.said(program);
+        if now != then {
+            differ.push(format!("{program}\n  now:  {now:?}\n  then: {then:?}"));
+        }
+    }
+    assert!(differ.is_empty(), "{}\n{}", differ.join("\n"), held.catalog());
 }

@@ -173,6 +173,27 @@ fn record_types_follow_an_instance_in_a_type() {
     assert_eq!(labels(&service().complete(&text, pos)), ["channel", "message"]);
 }
 
+/// A deal's `Value` holds a `money`, which its module marks not readable: the
+/// type is described only for that field.
+const HELD_CATALOG: &str = r#"{"adapters":{"deals":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+  "Deal":{"properties":{"Name":"text","Value":{"kind":"record","position":{"kind":"position","position":"money"}}},"edges":{}},
+  "money":{"properties":{"amount":"number"},"edges":{"Rates":{"target":"Deal","listenable":true}},"heldOnly":true}},
+  "collections":{"Deal":{"target":"Deal"}},"writableRoots":{}}}}},"credentials":{},"plugins":{}}"#;
+
+/// The editor offers and lists a type held only by a record field no more
+/// than 0.18.1 did, when the catalog did not hold it.
+#[test]
+fn a_type_held_only_by_a_record_field_is_neither_offered_nor_listed() {
+    let held = Service::new(CatalogSnapshot::load(HELD_CATALOG).unwrap());
+    let source = "import { deals as deals_module } from adapters\nd = connect deals_module\n\nfunction more(x: <d-[:";
+    let pos = after(source, "<d-[:", 0);
+    assert_eq!(labels(&held.complete(source, pos)), ["Deal"]);
+    let source = "import { deals as deals_module } from adapters\nd = connect deals_module\n";
+    let hover = held.hover(source, after(source, "\nd", 0)).unwrap();
+    assert!(hover.contents.contains("Holds: Deal\n") || hover.contents.ends_with("Holds: Deal"), "{}", hover.contents);
+    assert!(!hover.contents.contains("Rates"), "{}", hover.contents);
+}
+
 #[test]
 fn a_namespace_offers_its_functions_as_the_language_spells_them() {
     let (text, pos) = typed(PROGRAM, "  greeting = Text.upper(run.`Text`)\n", "  z = Text.");
