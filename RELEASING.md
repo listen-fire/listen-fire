@@ -61,12 +61,13 @@ The core is at the new version; the plain tags move npm `latest`, make the GitHu
    scripts/release/trust-npm-packages.sh
    git push origin main
    ```
-7. Push the three tags, in separate pushes: GitHub creates no push event when more than three tags arrive in one push, and a tag pushed together with others has gone unbuilt before. `v*` marks the crates and npm release; `lf-v*` builds the `listen-fire` binaries and the GitHub release; `docs-v*` publishes the docs under `/docs/0.12/`. Then tag the packages (`changeset tag`) and push those; no workflow reads them.
+7. Push the three tags, in separate pushes: GitHub creates no push event when more than three tags arrive in one push, and a tag pushed together with others has gone unbuilt before. `v*` marks the crates and npm release; `lf-v*` builds the `listen-fire` binaries and the GitHub release; `docs-v*` publishes the docs under `/docs/<compatibility key>/`, the minor of the release under 0.x (`/docs/0.18/` for 0.18.1). Then tag the packages (`changeset tag`) and push those; no workflow reads them.
    ```sh
-   git tag v0.12.12 && git tag lf-v0.12.12 && git tag docs-v0.12.12
-   git push origin v0.12.12
-   git push origin lf-v0.12.12
-   git push origin docs-v0.12.12
+   V=0.18.1   # the release being cut
+   git tag "v${V}" && git tag "lf-v${V}" && git tag "docs-v${V}"
+   git push origin "v${V}"
+   git push origin "lf-v${V}"
+   git push origin "docs-v${V}"
    corepack pnpm changeset tag && git push origin --tags
    ```
 8. Publish the crates. The script publishes, in dependency order, each crate whose `name@version` is not yet on crates.io, waiting until cargo's package index (index.crates.io, which lags the crates.io website) carries each one before publishing the next. If the index is slow it stops after ten minutes; rerun it to continue, since a crate already published is skipped. `--dry-run` prints what it would publish.
