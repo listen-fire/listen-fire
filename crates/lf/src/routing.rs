@@ -564,6 +564,45 @@ pub(crate) mod tests {
         crate::arrivals::arrivals_of(&js(&text)).unwrap().remove(0)
     }
 
+    /// 0.18.2: a CRM whose types are keyed by its module's ids, `tblA` showing
+    /// `Deals` and `tblB` showing `other`, with a listen on deals that have no
+    /// tags, and an arrival a module not yet released again stamped `Deals`
+    /// that leaves its tags out.
+    fn judged_by_name(other: &str) -> Verdict {
+        let catalog = format!(
+            r#"{{"adapters":{{"acme_crm":{{"canFire":true,"constructionArgs":[],"schemas":{{"":{{"positions":{{
+      "tblA":{{"displayName":"Deals","properties":{{"id":"text","Name":"text","Tags":{{"kind":"list","of":"text"}}}},"edges":{{}}}},
+      "tblB":{{"displayName":"{other}","properties":{{"id":"text","Stage":"text"}},"edges":{{}}}}}},
+      "collections":{{"Deals":{{"target":"tblA","listenable":true,"identity":"id","delivery":"connection"}}}},
+      "writableRoots":{{}}}}}}}}}},"credentials":{{}},"plugins":{{}}}}"#
+        );
+        let source = "import { acme_crm as crm_kind } from adapters\nimport { acme } from credentials\n\ncrm = connect crm_kind using acme\n\nfunction welcome(c: <crm-[:Deals]->>) {\n  return c.Name\n}\n\nlisten to crm-[c:Deals WHERE count(c.Tags) == 0]-> fire welcome\n";
+        let files = vec![MovementFile { name: "crm".into(), path: PathBuf::from("crm.mvt"), source: source.into(), version: None }];
+        let read = listens_across(&Parsed::each(&files, &[]), &js(&catalog));
+        assert_eq!(read.unwatched, Vec::<String>::new());
+        let text = r#"{"arrivals":[{"edge":"Deals","identity":"deal-1","landing":{"recordId":"deal-1","recordType":"Deals","fields":{"id":"deal-1","Name":"Acme"}}}]}"#;
+        let arrival = crate::arrivals::arrivals_of(&js(text)).unwrap().remove(0);
+        read.listens[0].verdict(&arrival, Some("acme"), 0.0).unwrap()
+    }
+
+    /// Where both types show `Deals`, which fields are lists depends on which
+    /// one the record is: the arrival is undecided with the engine's one
+    /// message, as the engine's own judge has it, never skipped as another
+    /// record type.
+    #[test]
+    fn an_arrival_stamped_with_a_name_two_types_show_is_undecided_naming_both() {
+        let verdict = judged_by_name("Deals");
+        let Verdict::Undecided { reason: UndecidedReason::Unjudgeable(reason) } = &verdict else { panic!("not undecided: {verdict:?}") };
+        assert!(reason.contains("a record's type is 'Deals'") && reason.contains("'tblA'") && reason.contains("'tblB'"), "{reason}");
+    }
+
+    /// Where only `tblA` shows `Deals`, the arrival is a `tblA`: its left out
+    /// tags are the empty list and the listen fires.
+    #[test]
+    fn an_arrival_stamped_with_the_name_one_type_shows_is_judged_as_that_type() {
+        assert_eq!(judged_by_name("Stages"), Verdict::Fires);
+    }
+
     #[test]
     fn a_listen_is_read_from_its_plan_and_one_in_the_settings_form_is_named_as_never_firing() {
         let listens = crm_listens();
