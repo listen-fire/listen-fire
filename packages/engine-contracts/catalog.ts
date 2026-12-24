@@ -1630,9 +1630,11 @@ export const schemaTypeDescriptorSchema = z.object({
    * This type's write body is a DISCRIMINATED UNION: the LITERAL value of one
    * required field (`discriminant`) selects which variant of the write shape
    * applies (the write-side dual of read narrowing — a create NAMES its
-   * target). `variantTypes` maps each discriminant literal to the NAME
-   * (`displayName`) of the type whose write shape is that variant — for Attio
-   * lists, each list name maps to its own per-list type. The host projection
+   * target). `variantTypes` maps each discriminant literal to the type whose
+   * write shape is that variant, by its id (`typeId`) or by the NAME it shows
+   * (`displayName`): an entry's id is read as that entry first; a name two
+   * types show builds no variant, with a note — for Attio lists, each list
+   * name maps to its own per-list type. The host projection
    * composes each variant by merging the named variant type's write shape onto
    * this type's own (so the discriminant field + common fields ride every
    * variant), and emits a `discriminated` block on the resulting

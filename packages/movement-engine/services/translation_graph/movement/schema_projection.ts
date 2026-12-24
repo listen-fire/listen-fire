@@ -1066,9 +1066,20 @@ export function instanceSchemaFromDescriptors(input: {
     // happens to declare a discriminant — degrade to silence, don't invent).
     if (base === undefined) continue;
     const variants: Record<string, WritableRootSchema> = {};
-    // The declared variant type is read as a type key, as the tool's
-    // projection reads it.
-    for (const [literal, variantTypeName] of Object.entries(declaration.variantTypes)) {
+    // The contract names a variant's type as a program writes it, by the name
+    // it shows; an entry's id is read as itself first, as the tool reads it.
+    for (const [literal, written] of Object.entries(declaration.variantTypes)) {
+      const showing = describedTypeIds.has(written)
+        ? [written]
+        : [...new Set(allEntries.filter((e) => describedTypeIds.has(e.typeId) && e.displayName === written).map((e) => e.typeId))];
+      if (showing.length > 1) {
+        notes.push(
+          `${input.adapterType}: ${name} declares write variant "${literal}" as type '${written}', which ${showing.length} types show — ` +
+            `the variant is omitted rather than built from one of them: name the variant's type by its id`,
+        );
+        continue;
+      }
+      const variantTypeName = showing[0] ?? written;
       // DESCRIBED is the question, not "has a write shape". A variant type that
       // was described and simply has no writable fields of its own (Attio's
       // Pipeline) legitimately IS the base; one nobody ever looked at is not —
