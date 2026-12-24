@@ -1,12 +1,12 @@
 //! A condition's `IS <type>` test (run.ts `evaluateIsTest`): is this
 //! subject's runtime kind the one named? Decided from what the run holds —
-//! the event's seeded position and its canonical address, a handle's graph
-//! and type, a landed record's stamp, a declared node's structure — never
-//! from a host call.
+//! the event's seeded position, a handle's graph and type, a landed
+//! record's stamp, a declared node's structure — and, for a test whose hop
+//! has a WHERE, the record's own fields, read as a walk reads them.
 //!
 //! Where the kind is not knowable (an undiscriminated event, a record its
-//! system returned unstamped, an address axis the event does not carry) the
-//! run fails rather than pick a branch, as the TypeScript does. A declared
+//! system returned unstamped, a field the WHERE reads that its module could
+//! not read) the run fails rather than pick a branch. A declared
 //! node is compared structurally (checker/conformance.ts `surfaceMisfit`)
 //! for a subject whose structure is its own entries — a node the run built,
 //! an extracted entity; a record whose structure is a schema's types (the
@@ -17,18 +17,22 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use movement_checker::types::position::{TypeName, type_name_in};
+use movement_checker::types::position::{TypeName, type_landed_by, type_name_in};
 use movement_parser::ast::follow_aliases;
 use movement_parser::catalog::types::InstanceSchema;
 use movement_parser::lowering::condition::IsType;
-use movement_parser::lowering::expression::{Expression, FilterOperator, LogicalOp, StaticValue, TraversalStep};
+use movement_parser::lowering::expression::{EdgeStep, Expression, TraversalStep};
 
-use crate::bindings::{Binding, Node, Scope, ShapeBinding};
+use crate::bindings::{Binding, Landed, Node, Scope, ShapeBinding};
 use crate::extract::emission::Emission;
-use crate::run::{EventAddress, Failure, Run, event_address_key};
+use crate::js::Js;
+use crate::run::{Failure, Run};
 
 impl Run<'_> {
-    pub(crate) async fn is_test(&self, subject_raw: &str, type_: &IsType, scope: &Scope) -> Result<bool, Failure> {
+    /// `x IS <g-[a:T WHERE …]->>` asks whether `x` is a record the same walk
+    /// would land on: the type its one hop lands on is `x`'s, and the hop's
+    /// WHERE holds on `x`'s own fields, decided as a walk decides it.
+    pub(crate) async fn is_test(&self, subject_raw: &str, type_: &IsType, scope: &Rc<Scope>, span: &Js) -> Result<bool, Failure> {
         let type_ = &self.is_type_in_place(type_, scope);
         let name = crate::js::trim(subject_raw);
         if !bare_ident(name) {
@@ -45,63 +49,67 @@ impl Run<'_> {
             Binding::Instance(instance) => instance.schema.as_ref(),
             _ => None,
         };
-        // The two sides are read by different rules: the written name is
-        // program text, the type that shows it, as the checker reads it; the
-        // stamp is the module's, a key first.
-        let is_written = |stamp: &str| -> Result<bool, Failure> {
-            let Some(written) = type_.position.as_deref() else { return Ok(true) };
-            Ok(written_key(schema, written, &type_.graph)? == crate::stamp::stamp_key(schema, stamp)?)
+        let hop = match &type_.hops_raw {
+            Some(hops) => Some(one_hop(hops).ok_or_else(|| Failure::unsupported(&format!("the type test '<{}{}>'", type_.graph, hops.trim()), "a type test walks one hop off its system"))?),
+            None => None,
         };
-        match subject {
+        // The two sides are read by different rules: the written type is
+        // program text, read as the checker reads it (a hop by the type it
+        // lands on); the stamp is the module's, a key first.
+        let is_written = |stamp: &str| -> Result<bool, Failure> {
+            let written = match &hop {
+                Some(hop) => written_key(schema, &hop.edge_type_id, &type_.graph, type_landed_by)?,
+                None => match type_.position.as_deref() {
+                    Some(position) => written_key(schema, position, &type_.graph, type_name_in)?,
+                    None => return Ok(true),
+                },
+            };
+            Ok(written == crate::stamp::stamp_key(schema, stamp)?)
+        };
+        let stamp = match &subject {
             Binding::Event => {
                 let Some(source) = self.source.borrow().clone() else { return Ok(false) };
                 if !graph_named(&source.instance_name) {
                     return Ok(false);
                 }
-                if type_.position.is_none() && type_.hops_raw.is_none() {
-                    return Ok(true);
-                }
-                // An ADDRESS test is true when its pins are a subset of the
-                // seed's own address, agreeing on every value; an axis the
-                // seed never pinned is "can't tell".
-                if let Some(hops) = &type_.hops_raw {
-                    let Some(test) = event_address_of_hops(hops) else { return Ok(false) };
-                    if let Some(seed) = &source.address {
-                        if test.event != seed.event {
-                            return Ok(false);
-                        }
-                        let pin = |key: &str| seed.narrowing.iter().find(|(k, _)| k == key).map(|(_, v)| v);
-                        let unpinned: Vec<&str> = test.narrowing.iter().filter(|(k, _)| pin(k).is_none()).map(|(k, _)| k.as_str()).collect();
-                        if !unpinned.is_empty() {
-                            return Err(undiscriminated(name, &unpinned_axis(&unpinned)));
-                        }
-                        return Ok(test.narrowing.iter().all(|(k, v)| pin(k) == Some(v)));
-                    }
-                    let Some(keyed) = &source.position.record_type else { return Err(undiscriminated(name, UNDISCRIMINATED_EVENT)) };
-                    return Ok(event_address_key(&test) == *keyed);
-                }
-                if source.address.as_ref().is_some_and(|seed| type_.position.as_deref() == Some(seed.event.as_str())) {
+                if type_.position.is_none() && hop.is_none() {
                     return Ok(true);
                 }
                 let Some(record_type) = &source.position.record_type else { return Err(undiscriminated(name, UNDISCRIMINATED_EVENT)) };
-                is_written(record_type)
+                record_type.clone()
             }
             Binding::Handle(handle) => {
-                if type_.hops_raw.is_some() || !graph_named(&handle.graph.name) {
+                if !graph_named(&handle.graph.name) {
                     return Ok(false);
                 }
-                is_written(&handle.target_type)
+                handle.target_type.clone()
             }
             Binding::Landed(landed) => {
-                // An address names an event narrowing; a landed record is never one.
-                if type_.hops_raw.is_some() || !graph_named(&landed.read.graph.name) {
+                if !graph_named(&landed.read.graph.name) {
                     return Ok(false);
                 }
                 let Some(record_type) = crate::traverse::record_type(&landed.position()) else { return Err(undiscriminated(name, UNSTAMPED_LANDING)) };
-                is_written(&record_type)
+                record_type
             }
-            _ => Ok(false),
+            _ => return Ok(false),
+        };
+        if !is_written(&stamp)? {
+            return Ok(false);
         }
+        let Some((hop, filter)) = hop.as_ref().and_then(|hop| hop.expression_filter.as_deref().map(|filter| (hop, filter))) else { return Ok(true) };
+        let (record, _) = self.walk_start(name, &subject).await?;
+        // A conjunct at a time, as a walk decides a WHERE: a false one ends
+        // it before a field only a later one reads is asked for.
+        for conjunct in crate::unique::and_conjuncts(filter) {
+            if let Some(field) = unread_field(conjunct, hop, &record) {
+                let reason = format!("{} could not read '{field}' of it, which this test's WHERE reads", record.read.adapter_type);
+                return Err(undiscriminated(name, &reason));
+            }
+            if !self.hop_keeps(conjunct, hop, record.clone(), scope, span).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// `evaluateDeclaredNodeTest`: does the subject carry everything the
@@ -310,11 +318,6 @@ fn bare_ident(text: &str) -> bool {
 const UNDISCRIMINATED_EVENT: &str = "the event arrived without a discriminated kind, so the trigger never said which one it was";
 const UNSTAMPED_LANDING: &str = "the connected system returned it without a record type";
 
-fn unpinned_axis(axes: &[&str]) -> String {
-    let named: Vec<String> = axes.iter().map(|a| format!("'{a}'")).collect();
-    format!("the event carries no {}, and this test asks about {}", named.join(" or "), if axes.len() == 1 { "it" } else { "them" })
-}
-
 impl Run<'_> {
     /// `x IS <Co>`: an alias tested as its type written in place there, as
     /// the checker reads it (`is_type_in_place`), which refuses any other.
@@ -330,11 +333,11 @@ impl Run<'_> {
 }
 
 /// The key of the type an `IS` test names by `written`, by the checker's
-/// own rule for a written type name. A name no type stands for is compared
-/// as written, as it was before keys were ids.
-fn written_key(schema: Option<&InstanceSchema>, written: &str, graph: &str) -> Result<String, Failure> {
+/// own rule for it (`read`: a type's name, or a hop's). A name no type
+/// stands for is compared as written, as it was before keys were ids.
+fn written_key(schema: Option<&InstanceSchema>, written: &str, graph: &str, read: fn(&InstanceSchema, &str) -> TypeName) -> Result<String, Failure> {
     let Some(schema) = schema else { return Ok(written.to_string()) };
-    match type_name_in(schema, written) {
+    match read(schema, written) {
         TypeName::Stands(key) => Ok(key),
         TypeName::Unknown => Ok(written.to_string()),
         // The check refuses the program first; a run handed it anyway stops.
@@ -352,56 +355,35 @@ fn undiscriminated(name: &str, reason: &str) -> Failure {
     )
 }
 
-/// `eventAddressOfHops`: a marker's one hop and the pins its WHERE states,
-/// or none when it states no address.
-fn event_address_of_hops(hops_raw: &str) -> Option<EventAddress> {
-    let trimmed = crate::js::trim(hops_raw);
-    if !trimmed.starts_with("-[") {
-        return None;
-    }
-    let probe = format!("__movement_path_root__{trimmed}.`__movement_path_probe__`");
+/// The one hop a type test walks off its system, as a walk lowers it; none
+/// for a test of more hops, which the language does not yet read.
+fn one_hop(hops_raw: &str) -> Option<EdgeStep> {
+    let probe = format!("__movement_path_root__{}.`__movement_path_probe__`", crate::js::trim(hops_raw));
     let tree = movement_parser::expr::parse_expression(&probe).ok()?;
     let Expression::Traverse { steps, .. } = movement_parser::lowering::lower_expression(&tree, &probe).ok()? else { return None };
-    let [TraversalStep::Edge(step)] = steps.as_slice() else { return None };
-    let mut narrowing = Vec::new();
-    if let Some(filter) = step.expression_filter.as_deref() {
-        crate::filter::pure_leaf_reads(filter)?;
-        if !collect_pins(filter, &mut narrowing) {
-            return None;
-        }
-    }
-    Some(EventAddress { event: step.edge_type_id.clone(), narrowing })
-}
-
-/// `collectPins`: a conjunction of `` `key` == "literal" ``, no key pinned
-/// to two values.
-fn collect_pins(expr: &Expression, into: &mut Vec<(String, String)>) -> bool {
-    if let Expression::Logical { op: LogicalOp::And, operands } = expr {
-        return operands.iter().all(|child| collect_pins(child, into));
-    }
-    let Expression::Compare { op: FilterOperator::Eq, left, right } = expr else { return false };
-    let pin = match (side(left), side(right)) {
-        (Some(Side::Read(key)), Some(Side::Literal(value))) | (Some(Side::Literal(value)), Some(Side::Read(key))) => (key, value),
-        _ => return false,
-    };
-    match into.iter().find(|(k, _)| *k == pin.0) {
-        Some((_, existing)) => *existing == pin.1,
-        None => {
-            into.push(pin);
-            true
-        }
-    }
-}
-
-enum Side {
-    Read(String),
-    Literal(String),
-}
-
-fn side(expr: &Expression) -> Option<Side> {
-    match expr {
-        Expression::Static { value: StaticValue::String(text) } => Some(Side::Literal(crate::js_string::of_program(text).into_owned())),
-        Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. } => Some(Side::Read(property_type_id.clone())),
+    match steps.as_slice() {
+        [TraversalStep::Edge(step)] => Some(step.clone()),
         _ => None,
     }
+}
+
+/// A field of `record` that `conjunct` reads through the hop's name and
+/// that its module could not read: the record arrived without it, so the
+/// test cannot tell, as a listen's judge cannot.
+fn unread_field<'e>(conjunct: &'e Expression, hop: &EdgeStep, record: &Landed) -> Option<&'e str> {
+    let read_through_hop = |root: &str| hop.alias.as_deref() == Some(root);
+    crate::filter::judged_leaf_reads(conjunct)?.into_iter().find_map(|leaf| {
+        let field = match leaf {
+            Expression::Property { property_type_id, field_only: true } | Expression::EdgeProperty { property_type_id, field_only: true } => property_type_id.as_str(),
+            Expression::Traverse { alias_root: Some(root), expression, .. } if read_through_hop(root) => match crate::filter::held_read(leaf) {
+                Some((_, held, _)) => held,
+                None => match expression.as_ref() {
+                    Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. } => property_type_id.as_str(),
+                    _ => return None,
+                },
+            },
+            _ => return None,
+        };
+        record.could_not_read(field).then_some(field)
+    })
 }

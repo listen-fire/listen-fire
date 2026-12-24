@@ -1704,7 +1704,7 @@ impl Run<'_> {
     /// each leaf read once when its conjunct is reached (`decidePurePredicate`:
     /// a false conjunct ends it, so no field it ruled out is read); any other
     /// is evaluated whole.
-    async fn hop_keeps(&self, filter: &Expression, step: &EdgeStep, landed: Rc<Landed>, scope: &Rc<Scope>, span: &Js) -> Result<bool, Failure> {
+    pub(crate) async fn hop_keeps(&self, filter: &Expression, step: &EdgeStep, landed: Rc<Landed>, scope: &Rc<Scope>, span: &Js) -> Result<bool, Failure> {
         let at = self.landed_scope(step, &landed, scope);
         self.decides(filter, &at, Scoped::Landed(landed), span).await
     }

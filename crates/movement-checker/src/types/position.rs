@@ -760,10 +760,17 @@ pub fn written_type_along(schema: &InstanceSchema, edge: &EdgeSchema, name: &str
 /// what the root collection of that name holds. A name two types show
 /// names none; where it is written, the checker says so.
 pub fn position_named(instance: &InstanceRef, name: &str) -> Option<Position> {
-    match type_name_in(&instance.schema, name) {
-        TypeName::Stands(key) => position_ref_in(instance, &key),
-        TypeName::Ambiguous(_) => None,
-        TypeName::Unknown => position_ref_in(instance, &instance.schema.collections.get(name)?.target),
+    position_ref_in(instance, &type_landed_by(&instance.schema, name).key()?)
+}
+
+/// The key of the type one hop off the system named `name` lands on, by the
+/// rule `position_named` reads it: the type the name stands for, else what
+/// the root collection of that name holds. The check and the run read a
+/// type test's hop by this one rule.
+pub fn type_landed_by(schema: &InstanceSchema, name: &str) -> TypeName {
+    match type_name_in(schema, name) {
+        TypeName::Unknown => schema.collections.get(name).map_or(TypeName::Unknown, |collection| TypeName::Stands(collection.target.clone())),
+        named => named,
     }
 }
 

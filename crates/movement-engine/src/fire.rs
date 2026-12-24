@@ -1146,7 +1146,6 @@ mod tests {
             position: position.clone(),
             surface: Js::Undefined,
             read: read.clone(),
-            address: None,
         }));
         let landed = Landed::new(position.to_js(), None, read);
         landed.waits.borrow_mut().insert("Deals".into(), "wait-1".into());

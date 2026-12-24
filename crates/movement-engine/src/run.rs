@@ -468,9 +468,6 @@ pub(crate) struct Source {
     pub(crate) surface: Js,
     /// The source as a graph a block head walks (crate::traverse).
     pub(crate) read: Rc<crate::traverse::Read>,
-    /// The typed event's canonical address (`sourceEventAddress`), which an
-    /// `IS` test of the event compares (crate::is_test).
-    pub(crate) address: Option<EventAddress>,
 }
 
 pub use crate::address::Address;
@@ -1618,8 +1615,7 @@ impl Run<'_> {
             None if event_text(&self.event, "triggerType").as_deref() == Some("mutation") => type_ref.position.clone(),
             None => None,
         };
-        let address = None;
-        let position = seed_event_position(&self.event, &instance.adapter_slug, root_surface_type, address.as_ref())?;
+        let position = seed_event_position(&self.event, &instance.adapter_slug, root_surface_type)?;
         let surface = restamp(&position, position.record_type.clone().or_else(|| type_ref.position.clone()), &adapter_type).to_js();
         let read = Rc::new(crate::traverse::Read::of_resolved(&resolved, handle.clone(), instance.clone(), type_ref.position.clone()));
         *self.source.borrow_mut() = Some(Rc::new(Source {
@@ -1629,7 +1625,6 @@ impl Run<'_> {
             position,
             surface,
             read,
-            address,
         }));
         self.recorder.knows_event(self.event_record()?);
         Ok(())
@@ -2243,7 +2238,10 @@ impl Run<'_> {
                     Ok(true)
                 }
                 MovementCondition::Expr { expr } => Ok(self.evaluate(expr, scope, slot).await?.value.truthy()),
-                MovementCondition::IsTest { subject_raw, type_ } => self.is_test(subject_raw, type_, scope).await.map_err(Stop::Thrown),
+                MovementCondition::IsTest { subject_raw, type_ } => {
+                    let span = env::js_of_json(&serde_json::to_value(slot.span).expect("a span is JSON"));
+                    self.is_test(subject_raw, type_, scope, &span).await.map_err(Stop::Thrown)
+                }
             }
         })
     }
@@ -3097,32 +3095,8 @@ fn event_get(value: &Js, key: &str) -> Js {
     }
 }
 
-/// An event's canonical narrowed address (`EventAddress`).
-#[derive(Debug, Clone, PartialEq)]
-pub struct EventAddress {
-    pub event: String,
-    /// Insertion order, as the TypeScript fills it.
-    pub narrowing: Vec<(String, String)>,
-}
-
-/// `eventAddressKey`: the bare event name, or `JSON.stringify([event,
-/// pins])` with the pins sorted by key.
-pub fn event_address_key(address: &EventAddress) -> String {
-    let mut pins = address.narrowing.clone();
-    if pins.is_empty() {
-        return address.event.clone();
-    }
-    pins.sort_by(|(a, _), (b, _)| a.cmp(b));
-    json!([address.event, pins]).to_string()
-}
-
 /// `seedEventPosition`.
-fn seed_event_position(
-    event: &Js,
-    source_adapter_slug: &str,
-    surface_type: Option<String>,
-    event_address: Option<&EventAddress>,
-) -> Result<Position, Failure> {
+fn seed_event_position(event: &Js, source_adapter_slug: &str, surface_type: Option<String>) -> Result<Position, Failure> {
     let adapter_type = event_text(event, "adapterType").unwrap_or_default();
     let payload = event_get(event, "payload");
     let external_id = match event_get(&event_get(event, "externalRecordRef"), "externalId") {
@@ -3131,13 +3105,6 @@ fn seed_event_position(
     };
     match event_text(event, "triggerType").as_deref() {
         Some("webhook" | "poll") => {
-            if let Some(address) = event_address {
-                let key = Some(event_address_key(address));
-                if let Some(id) = external_id.as_ref().filter(|_| surface_type.as_deref() == Some(address.event.as_str())) {
-                    return Ok(Position::stable(&adapter_type, key, id.to_js_string(), payload));
-                }
-                return Ok(Position::unstable(&adapter_type, key, payload));
-            }
             let root_record_type = event_text(event, "rootRecordType").filter(|t| !t.is_empty());
             if let (Some(root), Some(id)) = (&root_record_type, external_id.as_ref().filter(|id| id.truthy())) {
                 return Ok(Position::stable(&adapter_type, Some(surface_type.unwrap_or_else(|| root.clone())), id.to_js_string(), payload));
@@ -3292,7 +3259,6 @@ mod tests {
                     position: Position::unstable("acme_crm", None, Js::Undefined),
                     surface: Js::Undefined,
                     read,
-                    address: None,
                 }));
                 run.event = env::object_of(vec![("triggerType", Js::str("arrival")), ("arrival", env::object_of(vec![("edge", Js::str("Company")), ("landing", landing)]))]);
                 match run.trigger_binding() {
@@ -4678,17 +4644,6 @@ mod tests {
             let (_, seen) = dated_run(source, copy(edges));
             assert_eq!(seen[1], "adapters.resolve");
         }
-    }
-
-    #[test]
-    fn an_event_address_keys_by_its_sorted_pins() {
-        let bare = EventAddress { event: "Message".into(), narrowing: vec![] };
-        assert_eq!(event_address_key(&bare), "Message");
-        let pinned = EventAddress {
-            event: "Record Change".into(),
-            narrowing: vec![("table".into(), "tblDeals".into()), ("base".into(), "app1".into())],
-        };
-        assert_eq!(event_address_key(&pinned), r#"["Record Change",[["base","app1"],["table","tblDeals"]]]"#);
     }
 }
 
