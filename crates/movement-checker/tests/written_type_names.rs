@@ -146,3 +146,42 @@ fn an_is_test_reads_its_written_name_once() {
     let found = checked(positions, "function score(r: <pipeline-[:Base]->>) {\n  if (r is <pipeline-[:`Old Deals`]->>) {\n    return 1\n  }\n  return 0\n}\n");
     assert_eq!(codes(&found), CLEAN, "{found:#?}");
 }
+
+/// `Ops`' `Tables` edge lands on its own `Deals` or its `Contacts`; its
+/// `Mixed` edge on either base's `Deals`. `Pipeline Tracker` holds a
+/// second `Deals`.
+fn ops_tables() -> CatalogSnapshot {
+    let positions = r#"
+      "appP":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblA"}},"displayName":"Pipeline Tracker"},
+      "appO":{"properties":{"Name":"text"},"edges":{
+        "Tables":{"target":"opsTables","polymorphic":true,"writable":true},
+        "Mixed":{"target":"mixed","polymorphic":true,"writable":true}},"displayName":"Ops"},
+      "tblA":{"properties":{"Stage":"text"},"edges":{},"displayName":"Deals"},
+      "tblB":{"properties":{"Amount":"text"},"edges":{},"displayName":"Deals"},
+      "tblC":{"properties":{"Email":"text"},"edges":{},"displayName":"Contacts"}"#;
+    let root = |field: &str| format!(r#"{{"fields":{{"{field}":"text"}},"requiredFields":[],"resultShape":{{"externalId":"text"}}}}"#);
+    let rest = format!(
+        r#""unions":{{"opsTables":["tblB","tblC"],"mixed":["tblA","tblB"]}},"writableRoots":{{"tblA":{},"tblB":{},"tblC":{}}}"#,
+        root("Stage"),
+        root("Amount"),
+        root("Email")
+    );
+    catalog_with(positions, &rest)
+}
+
+/// A write's explicit type names one of the edge's own targets: it is read
+/// among them, not among everything the connection holds.
+#[test]
+fn a_written_type_on_an_edge_is_read_among_the_edges_targets() {
+    let wrote = |body: &str| checked_against(&ops_tables(), &format!("function add(ops: <pipeline-[:Ops]->>) {{\n  {body}\n  return 1\n}}\n"));
+    let deals = wrote("write ops-[:Tables]-><Deals> { Amount: \"1\" }");
+    assert_eq!(codes(&deals), CLEAN, "the one Deals the edge lands on: {deals:#?}");
+    let another = wrote("write ops-[:Tables]-><Deals> { Stage: \"Won\" }");
+    assert!(!codes(&another).is_empty(), "the write is handed Ops' Deals, which has no Stage: {another:#?}");
+    let contacts = wrote("write ops-[:Tables]-><Contacts> { Email: \"a@b.c\" }");
+    assert_eq!(codes(&contacts), CLEAN, "{contacts:#?}");
+    let both = wrote("write ops-[:Mixed]-><Deals> { Amount: \"1\" }");
+    assert_eq!(codes(&both), ["MOV_TYPE_NAME_AMBIGUOUS"], "two of the edge's targets show the name: {both:#?}");
+    let none = wrote("write ops-[:Tables]-><Leads> { Amount: \"1\" }");
+    assert_eq!(codes(&none), ["MOV_LINKED_TYPE_MISMATCH"], "{none:#?}");
+}
