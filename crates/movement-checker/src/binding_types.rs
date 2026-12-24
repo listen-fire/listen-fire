@@ -722,9 +722,7 @@ impl Checker<'_> {
             Some(Ty::Record(Some(p))) => Some((**p).clone()),
             _ => None,
         });
-        let Some(start) = start else { return (None, Vec::new()) };
-        let probe = format!("{}{}.`__movement_head_probe__`", crate::families::names::spell_name(walk.graph), walk.hops);
-        let Ok(Expression::Traverse { steps, .. }) = crate::slots::expression_of_text(&probe) else { return (None, Vec::new()) };
+        let (Some(start), Some(steps)) = (start, walk.steps()) else { return (None, Vec::new()) };
         let env = self.typing_env(scope);
         let mut typing = Typing::new(&env, walk.span);
         typing.address = true;
@@ -879,6 +877,15 @@ pub(crate) struct WrittenWalk<'a> {
 impl<'a> WrittenWalk<'a> {
     pub fn of(reference: &'a TypeRef) -> WrittenWalk<'a> {
         WrittenWalk { graph: &reference.graph, hops: reference.hops_raw.as_deref().unwrap_or(""), span: reference.span }
+    }
+
+    /// The hops as a body's walk from the same name lowers them.
+    pub fn steps(&self) -> Option<Vec<TraversalStep>> {
+        let probe = format!("{}{}.`__movement_head_probe__`", crate::families::names::spell_name(self.graph), self.hops);
+        match crate::slots::expression_of_text(&probe) {
+            Ok(Expression::Traverse { steps, .. }) => Some(steps),
+            _ => None,
+        }
     }
 }
 

@@ -544,6 +544,26 @@ impl Checker<'_> {
         self.report(codes::LISTEN_UNWATCHABLE, message, path.span);
     }
 
+    /// Why a type written as a walk cannot be fixed when the program is
+    /// checked: a WHERE of its hops reads what a listen's WHERE may not, a
+    /// name that is neither one of its hops nor a literal, or a call whose
+    /// answer could change.
+    pub(crate) fn type_where_foreign(&self, steps: &[EdgeStep], scope: ScopeId) -> Option<String> {
+        let mut aliases: Vec<&str> = Vec::new();
+        for step in steps {
+            aliases.extend(step.alias.as_deref());
+            let Some(filter) = step.expression_filter.as_deref() else { continue };
+            let lead = "a type is fixed when the program is checked, so its WHERE compares its hops' fields with literals";
+            if let Some(foreign) = self.foreign_read(filter, &aliases, scope) {
+                return Some(match foreign {
+                    Foreign::Read(name) => format!("{lead} — '{name}' is neither"),
+                    Foreign::Call { name, why } => format!("{lead} — '{name}' {why}"),
+                });
+            }
+        }
+        None
+    }
+
     /// A name `filter` reads that is neither one of `aliases` nor a field of
     /// the record its hop lands on, a construct only a run can evaluate, or
     /// a call whose answer could change for the same arguments.

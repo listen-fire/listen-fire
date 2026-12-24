@@ -2305,6 +2305,15 @@ impl crate::checker::Checker<'_> {
     /// it is refused, once, and the record it lands on. A walk that lands on
     /// no record and says nothing is refused here, never left untyped.
     pub(crate) fn report_written_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId) -> Option<Position> {
+        let edges: Vec<EdgeStep> = walk.steps().unwrap_or_default().into_iter().filter_map(|step| match step {
+            TraversalStep::Edge(edge) => Some(edge),
+            _ => None,
+        }).collect();
+        // What the walk would say after is only the WHERE's undecided selection.
+        if let Some(message) = self.type_where_foreign(&edges, scope) {
+            self.report(codes::TYPE_WHERE_NOT_LITERAL, message, walk.span);
+            return None;
+        }
         let (landed, diagnostics) = self.walked_type(walk, scope);
         let refused = diagnostics.iter().any(Diagnostic::is_error);
         self.push_typed(diagnostics);

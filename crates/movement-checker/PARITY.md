@@ -261,6 +261,7 @@ A code is at parity when every diagnostic of it on the corpus is matched exactly
 | MOV_TRAVERSE_UNKNOWN_EDGE | walks | 200 | 200 | 0 | 0 | 0 | yes |
 | MOV_TYPE_NAME_AMBIGUOUS | walks, nodes, writes (added in 0.18.2, after the harness last ran: the TypeScript checker has no such code) | — | — | — | — | — | — |
 | MOV_TYPE_TOO_LARGE | calls | 12 | 12 | 0 | 0 | 0 | yes |
+| MOV_TYPE_WHERE_NOT_LITERAL | walks (added in 0.18.2, after the harness last ran: the TypeScript checker has no such code) | — | — | — | — | — | — |
 | MOV_UNDESCRIBED_POSITION | walks | 12 | 12 | 0 | 0 | 0 | yes |
 | MOV_UNIQUE_CONJUNCT_NEEDS_WHERE | writes | 44 | 44 | 0 | 0 | 0 | yes |
 | MOV_UNIQUE_FUZZY_UNSUPPORTED | writes | 25 | 25 | 0 | 0 | 0 | yes |
