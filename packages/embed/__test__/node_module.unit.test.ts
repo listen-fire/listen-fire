@@ -418,4 +418,30 @@ describe('what a start checks before anything runs, refused with the tool\'s cod
     ));
 
   test('a node older than the range admits', () => refusedWith('NODE_MODULE_NODE_MISSING', { engines: '>=99' }));
+
+  test('a module that declares files, which a Node product does not yet carry to it', () =>
+    refusedWith(
+      'NODE_MODULE_NOT_SERVED',
+      { installEntry: `${ADAPTER}capabilities: [files]\n` },
+      '@acme/crm declares files (lf.capabilities), which @listen-fire/embed does not yet serve to a Node module it starts. It was not started.',
+    ));
+});
+
+test('a module whose manifest declares periodic tasks is refused at its start, and its process is stopped', async () => {
+  const at = nodeProject({ installEntry: '', startFile: '' });
+  const pidFile = join(at.scratch, 'pid');
+  nodeProject({ project: at, installEntry: crmEntry(join(at.scratch, 'crm.json'), '  ACME_CRM_PERIODIC: sweep\n'), startFile: crmStart(pidFile) });
+  await expect(start({ project: at.project, name: '@acme/crm' })).rejects.toMatchObject({
+    code: 'NODE_MODULE_NOT_SERVED',
+    message: '@acme/crm declares periodic tasks (periodic: sweep), which @listen-fire/embed does not yet serve to a Node module it starts. It was not started. (NODE_MODULE_NOT_SERVED)',
+  });
+  expect(gone(pidIn(pidFile))).toBe(true);
+});
+
+test('a call deadline that cannot be waited is refused before anything runs', async () => {
+  const at = nodeProject({ installEntry: '', startFile: '' });
+  const ran = join(at.scratch, 'ran');
+  nodeProject({ project: at, installEntry: crmEntry(join(at.scratch, 'crm.json')), startFile: `require('node:fs').writeFileSync(${JSON.stringify(ran)}, 'ran');` });
+  await expect(start({ project: at.project, name: '@acme/crm', callDeadlineMs: 0 })).rejects.toThrow('callDeadlineMs must be a whole number of milliseconds from 1 to 2147483647; this is 0');
+  expect(existsSync(ran)).toBe(false);
 });

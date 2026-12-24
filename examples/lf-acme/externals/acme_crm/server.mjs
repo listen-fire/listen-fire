@@ -63,6 +63,8 @@ const borrowAfterMs = Number(process.env.ACME_CRM_BORROW_AFTER_MS ?? 0);
 // With ACME_CRM_SETTINGS (a JSON list of setting declarations), the manifest declares them, and each write keeps
 // the `settings` its call carried (`state.settingsSent`).
 const declaredSettings = process.env.ACME_CRM_SETTINGS === undefined ? undefined : JSON.parse(process.env.ACME_CRM_SETTINGS);
+// With ACME_CRM_PERIODIC (a task name), the manifest declares one periodic task of that name, run hourly.
+const periodicTask = process.env.ACME_CRM_PERIODIC;
 
 const COMPANY = 'Company';
 const NOTE = 'Note';
@@ -245,10 +247,12 @@ const METHODS = {
     adapterType,
     supportedTriggers: ['webhook'],
     runtimeCapabilities: { traversal: { incoming: false, edgeProperties: false }, resources: false },
-    methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),
+    methods: Object.keys(METHODS).filter((m) => m !== 'manifest' && (m !== 'runPeriodic' || periodicTask !== undefined)),
+    ...(periodicTask !== undefined ? { periodic: [{ name: periodicTask, intervalSeconds: 3600 }] } : {}),
     ...(holdMs > 0 ? { hostLimits: true, limits: [{ scope: 'module', concurrent: 1 }] } : {}),
     ...(declaredSettings !== undefined ? { settings: declaredSettings } : {}),
   }),
+  runPeriodic: () => ({}),
   listEntryPoints: () => [
     {
       typeId: COMPANY,
