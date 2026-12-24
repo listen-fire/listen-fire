@@ -36,7 +36,7 @@ const SCHEDULE = { ...UNNAMED, owned: { name: 'Cron' } };
 describe('introspectAdapter', () => {
   it('reads an owned scalar the adapter names', async () => {
     const { schema } = await introspectAdapter(cron({}, [SCHEDULE]), MANIFEST);
-    expect(schema.positions.Tick?.properties.Schedule).toEqual({ kind: 'owned', name: 'Cron', owner: 'cron' });
+    expect(schema.positions.tick?.properties.Schedule).toEqual({ kind: 'owned', name: 'Cron', owner: 'cron' });
   });
 
   it('refuses an owned field that names no scalar, naming the field', async () => {
@@ -48,7 +48,7 @@ describe('introspectAdapter', () => {
   it('reads a record a field holds as the record of its type, named as the schema knows it', async () => {
     const held = { fieldId: 'last', displayName: 'Last', kind: 'record', record: { typeId: 'tick' }, mayBeAbsent: true, writable: false, required: false };
     const { schema } = await introspectAdapter(cron({}, [SCHEDULE, held]), MANIFEST);
-    expect(schema.positions.Tick?.properties.Last).toEqual({ kind: 'maybeAbsent', of: { kind: 'record', position: { kind: 'position', position: 'Tick' } } });
+    expect(schema.positions.tick?.properties.Last).toEqual({ kind: 'maybeAbsent', of: { kind: 'record', position: { kind: 'position', position: 'tick' } } });
   });
 
   it('refuses a record field that names no type, naming the field', async () => {
@@ -62,5 +62,23 @@ describe('introspectAdapter', () => {
     await expect(introspectAdapter(cron({ delivery: 'pushed' }, [SCHEDULE]), MANIFEST)).rejects.toThrow(
       `cron lists 'tick': 'Ticks' declares delivery "pushed", which is none of 'connection', 'scope' or 'polled'`,
     );
+  });
+
+  it('refuses two different types listed under one id, in the words of the tool, and reads one type listed twice as one', async () => {
+    const listing = (second: object): Adapter => {
+      const adapter = cron({}, [SCHEDULE]);
+      const first = { typeId: 'tick', displayName: 'Tick', collectionName: 'Ticks', writable: false, readable: false, listenable: true };
+      return { ...adapter, listEntryPoints: async () => JSON.parse(JSON.stringify([first, { ...first, ...second }])) };
+    };
+    await expect(introspectAdapter(listing({ displayName: 'Beat' }), MANIFEST)).rejects.toThrow(
+      "cron lists two different types under the id 'tick' ('Tick' and 'Beat'): give each type its own id",
+    );
+    const { schema } = await introspectAdapter(listing({}), MANIFEST);
+    expect(Object.keys(schema.positions)).toEqual(['tick']);
+    const reordered = cron({}, [SCHEDULE]);
+    const entries = await reordered.listEntryPoints();
+    const [first] = entries;
+    const backwards = Object.fromEntries(Object.entries(first ?? {}).reverse());
+    await expect(introspectAdapter({ ...reordered, listEntryPoints: async () => [...entries, JSON.parse(JSON.stringify(backwards))] }, MANIFEST)).resolves.toBeDefined();
   });
 });
