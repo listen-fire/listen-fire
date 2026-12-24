@@ -349,3 +349,21 @@ fn a_type_only_written_to_is_named_by_what_it_shows_among_every_type() {
     let both = borrowed(shown_twice, &format!(r#""Wins":{}"#, root("Amount")), "Wins");
     assert_eq!(codes(&both), ["MOV_TYPE_NAME_AMBIGUOUS"], "{both:#?}");
 }
+
+/// An `IS` on a name no type shows is refused once: the text names nothing
+/// after, so a key written out is never read as the type it keys.
+#[test]
+fn an_is_test_on_a_name_no_type_shows_names_nothing_after_its_refusal() {
+    let found = checked_against(
+        &ops_tables(),
+        "function score(r: <pipeline-[:Contacts]->>) {\n  if (r is <pipeline-[:tblA]->>) {\n    return 1\n  }\n  return 0\n}\n",
+    );
+    assert_eq!(codes(&found), ["MOV_UNKNOWN_POSITION"], "{found:#?}");
+    // A union subject is not narrowed to the type the key keys: its arm reads only what every member offers.
+    let narrowed = checked_against(
+        &ops_tables(),
+        "function score(r: <pipeline-[:opsTables]->>) {\n  if (r is <pipeline-[:tblB]->>) {\n    return r.Amount\n  }\n  return \"\"\n}\n",
+    );
+    assert_eq!(codes(&narrowed)[0], "MOV_UNKNOWN_POSITION", "{narrowed:#?}");
+    assert!(narrowed.iter().any(|d| d.message.contains("Amount")), "the arm still holds a Deals or a Contacts: {narrowed:#?}");
+}
