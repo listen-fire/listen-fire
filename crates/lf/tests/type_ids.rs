@@ -1,0 +1,177 @@
+//! Types keyed by the module's own id, through `listen-fire check`, against
+//! modules answered by hand over the wire so each call can be counted per
+//! connection. `crm` hands over two bases: `Pipeline` holds a `Deals` table
+//! (`tblD1`), `Ops` a `Note` table (`tblN`). `money` holds a `Ledger`.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+
+/// The retired ceiling: a child process never inherits it, since a host that sets it refuses every run.
+const RETIRED_CEILING: &str = "REMOTE_ADAPTER_MAX_CALLS_PER_RUN";
+
+/// Each call a module was asked, by method, in the order asked.
+type Calls = Arc<Mutex<Vec<String>>>;
+
+/// A module on a loopback port of its own thread, answering each call with
+/// `answer` (a `null` result where it has nothing); its port.
+fn serve(calls: Calls, answer: fn(&str, &Value) -> Value) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            let mut body = vec![0; length];
+            if reader.read_exact(&mut body).is_err() {
+                continue;
+            }
+            let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            let method = request["method"].as_str().unwrap_or_default().to_string();
+            calls.lock().unwrap().push(method.clone());
+            let reply = json!({ "ok": true, "result": answer(&method, &request["params"]) }).to_string();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
+        }
+    });
+    port
+}
+
+fn manifest(adapter_type: &str) -> Value {
+    json!({
+        "protocolVersion": 2,
+        "adapterType": adapter_type,
+        "supportedTriggers": [],
+        "runtimeCapabilities": { "traversal": { "incoming": false, "edgeProperties": false }, "resources": false },
+        "methods": ["manifest", "listEntryPoints", "describe", "edgesFrom", "getFieldValue", "getRelated"],
+        "credentials": [],
+    })
+}
+
+fn field(name: &str) -> Value {
+    json!({ "fieldId": name, "displayName": name, "kind": "string", "writable": false, "required": false })
+}
+
+fn position(record_type: &str, record_id: &str, data: Value) -> Value {
+    json!({ "adapterType": "crm", "recordType": record_type, "identity": { "kind": "stable", "recordId": record_id, "data": data } })
+}
+
+/// A table keyed by its own id, which differs from the name it shows.
+fn table(type_id: &str, name: &str, shown_field: &str) -> Value {
+    json!({ "typeId": type_id, "displayName": name, "fields": [field(shown_field)], "references": [] })
+}
+
+/// A base's hop: its one table, keyed by the table's id.
+fn base(type_id: &str, table_id: &str, table_name: &str) -> Value {
+    json!({
+        "descriptor": { "typeId": type_id, "displayName": type_id, "fields": [field("Name")], "references": [{ "fieldId": table_id, "name": table_name, "targetTypeId": table_id, "cardinality": "many", "readable": true, "writable": false }] },
+        "targetPositions": { table_id: position("Table", table_id, json!({ "Name": table_name })) },
+    })
+}
+
+fn crm(method: &str, params: &Value) -> Value {
+    let base_type = json!({ "typeId": "Base", "displayName": "Base", "fields": [field("Name")], "references": [] });
+    match method {
+        "manifest" => manifest("crm"),
+        "listEntryPoints" => json!([{ "typeId": "Base", "displayName": "Base", "collectionName": "Bases", "readable": true, "writable": false }]),
+        "describe" if params["typeId"] == "Base" => base_type,
+        "edgesFrom" => {
+            let at = &params["position"];
+            match (at["recordType"].as_str(), at["identity"]["recordId"].as_str()) {
+                (Some("meta"), _) => json!({
+                    "descriptor": { "typeId": "meta", "displayName": "meta", "fields": [], "references": [{ "fieldId": "Bases", "name": "Bases", "targetTypeId": "Base", "cardinality": "many", "readable": true, "writable": false }] },
+                    "targetPositions": { "b1": position("Base", "b1", json!({ "Name": "Pipeline" })), "b2": position("Base", "b2", json!({ "Name": "Ops" })) },
+                }),
+                (Some("Base"), Some("b1")) => base("Base — Pipeline", "tblD1", "Deals"),
+                (Some("Base"), Some("b2")) => base("Base — Ops", "tblN", "Note"),
+                (Some("Table"), Some("tblD1")) => json!({ "descriptor": table("tblD1", "Deals", "Stage") }),
+                (Some("Table"), Some("tblN")) => json!({ "descriptor": table("tblN", "Note", "Text") }),
+                _ => Value::Null,
+            }
+        }
+        _ => Value::Null,
+    }
+}
+
+fn money(method: &str, params: &Value) -> Value {
+    match method {
+        "manifest" => manifest("money"),
+        "listEntryPoints" => json!([{ "typeId": "Ledger", "displayName": "Ledger", "collectionName": "Ledgers", "readable": true, "writable": false }]),
+        "describe" if params["typeId"] == "Ledger" => json!({ "typeId": "Ledger", "displayName": "Ledger", "fields": [field("Total")], "references": [] }),
+        _ => Value::Null,
+    }
+}
+
+/// A module that lists two different types under the id `tblA`.
+fn twice(method: &str, params: &Value) -> Value {
+    match method {
+        "manifest" => manifest("crm"),
+        "listEntryPoints" => json!([
+            { "typeId": "tblA", "displayName": "Deals", "collectionName": "Deals", "readable": true, "writable": false },
+            { "typeId": "tblA", "displayName": "Leads", "collectionName": "Leads", "readable": true, "writable": false },
+        ]),
+        "describe" if params["typeId"] == "tblA" => table("tblA", "Deals", "Stage"),
+        _ => Value::Null,
+    }
+}
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new(label: &str, externals: &[(&str, u16)], movement: &str) -> Project {
+        let root = std::env::temp_dir().join(format!("lf-type-ids-{label}-{}", std::process::id()));
+        std::fs::remove_dir_all(&root).ok();
+        assert!(Command::new(env!("CARGO_BIN_EXE_listen-fire")).arg("init").arg(&root).output().unwrap().status.success());
+        std::fs::remove_file(root.join("movements/hello.mvt")).unwrap();
+        for (name, port) in externals {
+            std::fs::create_dir_all(root.join(format!("externals/{name}"))).unwrap();
+            std::fs::write(root.join(format!("externals/{name}/lf-external.yaml")), format!("name: {name}\nkind: adapter\nprotocol: 2\nurl: http://127.0.0.1:{port}/{name}\n")).unwrap();
+        }
+        std::fs::write(root.join("movements/m.mvt"), movement).unwrap();
+        Project(root)
+    }
+
+    fn check(&self) -> (i32, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).arg("check").current_dir(&self.0).env_remove(RETIRED_CEILING).output().unwrap();
+        (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+fn counted(calls: &Calls) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for method in calls.lock().unwrap().drain(..) {
+        *counts.entry(method).or_insert(0) += 1;
+    }
+    counts
+}
+
+#[test]
+fn a_module_that_lists_two_types_under_one_id_is_refused_where_it_is_described() {
+    let port = serve(Calls::default(), twice);
+    let project = Project::new("twice", &[("crm", port)], "import { crm } from adapters\n\nc = connect crm\n\nfunction score(d: <c-[:Deals]->>) {\n  return d.Stage\n}\n");
+    let (code, checked) = project.check();
+    assert_ne!(code, 0, "{checked}");
+    assert!(checked.contains("lists two different types under the id 'tblA' ('Deals' and 'Leads'): give each type its own id"), "{checked}");
+}
