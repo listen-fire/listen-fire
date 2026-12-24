@@ -2216,6 +2216,10 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   `--setting <name>=<value>`. Read an absent one as your default. A person
   changes or removes one later by connecting again with the same flag
   (`--setting <name>=` removes it). Put the default in the label, as `listen-fire modules show` prints the label.
+  A Node product that starts a module with `startInstalledNodeModule` sends each
+  connection's settings, the `constructionArgs` its `moduleHost` answers for the
+  connection, on every request, after refusing by name a setting the module
+  does not declare, a setting it needs that is not given, and a value that is not text.
   `address` is `{ "defaultPort": 5432 }`. It marks a setting whose value is a
   URL. A module that fills a role is lent connections to the URL's host and port, or to `defaultPort` when the URL names
   none; no other module is lent one ([which addresses](lent-connection.md#which-addresses)). A setting named
@@ -2702,7 +2706,10 @@ A core slot may let listen-fire hear of a change instead of asking on a timer. T
   600000 ms). Past it the call fails as a server that could not be reached
   does: `Remote adapter at <url> did not answer "<method>" within 600s`,
   followed by the setting that allows longer. A Node product sets fetch's own
-  limits on headers and body aside, so the deadline is the one limit. A call is never retried in place, and the
+  limits on headers and body aside, so the deadline is the one limit. A call
+  fetch itself fails (nothing answered, or the connection ended before the
+  answer did) fails as `Remote adapter at <url> could not be reached for
+  method "<method>": <why>` in both. A call is never retried in place, and the
   `retryable` flag is not yet acted on: a failed call fails the automation
   run that made it (an install's `manifest` call fails the install). The
   hosted platform does set timeouts: it gives up on a `manifest` read after
