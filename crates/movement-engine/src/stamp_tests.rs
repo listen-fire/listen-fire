@@ -249,7 +249,7 @@ fn a_run_parked_with_a_deals_handle_resumes_and_finds_its_type() {
     let before = catalog(&[deals("Deals", None)], "Deals");
     let parked = run(&before, "Deals", body, None);
     let state = parked.parked.unwrap_or_else(|| panic!("no timer park committed: {}", parked.done));
-    assert!(state.to_string().contains(r#"["targetType","Deals"]"#),"the park holds the handle's type by its name: {state}");
+    assert!(state.to_string().contains(r#"["targetType","Deals"]"#), "the park holds the handle's type by its name: {state}");
     let after = catalog(&[deals("tblA", Some("Deals"))], "tblA");
     let resumed = run(&after, "tblA", body, Some(&state));
     assert!(resumed.completed(), "{}", resumed.done);
