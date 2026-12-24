@@ -163,12 +163,14 @@ fn sweep_shared_names(source: &str, rewritten: &CatalogSnapshot, options: CheckO
             {
                 found.shared_suggestions += 1;
                 if let Ok(applied) = crate::check_form_unswept(&applied, &shared, options) {
-                    // The same refusal is the same code saying the same from
-                    // where it started (an edit moves nothing before it); an
-                    // edit may bring a finding of that code the first one hid,
-                    // or leave another that reads alike elsewhere.
-                    let same = |d: &Diagnostic| d.code == diagnostic.code && d.message == diagnostic.message && d.span.start == diagnostic.span.start;
-                    if applied.iter().filter(|d| same(d)).count() >= checked.iter().filter(|d| same(d)).count() {
+                    // The same refusal stays: as many findings saying the same,
+                    // and one of them still where it started (an edit moves
+                    // nothing before it). An edit may bring a finding of that
+                    // code the first one hid, leave another that reads alike
+                    // elsewhere, or let one nested in it take its place.
+                    let alike = |d: &&Diagnostic| d.code == diagnostic.code && d.message == diagnostic.message;
+                    let stays = applied.iter().filter(alike).count() >= checked.iter().filter(alike).count();
+                    if stays && applied.iter().filter(alike).any(|d| d.span.start == diagnostic.span.start) {
                         found.failures.push(format!("SHARED '{name}' EDIT-SAME-REFUSAL {}: {} | fix: {fix}", diagnostic.code, diagnostic.message));
                     }
                     if !teaches_which && count(&codes(&applied), crate::codes::TYPE_NAME_AMBIGUOUS) > count(&counted, crate::codes::TYPE_NAME_AMBIGUOUS) {
