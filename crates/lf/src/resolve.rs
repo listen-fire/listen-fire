@@ -446,8 +446,8 @@ pub enum Opening {
 /// resolved now. The lines to print: failures, and each listen resolved
 /// only as listen-fire opens, said once.
 pub async fn open(session: &Session, set: &FileSet, opening: Opening) -> Result<Vec<String>, String> {
-    let mut lines = crate::carried_names::carry(&*session.store, &set.listens)?;
     let kept = watch_kept(session, set)?.states;
+    let mut lines = Vec::new();
     if opening == Opening::Kept {
         return Ok(lines);
     }
