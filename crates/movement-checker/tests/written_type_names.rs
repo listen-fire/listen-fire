@@ -13,11 +13,16 @@ use movement_parser::catalog::types::CatalogSnapshot;
 const PRELUDE: &str = "import { pipeline as pipeline_module } from adapters\npipeline = connect pipeline_module\n\n";
 
 fn catalog(positions: &str) -> CatalogSnapshot {
+    catalog_with(positions, r#""writableRoots":{}"#)
+}
+
+/// `rest`: the schema's members after its collections (unions, writable roots).
+fn catalog_with(positions: &str, rest: &str) -> CatalogSnapshot {
     CatalogSnapshot::load(&format!(
         r#"{{"adapters":{{"pipeline":{{"canFire":false,"constructionArgs":[],"schemas":{{"":{{"positions":{{
           "Base":{{"properties":{{"Name":"text"}},"edges":{{}}}},
           {positions}}},
-          "collections":{{"Bases":{{"target":"Base"}}}},"writableRoots":{{}}}}}}}}}},"credentials":{{}},"plugins":{{}}}}"#
+          "collections":{{"Bases":{{"target":"Base"}}}},{rest}}}}}}}}},"credentials":{{}},"plugins":{{}}}}"#
     ))
     .unwrap()
 }
@@ -35,9 +40,13 @@ const TWO_BASES: &str = r#"
   "tblB":{"properties":{"Amount":"text"},"edges":{},"displayName":"Deals"}"#;
 
 fn checked(positions: &str, body: &str) -> Vec<Diagnostic> {
+    checked_against(&catalog(positions), body)
+}
+
+fn checked_against(catalog: &CatalogSnapshot, body: &str) -> Vec<Diagnostic> {
     let source = format!("{PRELUDE}{body}");
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    check_source(&source, &catalog(positions), options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).collect()
+    check_source(&source, catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).collect()
 }
 
 fn codes(found: &[Diagnostic]) -> Vec<&str> {
@@ -100,4 +109,19 @@ fn a_name_written_alone_has_the_verdict_of_the_catalog_whatever_the_project_walk
     let with_b = codes(&checked(TWO_BASES, &format!("{a}\n{b}"))).iter().map(|c| c.to_string()).collect::<Vec<_>>();
     assert_eq!(alone, ["MOV_TYPE_NAME_AMBIGUOUS"]);
     assert_eq!(with_b, alone, "the other file's walk does not change what the name stands for");
+}
+
+/// One base's `Deals`, whose fields are enums, filed under its table id.
+const ONE_BASE_OF_ENUMS: &str = r#"
+  "Base \"Pipeline Tracker\"":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblA"}}},
+  "tblA":{"properties":{"Stage":{"kind":"enum","options":["Lead","Won"]},"action":{"kind":"enum","options":["created","deleted"]}},"edges":{},"displayName":"Deals"}"#;
+
+/// The values a written address pins are held against the enums of the
+/// type its name stands for, not of a type keyed by the name.
+#[test]
+fn the_values_a_written_address_pins_are_checked_against_the_type_the_name_stands_for() {
+    for pin in ["action == \"bogus\"", "Stage == \"Bogus\""] {
+        let found = checked(ONE_BASE_OF_ENUMS, &format!("function score(d: <pipeline-[:Deals WHERE {pin}]->>) {{\n  return d.Stage\n}}\n"));
+        assert_eq!(codes(&found), ["MOV_ENUM_UNKNOWN_VALUE"], "{pin}: {found:#?}");
+    }
 }
