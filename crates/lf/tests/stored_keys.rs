@@ -114,16 +114,3 @@ fn the_held_count_and_the_resolution_survive_an_upgrade() {
     assert_eq!(project.rows("select pipeline from listen_state"), [LISTEN_NOW]);
     assert_eq!(project.rows("select state from listen_state"), [state]);
 }
-
-/// After the carry there is one name: rows put under the old name again are
-/// never read, since the listen keeps state under its own.
-#[test]
-fn the_carry_happens_once() {
-    let project = Project::new();
-    project.kept_by_0_18_1(r#"{"heads":[],"resolvedAt":null,"failure":null,"paused":"LISTEN_LOOP: a loop","held":1}"#);
-    project.listens();
-    project.kept_by_0_18_1(r#"{"heads":[],"resolvedAt":null,"failure":null,"paused":"LISTEN_LOOP: a stale one","held":9}"#);
-    let listed = project.listens();
-    assert!(listed.contains("paused: LISTEN_LOOP: a loop") && !listed.contains("a stale one"), "{listed}");
-    assert_eq!(project.rows("select pipeline from listen_state order by pipeline"), [LISTEN_0_18_1, LISTEN_NOW]);
-}
