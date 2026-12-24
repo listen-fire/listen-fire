@@ -17,7 +17,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use movement_checker::types::position::{TypeName, type_name_in};
 use movement_parser::ast::follow_aliases;
+use movement_parser::catalog::types::InstanceSchema;
 use movement_parser::lowering::condition::IsType;
 use movement_parser::lowering::expression::{Expression, FilterOperator, LogicalOp, StaticValue, TraversalStep};
 
@@ -39,6 +41,17 @@ impl Run<'_> {
             return self.declared_node_test(name, &subject, shape, scope).await;
         }
         let graph_named = |instance: &str| matches!(&graph, Binding::Instance(i) if i.name == instance);
+        let schema = match &graph {
+            Binding::Instance(instance) => instance.schema.as_ref(),
+            _ => None,
+        };
+        // The two sides are read by different rules: the written name is
+        // program text, the type that shows it, as the checker reads it; the
+        // stamp is the module's, a key first.
+        let is_written = |stamp: &str| -> Result<bool, Failure> {
+            let Some(written) = type_.position.as_deref() else { return Ok(true) };
+            Ok(written_key(schema, written, &type_.graph)? == crate::stamp::stamp_key(schema, stamp)?)
+        };
         match subject {
             Binding::Event => {
                 let Some(source) = self.source.borrow().clone() else { return Ok(false) };
@@ -71,13 +84,13 @@ impl Run<'_> {
                     return Ok(true);
                 }
                 let Some(record_type) = &source.position.record_type else { return Err(undiscriminated(name, UNDISCRIMINATED_EVENT)) };
-                Ok(type_.position.as_deref() == Some(record_type.as_str()))
+                is_written(record_type)
             }
             Binding::Handle(handle) => {
                 if type_.hops_raw.is_some() || !graph_named(&handle.graph.name) {
                     return Ok(false);
                 }
-                Ok(type_.position.as_ref().is_none_or(|p| *p == handle.target_type))
+                is_written(&handle.target_type)
             }
             Binding::Landed(landed) => {
                 // An address names an event narrowing; a landed record is never one.
@@ -85,7 +98,7 @@ impl Run<'_> {
                     return Ok(false);
                 }
                 let Some(record_type) = crate::traverse::record_type(&landed.position()) else { return Err(undiscriminated(name, UNSTAMPED_LANDING)) };
-                Ok(type_.position.as_ref().is_none_or(|p| *p == record_type))
+                is_written(&record_type)
             }
             _ => Ok(false),
         }
@@ -310,6 +323,19 @@ impl Run<'_> {
             named.and_then(IsType::of_alias)
         })
         .unwrap_or_else(|_| type_.clone())
+    }
+}
+
+/// The key of the type an `IS` test names by `written`, by the checker's
+/// own rule for a written type name. A name no type stands for is compared
+/// as written, as it was before keys were ids.
+fn written_key(schema: Option<&InstanceSchema>, written: &str, graph: &str) -> Result<String, Failure> {
+    let Some(schema) = schema else { return Ok(written.to_string()) };
+    match type_name_in(schema, written) {
+        TypeName::Stands(key) => Ok(key),
+        TypeName::Unknown => Ok(written.to_string()),
+        // The check refuses the program first; a run handed it anyway stops.
+        TypeName::Ambiguous(ambiguity) => Err(Failure::engine("MOVENG_RUNTIME", ambiguity.message(schema, graph))),
     }
 }
 
