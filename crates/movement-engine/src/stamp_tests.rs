@@ -266,13 +266,13 @@ fn a_run_parked_with_a_deals_handle_resumes_and_finds_its_type() {
 }
 
 /// `crm0` where two types, `tblA` and `tblB`, show `Deals`.
-fn two_deals() -> Json {
+pub(super) fn two_deals() -> Json {
     catalog(&[deals("tblA", Some("Deals")), deals("tblB", Some("Deals"))], "tblA")
 }
 
 /// The run stopped with the stamp function's one message, naming the name
 /// and both types, and wrote nothing.
-fn stopped_naming_both(ran: &Ran) {
+pub(super) fn stopped_naming_both(ran: &Ran) {
     let failure = ran.failure();
     assert!(failure.contains("a record's type is 'Deals'") && failure.contains("'tblA'") && failure.contains("'tblB'"), "{}", ran.done);
     assert!(ran.sent("createRecord").is_empty(), "nothing is written: {}", ran.done);

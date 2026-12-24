@@ -83,6 +83,18 @@ fn an_else_after_the_test_sees_what_is_left() {
 }
 
 #[test]
+fn a_record_whose_stamp_two_types_show_stops_the_run_as_the_plain_test_does() {
+    // The test names its hop by a collection only `tblA` is held in, so what
+    // cannot be told is the record's stamp, never the written name.
+    let mut two_deals = crate::stamp_tests::two_deals();
+    two_deals["adapters"]["crm"]["schemas"][""]["collections"]["Ours"] = json!({ "target": "tblA" });
+    for tested in [":Ours", "x:Ours WHERE x.Name == \"Osprey\""] {
+        let body = format!("  if (c IS <crm0-[{tested}]->>) {{\n    write crm0-[:Notes]-> {{ Text: \"yes\" }}\n  }}\n");
+        crate::stamp_tests::stopped_naming_both(&run_given(&two_deals, "Deals", &body, Given::default()));
+    }
+}
+
+#[test]
 fn a_where_that_reads_a_name_the_function_holds_reads_it() {
     let body = "  wanted = \"Osprey\"\n  if (c IS <crm0-[x:Deal WHERE x.Name == wanted]->>) {\n    write c { Name: \"yes\" }\n  } else {\n    write c { Name: \"no\" }\n  }\n";
     let ran = ran(body, Given::default());
