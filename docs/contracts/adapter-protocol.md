@@ -2220,6 +2220,9 @@ it once for each new argument and keeps the answer (adapter protocol 2.10).
   connection's settings, the `constructionArgs` its `moduleHost` answers for the
   connection, on every request, after refusing by name a setting the module
   does not declare, a setting it needs that is not given, and a value that is not text.
+  Such a product refuses at the start a module that declares `files`, a poll or periodic tasks, naming what it
+  declares (`NODE_MODULE_NOT_SERVED`). It starts a module that declares a webhook (`inbound`) and does not yet serve
+  that webhook: no inbound request reaches the module, and its other calls work.
   `address` is `{ "defaultPort": 5432 }`. It marks a setting whose value is a
   URL. A module that fills a role is lent connections to the URL's host and port, or to `defaultPort` when the URL names
   none; no other module is lent one ([which addresses](lent-connection.md#which-addresses)). A setting named
