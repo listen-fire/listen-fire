@@ -29,13 +29,13 @@ struct Deals {
     value_names_no_type: bool,
     money_writable: bool,
     discriminated: bool,
+    /// The hidden `money` keyed by an id of its own, as a readable one is.
+    hidden_keyed: bool,
 }
 
 impl Deals {
-    /// The tool does not yet keep a type's key apart from its name, so the
-    /// hidden `money` is filed under its name.
     fn money_id(&self) -> &'static str {
-        if self.money_readable { "tblMoney" } else { "money" }
+        if self.money_readable || self.hidden_keyed { "tblMoney" } else { "money" }
     }
 }
 
@@ -208,6 +208,24 @@ fn a_type_held_only_by_a_record_field_is_named_and_listed_as_on_0_18_1() {
     assert_eq!(held.shown(), released.shown());
     let differ = answers_that_differ(&held, &released, &HIDDEN_TYPE_PROGRAMS, true);
     assert!(differ.is_empty(), "{}\n{}", differ.join("\n"), held.catalog());
+}
+
+/// The hidden type keyed by an id that is not its name: a value written to
+/// the field is still held to it, the type is still not nameable, and every
+/// program and the catalog's text say word for word what they say of one
+/// keyed by its name, so nothing shows the key.
+#[test]
+fn a_hidden_type_keyed_apart_from_its_name_is_held_and_named_as_one_keyed_by_its_name() {
+    let keyed = Project::new(serve(Deals { hidden_keyed: true, ..Deals::default() }));
+    let named = Project::new(serve(Deals::default()));
+    let none: Vec<String> = Vec::new();
+    assert_eq!(keyed.refused("Value: { amount: 7, currency: \"USD\" }"), none, "{}", keyed.catalog());
+    for refused in ["Value: 7", "Value: { amount: \"oops\", currency: \"USD\" }", "Value: { amount: 7 }"] {
+        assert_eq!(keyed.refused(refused), ["MOV_WRITE_FIELD_TYPE"], "{refused}: {}", keyed.catalog());
+    }
+    assert_eq!(keyed.shown(), named.shown());
+    let differ = answers_that_differ(&keyed, &named, &HIDDEN_TYPE_PROGRAMS, true);
+    assert!(differ.is_empty(), "{}\n{}", differ.join("\n"), keyed.catalog());
 }
 
 /// What a program says of a type nothing may name, each place a program
