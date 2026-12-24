@@ -75,6 +75,9 @@ enum Work {
     HeldLogs(oneshot::Sender<usize>),
     #[cfg(test)]
     Instances(oneshot::Sender<module_component::InstanceCount>),
+    /// Holds the thread until released, so every call sent meanwhile is taken, in the order sent, before any of them runs.
+    #[cfg(test)]
+    Hold(waiting::Receiver<()>),
 }
 
 /// A module that fills a role, compiled, on the thread that keeps it.
@@ -226,6 +229,22 @@ impl KeptModule {
         self.jobs.as_ref().unwrap().send(Work::Instances(counted)).map_err(drop).unwrap();
         count.await.unwrap()
     }
+
+    /// Holds the keeping thread until the answer is sent or dropped.
+    #[cfg(test)]
+    fn hold(&self) -> waiting::Sender<()> {
+        let (release, released) = waiting::channel();
+        self.jobs.as_ref().unwrap().send(Work::Hold(released)).map_err(drop).unwrap();
+        release
+    }
+
+    /// Sends a call and answers where its answer will come, so a test sends several in a known order.
+    #[cfg(test)]
+    fn sent(&self, envelope: String) -> waiting::Receiver<Result<String, ComponentError>> {
+        let (reply, answer) = waiting::channel();
+        self.send(Job { envelope, reply: Reply::Waiting(reply) });
+        answer
+    }
 }
 
 impl Drop for KeptModule {
@@ -319,6 +338,11 @@ fn keep(kept: Kept) {
                 #[cfg(test)]
                 Work::Instances(counted) => {
                     let _ = counted.send(module.instances());
+                    continue;
+                }
+                #[cfg(test)]
+                Work::Hold(released) => {
+                    let _ = released.recv();
                     continue;
                 }
             };
@@ -511,6 +535,9 @@ mod tests {
     /// The limiter's contract with a deadline short enough for a test to wait it out.
     static SHORT: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(1), calls_in_flight: None, calls_waiting: None };
 
+    /// `SHORT` with one place, so a second call waits its turn rather than going in flight beside the first.
+    static SHORT_ONE_PLACE: RoleContract = RoleContract { slot: Slot::Limiter, call_deadline: Duration::from_secs(1), calls_in_flight: Some(1), calls_waiting: None };
+
     fn asking(method: &str, params: &str) -> String {
         format!(r#"{{"protocolVersion":"2","method":"{method}","params":{params},"settings":{{}}}}"#)
     }
@@ -543,30 +570,25 @@ mod tests {
     }
 
     #[test]
-    fn a_spin_stops_at_the_deadline_and_a_call_sent_meanwhile_waits_for_that_then_fails_with_it() {
-        let kept = kept_with(&SHORT);
+    fn a_spin_stops_at_the_deadline_and_a_call_queued_behind_it_waits_for_that_then_fails_with_it() {
+        let kept = kept_with(&SHORT_ONE_PLACE);
         kept.call_blocking(asking("limiter.acquire", "{}")).unwrap();
-        let spinning = {
-            let kept = kept.clone();
-            std::thread::spawn(move || {
-                let started = Instant::now();
-                (kept.call_blocking(asking("probe.spin", "{}")), started.elapsed())
-            })
-        };
-        std::thread::sleep(Duration::from_millis(200));
-        let meanwhile = {
-            let kept = kept.clone();
-            std::thread::spawn(move || {
-                let started = Instant::now();
-                (kept.call_blocking(asking("probe.state", "{}")), started.elapsed())
-            })
-        };
-        let (spun, spun_after) = spinning.join().unwrap();
-        let (second, second_after) = meanwhile.join().unwrap();
+        // Both calls reach the instance before the guest starts. A call sent once the guest spins is taken by the
+        // keeping thread only when the thread gets a turn, which may come after the deadline: that call is then the
+        // next call, and a fresh instance answers it.
+        let release = kept.hold();
+        let spinning = kept.sent(asking("probe.spin", "{}"));
+        let queued = kept.sent(asking("probe.state", "{}"));
+        let started = Instant::now();
+        release.send(()).unwrap();
+        let spun = spinning.recv().unwrap();
+        let spun_after = started.elapsed();
+        let second = queued.recv().unwrap();
+        let second_after = started.elapsed();
         eprintln!("spin: {spun:?} after {spun_after:?}; second call: {second:?} after {second_after:?}");
         assert_eq!(spun.unwrap_err(), ComponentError::TimedOut(Duration::from_secs(1)));
         assert!(spun_after < Duration::from_secs(3), "stopped after {spun_after:?}");
-        assert_eq!(second, Err(ComponentError::NotSent("the module did not answer within 1s".into())), "the call sent while the guest spun was not answered by it, and is told it was never sent and why the instance ended");
+        assert_eq!(second, Err(ComponentError::NotSent("the module did not answer within 1s".into())), "the call queued behind the spin was not answered by it, and is told it was never sent and why the instance ended");
         assert!(second_after >= Duration::from_millis(500), "the second call was held until the instance was stopped: {second_after:?}");
         assert!(second_after < Duration::from_secs(3), "and then failed with it: {second_after:?}");
         assert_eq!(kept.call_blocking(asking("probe.state", "{}")).unwrap(), r#"{"ok":true,"result":{"grants":0,"opened":false}}"#, "a call after that gets a fresh instance");
