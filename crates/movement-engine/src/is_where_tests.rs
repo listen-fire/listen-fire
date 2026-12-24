@@ -124,7 +124,7 @@ fn decided_for(catalog: &Json, stamp: &str, tested: &str) -> Vec<Json> {
 fn a_record_of_each_member_of_the_union_a_hop_lands_on_is_of_it() {
     let parties = party_catalog(&["tblA", "note"]);
     for (stamp, shown) in [("tblA", "the Deal"), ("note", "the Note")] {
-        assert_eq!(decided_for(&parties, stamp, ":Parties"), [json!("yes")], "{shown}");
+        assert_eq!(decided_for(&parties, stamp, ":party"), [json!("yes")], "{shown}, by the union's name");
         assert_eq!(decided_for(&parties, stamp, "x:Parties WHERE x.Name == \"Osprey\""), [json!("yes")], "{shown}, its own fields satisfy the WHERE");
     }
 }
@@ -132,7 +132,7 @@ fn a_record_of_each_member_of_the_union_a_hop_lands_on_is_of_it() {
 #[test]
 fn a_record_of_a_type_outside_the_union_is_not_of_it() {
     let parties = party_catalog(&["note"]);
-    assert_eq!(decided_for(&parties, "tblA", ":Parties"), [json!("no")]);
+    assert_eq!(decided_for(&parties, "tblA", ":party"), [json!("no")]);
     assert_eq!(decided_for(&parties, "tblA", "x:Parties WHERE x.Name == \"Osprey\""), [json!("no")]);
 }
 
@@ -153,8 +153,8 @@ fn the_plain_test_by_the_unions_name_is_decided_as_by_its_hop() {
 fn a_record_of_a_member_of_a_union_of_unions_is_of_the_outer_one() {
     let mut parties = party_catalog(&["everyone"]);
     parties["adapters"]["crm"]["schemas"][""]["unions"]["everyone"] = json!(["tblA", "note"]);
-    assert_eq!(decided_for(&parties, "tblA", ":Parties"), [json!("yes")]);
-    assert_eq!(decided_for(&parties, "note", ":Parties"), [json!("yes")]);
+    assert_eq!(decided_for(&parties, "tblA", ":party"), [json!("yes")]);
+    assert_eq!(decided_for(&parties, "note", "x:Parties WHERE x.Name == \"Osprey\""), [json!("yes")]);
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn a_record_whose_stamp_two_types_show_stops_the_run_when_the_hop_lands_on_a_uni
     let schema = &mut two_deals["adapters"]["crm"]["schemas"][""];
     schema["unions"] = json!({ "party": ["tblA", "tblB"] });
     schema["collections"]["Parties"] = json!({ "target": "party" });
-    for tested in [":Parties", "x:Parties WHERE x.Name == \"Osprey\""] {
+    for tested in [":party", "x:Parties WHERE x.Name == \"Osprey\""] {
         let body = format!("  if (c IS <crm0-[{tested}]->>) {{\n    write crm0-[:Notes]-> {{ Text: \"yes\" }}\n  }}\n");
         crate::stamp_tests::stopped_naming_both(&run_given(&two_deals, "Deals", &body, Given::default()));
     }
