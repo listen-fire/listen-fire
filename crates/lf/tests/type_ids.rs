@@ -131,6 +131,43 @@ fn twice(method: &str, params: &Value) -> Value {
     }
 }
 
+/// `crm` as a module that gives each table the id that is its name: its
+/// bases `Pipeline` and `Archive` each hold a `Deals` keyed `Deals`, the
+/// pipeline's with `Stage`, the archive's with `archive_field`.
+fn one_id_twice(method: &str, params: &Value, archive_field: &str) -> Value {
+    let base = |table_id: &str| {
+        json!({
+            "descriptor": { "typeId": "Base", "displayName": "Base", "fields": [field("Name")], "references": [{ "fieldId": table_id, "name": "Deals", "targetTypeId": "Deals", "cardinality": "many", "readable": true, "writable": false }] },
+            "targetPositions": { table_id: position("Table", table_id, json!({ "Name": "Deals" })) },
+        })
+    };
+    match method {
+        "edgesFrom" => {
+            let at = &params["position"];
+            match (at["recordType"].as_str(), at["identity"]["recordId"].as_str()) {
+                (Some("meta"), _) => json!({
+                    "descriptor": { "typeId": "meta", "displayName": "meta", "fields": [], "references": [{ "fieldId": "Bases", "name": "Bases", "targetTypeId": "Base", "cardinality": "many", "readable": true, "writable": false }] },
+                    "targetPositions": { "b1": position("Base", "b1", json!({ "Name": "Pipeline" })), "b2": position("Base", "b2", json!({ "Name": "Archive" })) },
+                }),
+                (Some("Base"), Some("b1")) => base("tblP"),
+                (Some("Base"), Some("b2")) => base("tblA"),
+                (Some("Table"), Some("tblP")) => json!({ "descriptor": table("Deals", "Deals", "Stage") }),
+                (Some("Table"), Some("tblA")) => json!({ "descriptor": table("Deals", "Deals", archive_field) }),
+                _ => Value::Null,
+            }
+        }
+        _ => crm(method, params),
+    }
+}
+
+fn one_id_two_types(method: &str, params: &Value) -> Value {
+    one_id_twice(method, params, "Amount")
+}
+
+fn one_id_one_type(method: &str, params: &Value) -> Value {
+    one_id_twice(method, params, "Stage")
+}
+
 struct Project(PathBuf);
 
 impl Project {
@@ -176,7 +213,37 @@ fn a_module_that_lists_two_types_under_one_id_is_refused_where_it_is_described()
     assert!(checked.contains("lists two different types under the id 'tblA' ('Deals' and 'Leads'): give each type its own id"), "{checked}");
 }
 
-const HEADER: &str = "import { crm, money } from adapters\n\nc = connect crm\nm = connect money\n\nfunction total(g: <m-[:Ledgers]->>) {\n  return g.Total\n}\n\n";
+/// The review's C1. On 0.18.1 two members landing on `Deals` grafted
+/// neither, so the bare name was unknown and the checker refused it. Two
+/// tables under one id with different fields are never one type: the
+/// search among members refuses them as the catalog refuses two entries,
+/// naming the type, both bases and the one id. A type written in an `is`
+/// test alone starts no search, on 0.18.1 as now, so it stays unknown.
+#[test]
+fn two_tables_the_module_gives_one_id_with_different_fields_are_refused_by_name() {
+    let port = serve(Calls::default(), one_id_two_types);
+    let check = |label: &str, body: &str| {
+        let (code, checked) = Project::new(&format!("one-id-{label}"), &[("crm", port)], &format!("import {{ crm }} from adapters\n\nc = connect crm\n\n{body}")).check();
+        assert_ne!(code, 0, "{label}: {checked}");
+        checked
+    };
+    let tested = check("is", "function tested(b: <c-[:Bases]->>) {\n  if (b is <c-[:Deals]->>) {\n    return 1\n  }\n  return 0\n}\n");
+    assert!(tested.contains("MOV_UNKNOWN_POSITION 'c' has no position type 'Deals'"), "{tested}");
+    for (label, body) in [("read", "function score(d: <c-[:Deals]->>) {\n  return d.Amount\n}\n"), ("both", &format!("{NAMED}\nfunction tested(b: <c-[:Bases]->>) {{\n  if (b is <c-[:Deals]->>) {{\n    return 1\n  }}\n  return 0\n}}\n"))] {
+        let checked = check(label, body);
+        assert!(checked.contains("Pipeline and Archive each hold a type 'Deals'") && checked.contains("under the id 'Deals'"), "{label}: {checked}");
+    }
+}
+
+/// Two tables under one id with one description are one type.
+#[test]
+fn two_tables_the_module_gives_one_id_and_one_description_are_one_type() {
+    let port = serve(Calls::default(), one_id_one_type);
+    let (code, checked) = Project::new("one-id-alike", &[("crm", port)], &format!("import {{ crm }} from adapters\n\nc = connect crm\n\n{NAMED}")).check();
+    assert_eq!(code, 0, "{checked}");
+}
+
+const HEADER: &str ="import { crm, money } from adapters\n\nc = connect crm\nm = connect money\n\nfunction total(g: <m-[:Ledgers]->>) {\n  return g.Total\n}\n\n";
 const WALKED: &str = "function stages() {\n  pipeline = only(c-[x:Bases WHERE x.Name == \"Pipeline\"]->)\n  if (pipeline == null) { fail(\"none\") }\n  p = pipeline-[d:Deals]-> { return d.Stage }\n}\n\n";
 const NAMED: &str = "function score(d: <c-[:Deals]->>) {\n  return d.Stage\n}\n";
 
