@@ -161,7 +161,6 @@ fn a_union_made_otherwise_keeps_its_code() {
 /// a refusal suggests is program text the checker accepts: a test it would
 /// refuse as naming two types is not offered.
 #[test]
-#[ignore = "fix round 4, the sweep's second mode: union_walk.rs offers `n is <crm-[:Memo]->>` where two types show Memo, and no spelling of one of two same named types is accepted yet (by name, hop, walk or key): the fix waits for the type written by its full walk"]
 fn a_suggested_narrowing_is_one_the_checker_accepts_where_two_types_show_its_name() {
     let shared = CATALOG.replace(
         r#""Remark":{"properties""#,
