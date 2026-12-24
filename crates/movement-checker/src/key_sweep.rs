@@ -8,6 +8,14 @@
 //! write bare, and no message's prose uses it, so a search finds only a
 //! printed key. Spelled with backticks it still shows.
 //!
+//! A second mode gives one name to two types: for each name the rewritten
+//! catalog shows, a twin of each type showing it (its own key, the same
+//! name) is added, and the program checked again. A suggestion is program
+//! text, so under a shared name it must still be text the checker accepts:
+//! each offered edit is applied where it says and checked, and each type a
+//! message's text suggests (`<crm-[:Deals]->>` in backticks, alone or in a
+//! longer line) is written as a parameter's type and checked.
+//!
 //! With the `key-sweep` feature every check of a source (`check_form`,
 //! `check_answer_json`) is swept: the crate's own tests are the material.
 
@@ -25,13 +33,17 @@ pub struct Sweep {
     /// The catalog held a key to rewrite: the check was compared at all.
     pub reached: bool,
     /// Each fault: a code changed, a marker shown, an edit that checks
-    /// otherwise once applied.
+    /// otherwise once applied, a suggestion refused where a name is shared.
     pub failures: Vec<String>,
     /// Keys the catalog cannot show a name for (a type only written to),
     /// left equal to their name: `adapter/schema/key`.
     pub kept: Vec<String>,
     /// Offered edits applied under both catalogs.
     pub edits_applied: usize,
+    /// Checks against a catalog where two types show one name.
+    pub shared_checks: usize,
+    /// Suggestions checked under a shared name: edits applied, types written.
+    pub shared_suggestions: usize,
 }
 
 /// `source` (in the engine's text form) checked against `catalog` and
@@ -56,6 +68,9 @@ pub fn sweep(source: &str, catalog: &CatalogSnapshot, options: CheckOptions) -> 
     };
     if codes(&before) != codes(&after) {
         found.failures.push(format!("CODE-CHANGED: {:?} became {:?}", codes(&before), codes(&after)));
+    }
+    if !after.is_empty() {
+        sweep_shared_names(source, &rewritten, options, &mut found);
     }
     for diagnostic in &after {
         let wire = serde_json::to_string(diagnostic).unwrap_or_default();
@@ -112,6 +127,146 @@ fn apply(source: &str, fix: &Value) -> Option<String> {
         lines.splice(sl..=el, joined.split('\n').map(String::from));
     }
     Some(lines.join("\n"))
+}
+
+/// The second mode, over `rewritten`: for each name it shows, the program
+/// checked where two types show it, and each suggestion checked there.
+fn sweep_shared_names(source: &str, rewritten: &CatalogSnapshot, options: CheckOptions, found: &mut Sweep) {
+    for (adapter, schema, name) in shown_names(rewritten) {
+        let shared = match twin(rewritten, &adapter, &schema, &name) {
+            Ok(shared) => shared,
+            Err(refused) => {
+                found.failures.push(format!("REWRITE-REFUSED: {refused}"));
+                continue;
+            }
+        };
+        let Ok(checked) = crate::check_form_unswept(source, &shared, options) else { continue };
+        found.shared_checks += 1;
+        let counted = codes(&checked);
+        let count = |codes: &BTreeMap<String, usize>, code: &str| codes.get(code).copied().unwrap_or(0);
+        // A second parameter keeps the probe from reading as a function a
+        // listen fires; the control is what the probe draws with a type
+        // every program may write.
+        let probe_of = |type_: &str| format!("{source}\nfunction key_sweep_probe(v: {type_}, n: <number>): <number> {{\n  return n\n}}\n");
+        let control = std::cell::OnceCell::new();
+        let control = || control.get_or_init(|| crate::check_form_unswept(&probe_of("<number>"), &shared, options).map(|d| codes(&d)).unwrap_or_default());
+        for diagnostic in &checked {
+            let wire = serde_json::to_string(diagnostic).unwrap_or_default();
+            if wire.contains(MARKER) {
+                found.failures.push(format!("SHARED '{name}' MARKER {}: {}", diagnostic.code, diagnostic.message));
+            }
+            // The refusal of a shared name is the one place that may teach
+            // how to say which of the two is meant.
+            let teaches_which = diagnostic.code == crate::codes::TYPE_NAME_AMBIGUOUS;
+            if let Some(fix) = &diagnostic.fix
+                && let Some(applied) = apply(source, fix)
+            {
+                found.shared_suggestions += 1;
+                if let Ok(applied) = crate::check_form_unswept(&applied, &shared, options) {
+                    // The same refusal is the same code saying the same; an
+                    // edit may bring a finding of that code the first one hid.
+                    let same = |d: &Diagnostic| d.code == diagnostic.code && d.message == diagnostic.message;
+                    if applied.iter().filter(|d| same(d)).count() >= checked.iter().filter(|d| same(d)).count() {
+                        found.failures.push(format!("SHARED '{name}' EDIT-SAME-REFUSAL {}: {} | fix: {fix}", diagnostic.code, diagnostic.message));
+                    }
+                    if !teaches_which && count(&codes(&applied), crate::codes::TYPE_NAME_AMBIGUOUS) > count(&counted, crate::codes::TYPE_NAME_AMBIGUOUS) {
+                        found.failures.push(format!("SHARED '{name}' EDIT-AMBIGUOUS {}: {} | fix: {fix}", diagnostic.code, diagnostic.message));
+                    }
+                }
+            }
+            for written in type_literals(&diagnostic.message) {
+                // A type the program wrote, quoted back, is no suggestion;
+                // a placeholder is none an author could write.
+                if source.contains(&written) || written.contains('…') {
+                    continue;
+                }
+                found.shared_suggestions += 1;
+                let refused: Vec<String> = match crate::check_form_unswept(&probe_of(&written), &shared, options).map(|d| codes(&d)) {
+                    Ok(now) => now.into_iter().filter(|(code, n)| *n > count(control(), code)).map(|(code, _)| code).collect(),
+                    Err(refusal) => vec![format!("PARSE: {}", refusal.message)],
+                };
+                let only_which = teaches_which && refused.iter().all(|code| code == crate::codes::TYPE_NAME_AMBIGUOUS);
+                if !refused.is_empty() && !only_which {
+                    found.failures.push(format!(
+                        "SHARED '{name}' SUGGESTION-REFUSED {}: `{written}` gains {refused:?} | {}",
+                        diagnostic.code, diagnostic.message
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Each name a type of a connection shows that a program may write, by the
+/// connection's adapter and schema.
+fn shown_names(catalog: &CatalogSnapshot) -> Vec<(String, String, String)> {
+    let mut names = Vec::new();
+    for (adapter, snapshot) in catalog.adapters.iter() {
+        for (schema_name, schema) in snapshot.schemas.iter() {
+            for (key, _) in schema.positions.iter().filter(|(_, p)| p.named_by_programs()) {
+                let entry = (adapter.to_string(), schema_name.to_string(), crate::types::position::shown_name(schema, key).to_string());
+                if !names.contains(&entry) {
+                    names.push(entry);
+                }
+            }
+        }
+    }
+    names
+}
+
+/// `catalog` with a twin of each type of `adapter`'s `schema_name` that
+/// shows `name`: the same entry under its own key, reached by no edge.
+fn twin(catalog: &CatalogSnapshot, adapter: &str, schema_name: &str, name: &str) -> Result<CatalogSnapshot, String> {
+    let mut shared = catalog.clone();
+    let schema = &catalog.adapters[adapter].schemas[schema_name];
+    let mut value = serde_json::to_value(schema).map_err(|e| e.to_string())?;
+    let twins: Vec<(String, Value)> = schema
+        .positions
+        .iter()
+        .filter(|(key, p)| p.named_by_programs() && crate::types::position::shown_name(schema, key) == name)
+        .filter_map(|(key, _)| Some((format!("{MARKER}twin·{key}"), value.get("positions")?.get(key.as_str())?.clone())))
+        .collect();
+    if let Some(positions) = value.get_mut("positions").and_then(Value::as_object_mut) {
+        positions.extend(twins);
+    }
+    shared.adapters[adapter].schemas[schema_name] = serde_json::from_value::<InstanceSchema>(value).map_err(|e| format!("{adapter}/{schema_name}: {e}"))?;
+    Ok(shared)
+}
+
+/// Each record type `text` suggests in a connection's spelling: `<`, the
+/// connection, then hops to the `]->>` that closes them, a name in
+/// backticks read whole. A message quotes in single quotes what it names
+/// (the program's own text, what a walk lands on, the form an IS test
+/// takes) and in backticks what it suggests writing, so a type in single
+/// quotes is no suggestion.
+fn type_literals(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    for (start, _) in text.match_indices('<') {
+        if text[..start].ends_with('\'') {
+            continue;
+        }
+        let rest = &text[start + 1..];
+        let graph = match rest.strip_prefix('`') {
+            Some(quoted) => quoted.find('`').map(|end| end + 2),
+            None => Some(rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len())),
+        };
+        let Some(graph) = graph.filter(|length| *length > 0) else { continue };
+        let hops = &rest[graph..];
+        if !hops.starts_with("-[") {
+            continue;
+        }
+        let mut quoted = false;
+        let end = hops.char_indices().find_map(|(at, c)| {
+            if c == '`' {
+                quoted = !quoted;
+            }
+            (!quoted && c == ']' && hops[at..].starts_with("]->>")).then_some(at + "]->>".len())
+        });
+        if let Some(end) = end {
+            found.push(text[start..start + 1 + graph + end].to_string());
+        }
+    }
+    found
 }
 
 /// A catalog and its rewrite.
@@ -274,7 +429,13 @@ pub(crate) fn report(source: &str, catalog: &CatalogSnapshot, options: CheckOpti
     let test = std::thread::current().name().unwrap_or("?").to_string();
     let binary = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).unwrap_or_default();
     let binary = binary.rsplit_once('-').map_or(binary.as_str(), |(name, _)| name).to_string();
-    let mut lines = vec![format!("{} {binary}::{test} edits={}", if found.reached { "SWEPT" } else { "UNREACHED" }, found.edits_applied)];
+    let mut lines = vec![format!(
+        "{} {binary}::{test} edits={} shared={} suggestions={}",
+        if found.reached { "SWEPT" } else { "UNREACHED" },
+        found.edits_applied,
+        found.shared_checks,
+        found.shared_suggestions
+    )];
     lines.extend(found.kept.iter().map(|key| format!("KEPT {binary}::{test} {key}")));
     lines.extend(found.failures.iter().map(|failure| format!("FAIL {binary}::{test} {failure}")));
     match std::env::var_os("LF_KEY_SWEEP_OUT") {
