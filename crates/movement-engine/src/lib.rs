@@ -70,7 +70,7 @@ mod resume;
 pub mod record;
 pub mod recording;
 pub mod run;
-mod stamp;
+pub mod stamp;
 pub mod stdlib;
 pub mod still_runs;
 pub mod trace;

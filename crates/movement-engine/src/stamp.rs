@@ -2,7 +2,9 @@
 //! type's key in the catalog is its module's own id, and its name is only
 //! what it shows, so the stamp is read as a key. This is the one place the
 //! engine turns a stamp into the type it names; the stamp itself is still
-//! what goes back to the module.
+//! what goes back to the module. A host that reads a stamp itself (the tool's
+//! listen router, its waits and its write ledger) reads it here too, so the
+//! two hosts and the engine read a stamp alike.
 
 use movement_parser::catalog::types::InstanceSchema;
 
@@ -11,7 +13,7 @@ use crate::run::Failure;
 /// What a stamp names in a schema. A reader matches all three: one that
 /// read a name two types show as no type would decide by a guess, so
 /// `Ambiguous` has no way to become `NoType` but an arm written out.
-pub(crate) enum Stamped<'s> {
+pub enum Stamped<'s> {
     /// The type keyed by the stamp, else the one type that shows it.
     Key(&'s str),
     /// No type is keyed by it or shows it: each reader reads it as it did
@@ -22,14 +24,14 @@ pub(crate) enum Stamped<'s> {
 }
 
 /// A stamp that is the name two or more types show.
-pub(crate) struct Ambiguous {
+pub struct Ambiguous {
     stamp: String,
     keys: Vec<String>,
 }
 
 impl Ambiguous {
     /// The one message every reader stops with.
-    pub(crate) fn message(&self) -> String {
+    pub fn message(&self) -> String {
         let stamp = &self.stamp;
         format!(
             "a record's type is '{stamp}', the name of {} types its connection holds ({}), and the name alone cannot say which, so this run stopped rather than read the record as either. A run parked before 0.18.2, and a module not yet released for 0.18.2, name a type by its name: resume the run where only one type shows that name, or update the module so it gives each record its type's id",
@@ -45,7 +47,7 @@ impl Ambiguous {
 
 /// What `stamp` names in `schema`: the type keyed by it, else the one type
 /// that shows it as its name.
-pub(crate) fn stamped<'s>(schema: &'s InstanceSchema, stamp: &str) -> Stamped<'s> {
+pub fn stamped<'s>(schema: &'s InstanceSchema, stamp: &str) -> Stamped<'s> {
     if let Some((key, _)) = schema.positions.0.get_key_value(stamp) {
         return Stamped::Key(key);
     }

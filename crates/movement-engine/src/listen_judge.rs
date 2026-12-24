@@ -296,6 +296,42 @@ pub fn as_declared_fields(fields: Json, schema: Option<&movement_parser::catalog
     Json::Object(fields)
 }
 
+/// What a listen reads an arrival's records against: the schema of its
+/// connection, and the module's field ids of each type, by key.
+#[derive(Clone, Copy)]
+pub struct Reading<'r> {
+    pub schema: Option<&'r movement_parser::catalog::types::InstanceSchema>,
+    pub field_ids: &'r HashMap<String, serde_json::Map<String, Json>>,
+}
+
+/// `arrival` as the judge reads it, as each host hands it over: each record
+/// read as the type its stamp names (crate::stamp), which the plan names by
+/// key, its fields by the names the program writes (`named_fields`) and
+/// filled as declared (`as_declared_fields`). Both hosts read an arrival
+/// here, so a stamp means one thing to both. A stamp two types show is read
+/// as neither: Err, its one message, for the host to call the arrival
+/// undecided.
+pub fn arrival_as_read(arrival: &PlanArrival, reading: Reading<'_>) -> Result<PlanArrival, String> {
+    let named = |record: &ArrivedRecord| -> Result<ArrivedRecord, String> {
+        let record_type = match (reading.schema, record.record_type.as_deref()) {
+            (Some(schema), Some(stamp)) => match crate::stamp::stamped(schema, stamp) {
+                crate::stamp::Stamped::Key(key) => Some(key.to_string()),
+                crate::stamp::Stamped::NoType => Some(stamp.to_string()),
+                crate::stamp::Stamped::Ambiguous(ambiguous) => return Err(ambiguous.message()),
+            },
+            _ => record.record_type.clone(),
+        };
+        let fields = match record_type.as_ref().and_then(|t| reading.field_ids.get(t)) {
+            Some(ids) => named_fields(&record.fields, ids),
+            None => record.fields.clone(),
+        };
+        let fields = as_declared_fields(fields, reading.schema, record_type.as_deref(), &record.unknown);
+        Ok(ArrivedRecord { record_type, fields, unknown: record.unknown.clone() })
+    };
+    let parents = arrival.parents.iter().map(|p| p.as_ref().map(named).transpose()).collect::<Result<_, _>>()?;
+    Ok(PlanArrival { landing: named(&arrival.landing)?, parents, ..arrival.clone() })
+}
+
 /// Whether `arrival` fires the listen `plan` describes, as of `judging`.
 ///
 /// A listen through or onto a union is judged once, as an OR of its

@@ -345,30 +345,9 @@ impl Listen {
     /// arrival under one of them, saying so (`arrival.scoped`). Unscoped,
     /// such an arrival is `Undecided`, never fired under every member.
     pub fn judge(&self, arrival: &PlanArrival, judging: Judging<'_>) -> ListenVerdict {
-        // Each record is judged as the type its stamp names (crate::stamp),
-        // which the plan names by key. A stamp two types show is judged as
-        // neither: the arrival is undecided, saying so.
-        let named = |record: &ArrivedRecord| -> Result<ArrivedRecord, String> {
-            let record_type = match (self.schema.as_ref(), record.record_type.as_deref()) {
-                (Some(schema), Some(stamp)) => match crate::stamp::stamped(schema, stamp) {
-                    crate::stamp::Stamped::Key(key) => Some(key.to_string()),
-                    crate::stamp::Stamped::NoType => Some(stamp.to_string()),
-                    crate::stamp::Stamped::Ambiguous(ambiguous) => return Err(ambiguous.message()),
-                },
-                _ => record.record_type.clone(),
-            };
-            let fields = match record_type.as_ref().and_then(|t| self.field_ids.get(t)) {
-                Some(ids) => crate::listen_judge::named_fields(&record.fields, ids),
-                None => record.fields.clone(),
-            };
-            let fields = crate::listen_judge::as_declared_fields(fields, self.schema.as_ref(), record_type.as_deref(), &record.unknown);
-            Ok(ArrivedRecord { record_type, fields, unknown: record.unknown.clone() })
-        };
-        let arrival_named = || -> Result<PlanArrival, String> {
-            let parents = arrival.parents.iter().map(|p| p.as_ref().map(named).transpose()).collect::<Result<_, _>>()?;
-            Ok(PlanArrival { landing: named(&arrival.landing)?, parents, ..arrival.clone() })
-        };
-        match arrival_named() {
+        // A stamp two types show is judged as neither: the arrival is
+        // undecided, saying so.
+        match crate::listen_judge::arrival_as_read(arrival, crate::listen_judge::Reading { schema: self.schema.as_ref(), field_ids: &self.field_ids }) {
             Ok(arrival) => crate::listen_judge::judge_arrival(&self.plan, &arrival, judging),
             Err(reason) => ListenVerdict::Undecided { reason: crate::listen_judge::UndecidedReason::Unjudgeable(reason) },
         }

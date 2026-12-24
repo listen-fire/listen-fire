@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use std::rc::Rc;
 
-use movement_engine::listen_judge::{ArrivedRecord, Judging, PlanArrival, PluginAnswers, UndecidedReason, Verdict, as_declared_fields, host_calls, judge_arrival, named_fields};
+use movement_engine::listen_judge::{ArrivedRecord, Judging, PlanArrival, PluginAnswers, Reading, UndecidedReason, Verdict, arrival_as_read, host_calls, judge_arrival, named_fields};
+use movement_engine::stamp::{Stamped, stamped};
 use movement_engine::listen_landing::{DeclaredPayload, FileScope};
 use movement_parser::ast::{RValue, Statement};
 use movement_parser::catalog::types::{CatalogSnapshot, InstanceSchema};
@@ -196,13 +197,12 @@ impl Listen {
         let arrived = |record: &Js| {
             let unknown: Vec<String> = record.get("unknown").and_then(Js::as_array).map(|names| names.iter().filter_map(Js::as_str).map(str::to_string).collect()).unwrap_or_default();
             let record_type = record.get("recordType").and_then(Js::as_str).map(str::to_string);
-            let fields = as_declared_fields(self.named(record)?, self.schema.as_ref(), record_type.as_deref(), &unknown);
-            Some(ArrivedRecord { record_type, fields, unknown })
+            Some(ArrivedRecord { record_type, fields: json_of(record.get("fields")?), unknown })
         };
         let Some(landing) = arrival.landing.as_ref().and_then(arrived) else {
             return Some(Err(Verdict::Skips { hop: plan.hop_count().saturating_sub(1), reason: None }));
         };
-        Some(Ok(PlanArrival {
+        let reported = PlanArrival {
             edge: arrival.edge.clone(),
             key: arrival.key.clone(),
             landing,
@@ -213,7 +213,10 @@ impl Listen {
             // where a delivery's runs start and where one is replayed), so
             // a verdict judged before that check starts nothing it refuses.
             scoped: true,
-        }))
+        };
+        // Read as the engine's own judge reads it: a stamp two types show is
+        // judged as neither, and the arrival is undecided, saying so.
+        Some(arrival_as_read(&reported, Reading { schema: self.schema.as_ref(), field_ids: &self.field_ids }).map_err(|reason| Verdict::Undecided { reason: UndecidedReason::Unjudgeable(reason) }))
     }
 
     /// What of an arrival's landing does not fit the node the listen states
@@ -221,16 +224,30 @@ impl Listen {
     /// or the listen states none.
     pub fn misfits(&self, arrival: &ArrivalIn) -> Vec<String> {
         let Some(declared) = &self.payload else { return Vec::new() };
-        declared.misfits(&arrival.landing.as_ref().and_then(|landing| self.named(landing)).unwrap_or(Json::Null))
+        match arrival.landing.as_ref().map(|landing| self.named(landing)).transpose() {
+            Ok(named) => declared.misfits(&named.flatten().unwrap_or(Json::Null)),
+            Err(ambiguous) => vec![ambiguous],
+        }
     }
 
     /// A record's fields as the listen's program reads them, by name
     /// (`named_fields`): its module may key them by its own ids, which the
-    /// catalog maps for the record type it states. None when it has none.
-    fn named(&self, record: &Js) -> Option<Json> {
-        let fields = json_of(record.get("fields")?);
-        let ids = record.get("recordType").and_then(Js::as_str).and_then(|record_type| self.field_ids.get(record_type));
-        Some(ids.map_or_else(|| fields.clone(), |ids| named_fields(&fields, ids)))
+    /// catalog maps for the type its stamp names (movement_engine::stamp).
+    /// None when it has none; Err, the one message, when two types show
+    /// its stamp, as which type it is decides its names.
+    fn named(&self, record: &Js) -> Result<Option<Json>, String> {
+        let Some(fields) = record.get("fields").map(json_of) else { return Ok(None) };
+        let key = match (self.schema.as_ref(), record.get("recordType").and_then(Js::as_str)) {
+            (Some(schema), Some(stamp)) => match stamped(schema, stamp) {
+                Stamped::Key(key) => Some(key),
+                Stamped::NoType => Some(stamp),
+                Stamped::Ambiguous(ambiguous) => return Err(ambiguous.message()),
+            },
+            (None, stamp) => stamp,
+            (Some(_), None) => None,
+        };
+        let ids = key.and_then(|key| self.field_ids.get(key));
+        Ok(Some(ids.map_or_else(|| fields.clone(), |ids| named_fields(&fields, ids))))
     }
 
 }
@@ -569,6 +586,13 @@ pub(crate) mod tests {
     /// tags, and an arrival a module not yet released again stamped `Deals`
     /// that leaves its tags out.
     fn judged_by_name(other: &str) -> Verdict {
+        let text = r#"{"arrivals":[{"edge":"Deals","identity":"deal-1","landing":{"recordId":"deal-1","recordType":"Deals","fields":{"id":"deal-1","Name":"Acme"}}}]}"#;
+        let arrival = crate::arrivals::arrivals_of(&js(text)).unwrap().remove(0);
+        deals_listen(other).verdict(&arrival, Some("acme"), 0.0).unwrap()
+    }
+
+    /// The listen `judged_by_name` judges by.
+    fn deals_listen(other: &str) -> Listen {
         let catalog = format!(
             r#"{{"adapters":{{"acme_crm":{{"canFire":true,"constructionArgs":[],"schemas":{{"":{{"positions":{{
       "tblA":{{"displayName":"Deals","properties":{{"id":"text","Name":"text","Tags":{{"kind":"list","of":"text"}}}},"edges":{{}}}},
@@ -580,9 +604,7 @@ pub(crate) mod tests {
         let files = vec![MovementFile { name: "crm".into(), path: PathBuf::from("crm.mvt"), source: source.into(), version: None }];
         let read = listens_across(&Parsed::each(&files, &[]), &js(&catalog));
         assert_eq!(read.unwatched, Vec::<String>::new());
-        let text = r#"{"arrivals":[{"edge":"Deals","identity":"deal-1","landing":{"recordId":"deal-1","recordType":"Deals","fields":{"id":"deal-1","Name":"Acme"}}}]}"#;
-        let arrival = crate::arrivals::arrivals_of(&js(text)).unwrap().remove(0);
-        read.listens[0].verdict(&arrival, Some("acme"), 0.0).unwrap()
+        read.listens.into_iter().next().unwrap()
     }
 
     /// Where both types show `Deals`, which fields are lists depends on which
