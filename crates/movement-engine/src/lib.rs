@@ -93,6 +93,8 @@ mod plugin_binding_tests;
 mod write_warnings_tests;
 #[cfg(test)]
 mod stamp_tests;
+#[cfg(test)]
+mod is_where_tests;
 
 use serde_json::Value as Json;
 #[cfg(test)]

@@ -17,7 +17,7 @@ use crate::js::Js;
 
 /// A `Deals` table keyed `key`, showing `shown`, with a list of tags and an
 /// edge to the notes keyed `note`, which no wait listens on.
-fn deals(key: &str, shown: Option<&str>) -> (String, Json) {
+pub(super) fn deals(key: &str, shown: Option<&str>) -> (String, Json) {
     let tags = json!({ "kind": "list", "of": "text" });
     let mut position = json!({ "properties": { "id": "text", "Name": "text", "Tags": tags }, "edges": { "Notes": { "target": "note", "writable": true, "listenable": false } } });
     if let Some(shown) = shown {
@@ -28,7 +28,7 @@ fn deals(key: &str, shown: Option<&str>) -> (String, Json) {
 
 /// `crm0`'s catalog: each of `tables`, the notes type (keyed `note`, shown
 /// `Note`), and the root collection `Deals` landing on `root`.
-fn catalog(tables: &[(String, Json)], root: &str) -> Json {
+pub(super) fn catalog(tables: &[(String, Json)], root: &str) -> Json {
     let mut positions = serde_json::Map::new();
     let mut writable = serde_json::Map::new();
     for (key, position) in tables {
@@ -45,8 +45,8 @@ fn catalog(tables: &[(String, Json)], root: &str) -> Json {
     } } } }, "credentials": {}, "plugins": {} })
 }
 
-struct Ran {
-    done: Json,
+pub(super) struct Ran {
+    pub(super) done: Json,
     calls: Vec<(String, Json)>,
     parked: Option<Json>,
     /// What each `trace.append` was asked to append.
@@ -54,11 +54,11 @@ struct Ran {
 }
 
 impl Ran {
-    fn failure(&self) -> String {
+    pub(super) fn failure(&self) -> String {
         self.done.get("failed").map(|failed| failed["error"]["message"].as_str().unwrap_or_default().to_string()).unwrap_or_default()
     }
 
-    fn completed(&self) -> bool {
+    pub(super) fn completed(&self) -> bool {
         self.done.get("failed").is_none() && self.done.get("result").is_some()
     }
 
@@ -67,7 +67,7 @@ impl Ran {
     }
 
     /// The `Name` each update set: what an `IS` branch wrote.
-    fn names_written(&self) -> Vec<Json> {
+    pub(super) fn names_written(&self) -> Vec<Json> {
         self.sent("updateRecord").iter().map(|args| args["fields"]["Name"].clone()).collect()
     }
 }
@@ -80,25 +80,28 @@ fn run(catalog: &Json, stamp: &str, body: &str, state: Option<&Json>) -> Ran {
 
 /// What a run is given beyond its catalog, its arrival's stamp and its body.
 #[derive(Default)]
-struct Given<'a> {
+pub(super) struct Given<'a> {
+    /// The fields the module could not read of the arrival.
+    pub(super) unread: &'a [&'a str],
     /// Declarations written after the connection, before the function.
-    prelude: &'a str,
-    resume: Option<&'a Json>,
+    pub(super) prelude: &'a str,
+    pub(super) resume: Option<&'a Json>,
     /// The check's stamps, by the paths of the program `run` writes.
-    stamps: Vec<Json>,
+    pub(super) stamps: Vec<Json>,
     /// What the host serves beyond the timer park.
-    serves: &'a [&'a str],
-    recording: Option<&'a str>,
+    pub(super) serves: &'a [&'a str],
+    pub(super) recording: Option<&'a str>,
 }
 
-fn run_given(catalog: &Json, stamp: &str, body: &str, given: Given) -> Ran {
+pub(super) fn run_given(catalog: &Json, stamp: &str, body: &str, given: Given) -> Ran {
     let prelude = given.prelude;
     let source = format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\n{prelude}function sync(c: <crm0-[:Deals]->>) {{\n{body}}}\n\nlisten to crm0-[:Deals]-> fire sync\n");
-    let landing = crate::env::object_of(vec![
-        ("recordId", Js::str("deal-1")),
-        ("recordType", Js::str(stamp)),
-        ("fields", crate::env::object_of(vec![("id", Js::str("deal-1")), ("Name", Js::str("Osprey"))])),
-    ]);
+    let carried: Vec<(&str, Js)> = [("id", "deal-1"), ("Name", "Osprey")].into_iter().filter(|(field, _)| !given.unread.contains(field)).map(|(field, value)| (field, Js::str(value))).collect();
+    let mut landing = vec![("recordId", Js::str("deal-1")), ("recordType", Js::str(stamp)), ("fields", crate::env::object_of(carried))];
+    if !given.unread.is_empty() {
+        landing.push(("unknown", Js::array(given.unread.iter().map(|field| Js::str(*field)).collect())));
+    }
+    let landing = crate::env::object_of(landing);
     let arrival = crate::env::object_of(vec![("adapterType", Js::str("crm")), ("edge", Js::str("Deals")), ("landing", landing)]);
     let event = crate::env::object_of(vec![("pipelineInputId", Js::str("p")), ("adapterType", Js::str("crm")), ("triggerType", Js::str("arrival")), ("arrival", arrival)]);
     let serves: Vec<&str> = ["park.sink.commitTimerPark"].into_iter().chain(given.serves.iter().copied()).collect();
