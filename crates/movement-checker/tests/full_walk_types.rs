@@ -88,3 +88,14 @@ fn a_parameter_typed_by_a_walk_takes_what_the_same_walk_in_a_body_lands_on() {
     let tracked = checked(&format!("{score_tracker}function go() {{\n  pipeline-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->-[d:Deals]-> {{ x = score(d) }}\n}}\n"));
     assert_eq!(codes(&tracked), CLEAN, "{tracked:#?}");
 }
+
+/// The hop's WHERE read through its alias and by the bare field name is one
+/// selection (the key does not depend on the spelling), so one type.
+#[test]
+fn a_walk_s_where_through_its_alias_and_bare_name_one_type() {
+    let bare = "pipeline-[:Bases WHERE Name == \"Ops\"]->-[:Deals]->";
+    let reads = checked(&format!("function score(d: <{bare}>) {{\n  return d.Amount\n}}\n"));
+    assert_eq!(codes(&reads), CLEAN, "{reads:#?}");
+    let between = checked(&format!("function score(d: <{OPS}>) {{\n  return d.Amount\n}}\nfunction pass(d: <{bare}>) {{\n  return score(d)\n}}\nfunction back(d: <{OPS}>) {{\n  p: <{bare}> = d\n  return p.Amount\n}}\n"));
+    assert_eq!(codes(&between), CLEAN, "{between:#?}");
+}
