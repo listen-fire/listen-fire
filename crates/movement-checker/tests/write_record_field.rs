@@ -254,12 +254,11 @@ fn a_record_a_write_gave_back_reads_its_record_field_as_the_record_s_type() {
 
 /// The codes `source` gets, a whole program, against the deal written in place.
 fn program_codes(source: &str) -> Vec<String> {
-    check_source(source, &catalog(Writes::Root, "\"text\""), options())
-        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
-        .into_iter()
-        .filter(|d| d.severity.is_none())
-        .map(|d| d.code)
-        .collect()
+    program_errors(source).into_iter().map(|d| d.code).collect()
+}
+
+fn program_errors(source: &str) -> Vec<Diagnostic> {
+    check_source(source, &catalog(Writes::Root, "\"text\""), options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).collect()
 }
 
 /// A record field's type borrowed by path (`<c-[:Deal]->.Value>`), written
@@ -277,6 +276,25 @@ fn a_record_field_s_borrowed_type_is_the_record_s_type() {
         assert_eq!(lacks, program_codes(&program("  x = deal.Value.nonexistent")), "{head}{spelled}: a member it lacks");
         assert!(!lacks.is_empty(), "{head}{spelled}: a member it lacks");
         assert_eq!(program_codes(&program(&format!("  v: {spelled} = deal.Value\n  n: <number> = v.amount"))), Vec::<String>::new(), "{head}{spelled}");
+    }
+}
+
+/// A node this run built, given where a parameter asks for a deal, is held
+/// to the deal's record field by its structure: a number where its `Value`
+/// holds a `money` is refused, a `money` fits.
+#[test]
+fn a_node_given_for_a_deal_parameter_is_held_to_its_record_field() {
+    let program = |value: &str| {
+        let money = "{ amount: 7, currency: \"USD\" }";
+        let rest = format!("Values: [{money}], MaybeValue: null, Either: {money}, Owner: {{ title: \"t\" }}");
+        format!("import {{ crm }} from adapters\nc = connect crm\nfunction m(deal: <c-[:Deal]->>) {{\n  return deal\n}}\nfunction n() {{\n  m(node {{ Name: \"a\", Flag: true, Value: {value}, {rest} }})\n}}\n")
+    };
+    let fits = program_errors(&program("{ amount: 7, currency: \"USD\" }"));
+    assert!(fits.is_empty(), "{fits:#?}");
+    for wrong in ["7", "{ amount: \"oops\", currency: \"USD\" }"] {
+        let found = program_errors(&program(wrong));
+        assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_NODE_ARG_SHAPE"], "{wrong}: {found:#?}");
+        assert!(found[0].message.contains("`Value`"), "{wrong}: {}", found[0].message);
     }
 }
 
