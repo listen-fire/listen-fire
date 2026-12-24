@@ -281,6 +281,16 @@ impl<R: Reader> LfDoors<'_, R> {
                     }
                     Some(Judgement::Skips { .. }) | None => continue,
                 }
+                // What is owed off each carried record is read before a run
+                // is minted: a record whose type its stamp cannot name leaves
+                // the arrival undecided, never fired owing nothing.
+                let carried = match arrival.parents.iter().map(|parent| listen.awaited_off(parent)).collect::<Result<Vec<_>, _>>() {
+                    Ok(carried) => carried,
+                    Err(reason) => {
+                        unjudged.push(Unjudged { listen: at, arrival: index, why: Unjudgement { reason, waiting: false } });
+                        continue;
+                    }
+                };
                 let run_id = uuid::Uuid::new_v4().to_string();
                 let receipt = crate::arrivals::arrival_receipt_key(&arrival.edge, arrival.key.as_deref(), identity, arrival.version.as_deref());
                 minted.push(Js::Obj(obj! { "pipeline" => Js::str(listen.pipeline()), "receipt" => Js::str(receipt), "runId" => Js::str(&run_id) }));
@@ -294,8 +304,7 @@ impl<R: Reader> LfDoors<'_, R> {
                     let at = head_of(HandedAt::Trigger(index), head);
                     owed.extend(awaits.own.iter().map(|edge| (run_id.clone(), edge.as_str(), caller, index, at)));
                 }
-                for (place, parent) in arrival.parents.iter().enumerate() {
-                    let edges = listen.awaited_off(parent)?;
+                for (place, (parent, edges)) in arrival.parents.iter().zip(carried).enumerate() {
                     if edges.is_empty() {
                         continue;
                     }

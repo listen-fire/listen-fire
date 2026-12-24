@@ -220,10 +220,18 @@ impl Listen {
     }
 
     /// The edges a run of this listen waits on off `parent`, a record its
-    /// arrival carries (`TriggerAwaits::carried`); none owed, empty.
+    /// arrival carries (`TriggerAwaits::carried`, by the key of the type its
+    /// hop lands on), by the type its stamp names (movement_engine::stamp);
+    /// none owed, empty. Err, the one message, when two types show its stamp:
+    /// whether a wait is owed depends on which type it is.
     pub fn awaited_off(&self, parent: &Js) -> Result<&[String], String> {
-        let owed = parent.get("recordType").and_then(Js::as_str).and_then(|record_type| self.trigger_awaits.carried.get(record_type));
-        Ok(owed.map_or(&[], Vec::as_slice))
+        let Some(stamp) = parent.get("recordType").and_then(Js::as_str) else { return Ok(&[]) };
+        let key = match self.schema.as_ref().map(|schema| stamped(schema, stamp)) {
+            Some(Stamped::Key(key)) => key,
+            Some(Stamped::NoType) | None => stamp,
+            Some(Stamped::Ambiguous(ambiguous)) => return Err(ambiguous.message()),
+        };
+        Ok(self.trigger_awaits.carried.get(key).map_or(&[], Vec::as_slice))
     }
 
     /// What of an arrival's landing does not fit the node the listen states
