@@ -194,8 +194,11 @@ impl Run<'_> {
         compatible_fits(&answer)
     }
 
-    /// `check.compatible` of the declaration, in the file that declares it.
+    /// `check.compatible` of the declaration, in the file that declares it,
+    /// for the type the record's stamp `record_type` names (crate::stamp):
+    /// the checker reads the type it is sent as a key.
     async fn ask_compatible(&self, schema: &movement_parser::catalog::types::InstanceSchema, record_type: &str, declaration: &ShapeBinding, path: &[String]) -> Result<serde_json::Value, Failure> {
+        let record_type = &crate::stamp::stamp_key(Some(schema), record_type)?;
         let schema = serde_json::to_value(schema).map_err(|e| Failure::engine("MOVENG_RUNTIME", e.to_string()))?;
         let file = match &declaration.declared.file {
             crate::program::DeclaringFile::Library(path) => Some(path.as_str()),
