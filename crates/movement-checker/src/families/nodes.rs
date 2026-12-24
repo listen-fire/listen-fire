@@ -93,6 +93,24 @@ pub enum TypeNameRefusal {
     Resolution(Resolution),
 }
 
+/// The type an annotation names: as a schema writes it, and, borrowed, the
+/// instance it is read from with the key of the type that holds it, so a
+/// record field types as the record's type there, as a walked record's does.
+pub struct NamedType {
+    pub schema: SchemaFieldType,
+    borrowed_from: Option<(InstanceRef, String)>,
+}
+
+impl NamedType {
+    pub fn ty(&self) -> Ty {
+        match &self.borrowed_from {
+            Some((instance, holder)) => crate::types::position::field_in(instance, instance.schema.positions.get(holder), &self.schema),
+            // A primitive or a declared type, which names no record.
+            None => Ty::from_schema(&self.schema),
+        }
+    }
+}
+
 /// An annotation that is a path (`graph.root.field`) borrows the type of a
 /// field of another graph, which a system's catalog may define; a bare name
 /// is a primitive or a type the program declares.
@@ -337,7 +355,7 @@ impl Checker<'_> {
     fn apply_shape_field_types(&self, node: &ShapeNode, key: &str, schema: &mut InstanceSchema, scope: ScopeId, refusals: &mut Vec<(TypeNameRefusal, Span, String)>) {
         for field in &node.fields {
             let resolved = match self.named_type(&field.type_, scope) {
-                Ok(Some(resolved)) => resolved,
+                Ok(Some(resolved)) => resolved.schema,
                 Ok(None) => continue,
                 Err(refusal) => {
                     refusals.push((refusal, field.span, field.type_.clone()));
@@ -368,11 +386,16 @@ impl Checker<'_> {
 
     /// The schema a graph symbol carries: an instance's, or a node declaration's.
     pub fn graph_schema(&self, symbol: SymbolId) -> Option<std::rc::Rc<InstanceSchema>> {
+        self.symbol_instance(symbol).map(|instance| instance.schema.clone())
+    }
+
+    /// The instance a graph symbol stands for: an instance, or a node declaration's.
+    fn symbol_instance(&self, symbol: SymbolId) -> Option<InstanceRef> {
         let s = self.scopes.symbol(symbol);
         match s.kind {
-            SymbolKind::Shape => self.nodes.declared(symbol).map(|d| d.instance.schema.clone()),
+            SymbolKind::Shape => self.nodes.declared(symbol).map(|d| d.instance.clone()),
             SymbolKind::Instance => match &s.types.pos {
-                Some(crate::types::Position::Meta { instance }) => Some(instance.schema.clone()),
+                Some(crate::types::Position::Meta { instance }) => Some(instance.clone()),
                 _ => None,
             },
             _ => None,
@@ -382,7 +405,7 @@ impl Checker<'_> {
     /// `resolveNamedType`: an annotation — a primitive, a refinement the
     /// program declares, or a borrowed `<instance>.<root>.<field>` path —
     /// reporting what it names that is none of them.
-    pub fn resolve_named_type(&mut self, written: &str, span: Span, scope: ScopeId) -> Option<SchemaFieldType> {
+    pub fn resolve_named_type(&mut self, written: &str, span: Span, scope: ScopeId) -> Option<NamedType> {
         match self.named_type(written, scope) {
             Ok(found) => found,
             Err(TypeNameRefusal::Resolution(failure)) => {
@@ -399,13 +422,13 @@ impl Checker<'_> {
 
     /// `resolveNamedType`'s reading, reporting nothing: `Ok(None)` for a graph
     /// in scope whose schema is not known (it stays silent).
-    pub fn named_type(&self, written: &str, scope: ScopeId) -> Result<Option<SchemaFieldType>, TypeNameRefusal> {
+    pub fn named_type(&self, written: &str, scope: ScopeId) -> Result<Option<NamedType>, TypeNameRefusal> {
         if !is_borrowed_type(written) {
             if let Some(primitive) = movement_parser::catalog::helpers::parse_field_type_name(Some(written)) {
-                return Ok(Some(primitive));
+                return Ok(Some(NamedType { schema: primitive, borrowed_from: None }));
             }
             if let Some(declared) = self.declared_schema_type_in(written, scope) {
-                return Ok(Some(declared));
+                return Ok(Some(NamedType { schema: declared, borrowed_from: None }));
             }
             if matches!(self.scopes.resolve(scope, written), crate::scope::Resolution::Found(id) if self.scopes.symbol(id).kind == crate::scope::SymbolKind::Type) {
                 return Err(TypeNameRefusal::Report(
@@ -449,7 +472,8 @@ impl Checker<'_> {
                 format!("'{graph}' is {} — a borrowed type starts at a constructed instance, a declared node, or kg", kind.describe()),
             ));
         }
-        let Some(schema) = self.graph_schema(id) else { return Ok(None) };
+        let Some(instance) = self.symbol_instance(id) else { return Ok(None) };
+        let schema = &instance.schema;
         let (key, readable) = match crate::types::position::type_name_borrowed(&schema, root) {
             crate::types::position::TypeName::Stands(key) => {
                 let readable = crate::types::position::named_position(&schema, &key).map(|p| &p.properties);
@@ -484,7 +508,8 @@ impl Checker<'_> {
             }
         }
         if let Some((_, ty)) = fields.iter().find(|(n, _)| n.as_str() == field) {
-            return Ok(Some((*ty).clone()));
+            let borrowed_from = key.clone().map(|holder| (instance.clone(), holder));
+            return Ok(Some(NamedType { schema: (*ty).clone(), borrowed_from }));
         }
         let listed = if fields.is_empty() { String::new() } else { format!(" — it has: {}", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")) };
         Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_FIELD, format!("'{graph}.{root}' has no field '{field}'{listed}")))
@@ -492,14 +517,13 @@ impl Checker<'_> {
 
     /// An annotation's type, for typing alone (nothing reported).
     pub fn annotation_type(&self, written: &str, scope: ScopeId) -> Option<Ty> {
-        self.named_type(written, scope).ok().flatten().map(|t| Ty::from_schema(&t))
+        self.named_type(written, scope).ok().flatten().map(|named| named.ty())
     }
 
     /// `checkMembers`: `MEMBERS(<T>)` lists a closed set's values, in the
     /// order declared.
     pub fn check_members(&mut self, expr: &movement_parser::ast::MembersExpression, scope: ScopeId) -> Option<crate::types::Ty> {
-        let ty = self.resolve_named_type(&expr.type_, expr.type_span, scope)?;
-        let named = crate::types::Ty::from_schema(&ty);
+        let named = self.resolve_named_type(&expr.type_, expr.type_span, scope)?.ty();
         let named = crate::types::field::strip_absent(&named).clone();
         let crate::types::Ty::Enum { open, .. } = &named else {
             self.report(
