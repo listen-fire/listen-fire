@@ -449,14 +449,12 @@ impl Checker<'_> {
             ));
         }
         let Some(schema) = self.graph_schema(id) else { return Ok(None) };
-        // A type only written to shows no name of its own, so it is named
-        // by its key; a type that is read is named only by the name it shows.
-        let (key, readable) = match crate::types::position::type_name_in(&schema, root) {
+        let (key, readable) = match crate::types::position::type_name_borrowed(&schema, root) {
             crate::types::position::TypeName::Stands(key) => {
                 let readable = schema.positions.get(&key).map(|p| &p.properties);
                 (Some(key), readable)
             }
-            crate::types::position::TypeName::Unknown => ((!schema.positions.contains_key(root)).then(|| root.to_string()), None),
+            crate::types::position::TypeName::Unknown => (None, None),
             crate::types::position::TypeName::Ambiguous(ambiguity) => {
                 return Err(TypeNameRefusal::Report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&schema, graph)));
             }

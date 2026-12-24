@@ -698,17 +698,29 @@ pub fn shown_name<'s>(schema: &'s InstanceSchema, key: &'s str) -> &'s str {
 /// positions, each by the name it shows, and its unions, each by its key
 /// (a union is the tool's grouping of an edge's targets, not a module's type).
 pub fn type_name_in(schema: &InstanceSchema, name: &str) -> TypeName {
+    type_name_among(name, &read_types(schema).collect::<Vec<_>>())
+}
+
+/// Each type a record is read as, by its key beside the name it shows.
+fn read_types(schema: &InstanceSchema) -> impl Iterator<Item = (&str, &str)> {
     let unions = schema.unions.iter().flat_map(|u| u.keys()).map(|key| (key.as_str(), key.as_str()));
-    let positions = schema.positions.keys().map(|key| (key.as_str(), shown_name(schema, key)));
-    type_name_among(name, &unions.chain(positions).collect::<Vec<_>>())
+    unions.chain(schema.positions.keys().map(|key| (key.as_str(), shown_name(schema, key))))
+}
+
+/// `type_name_in`, and each type only written to (a writable root or an
+/// update shape with no position): what a borrowed type may name. Its
+/// catalog entry carries no name it shows, so its key is what it shows.
+pub fn type_name_borrowed(schema: &InstanceSchema, name: &str) -> TypeName {
+    let shapes = schema.writable_roots.keys().chain(schema.update_shapes.iter().flat_map(|u| u.keys()));
+    let written_only = shapes.filter(|key| !schema.positions.contains_key(*key)).map(|key| (key.as_str(), key.as_str()));
+    type_name_among(name, &read_types(schema).chain(written_only).collect::<Vec<_>>())
 }
 
 /// What a message lists as the types a connection has: each name a program
 /// may write, once, in the order `type_name_in` reads them.
 pub fn written_type_names(schema: &InstanceSchema) -> Vec<&str> {
-    let unions = schema.unions.iter().flat_map(|u| u.keys()).map(String::as_str);
     let mut names: Vec<&str> = Vec::new();
-    for name in unions.chain(schema.positions.keys().map(|key| shown_name(schema, key))) {
+    for (_, name) in read_types(schema) {
         if !names.contains(&name) {
             names.push(name);
         }
