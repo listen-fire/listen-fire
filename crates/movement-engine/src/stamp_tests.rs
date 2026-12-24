@@ -15,10 +15,11 @@ use serde_json::{Value as Json, json};
 use crate::executor::{PendingRequest, Step};
 use crate::js::Js;
 
-/// A `Deals` table keyed `key`, showing `shown`, with an edge to the notes
-/// keyed `note`.
+/// A `Deals` table keyed `key`, showing `shown`, with a list of tags and an
+/// edge to the notes keyed `note`, which no wait listens on.
 fn deals(key: &str, shown: Option<&str>) -> (String, Json) {
-    let mut position = json!({ "properties": { "id": "text", "Name": "text" }, "edges": { "Notes": { "target": "note", "writable": true } } });
+    let tags = json!({ "kind": "list", "of": "text" });
+    let mut position = json!({ "properties": { "id": "text", "Name": "text", "Tags": tags }, "edges": { "Notes": { "target": "note", "writable": true, "listenable": false } } });
     if let Some(shown) = shown {
         position["displayName"] = json!(shown);
     }
@@ -48,6 +49,8 @@ struct Ran {
     done: Json,
     calls: Vec<(String, Json)>,
     parked: Option<Json>,
+    /// What each `trace.append` was asked to append.
+    traced: Vec<Json>,
 }
 
 impl Ran {
@@ -72,7 +75,25 @@ impl Ran {
 /// `body` as `sync(c)`'s, on an arrival whose record the module stamped
 /// `stamp`, against `catalog`; resumed from `state` when given.
 fn run(catalog: &Json, stamp: &str, body: &str, state: Option<&Json>) -> Ran {
-    let source = format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\nfunction sync(c: <crm0-[:Deals]->>) {{\n{body}}}\n\nlisten to crm0-[:Deals]-> fire sync\n");
+    run_given(catalog, stamp, body, Given { resume: state, ..Given::default() })
+}
+
+/// What a run is given beyond its catalog, its arrival's stamp and its body.
+#[derive(Default)]
+struct Given<'a> {
+    /// Declarations written after the connection, before the function.
+    prelude: &'a str,
+    resume: Option<&'a Json>,
+    /// The check's stamps, by the paths of the program `run` writes.
+    stamps: Vec<Json>,
+    /// What the host serves beyond the timer park.
+    serves: &'a [&'a str],
+    recording: Option<&'a str>,
+}
+
+fn run_given(catalog: &Json, stamp: &str, body: &str, given: Given) -> Ran {
+    let prelude = given.prelude;
+    let source = format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\n{prelude}function sync(c: <crm0-[:Deals]->>) {{\n{body}}}\n\nlisten to crm0-[:Deals]-> fire sync\n");
     let landing = crate::env::object_of(vec![
         ("recordId", Js::str("deal-1")),
         ("recordType", Js::str(stamp)),
@@ -80,23 +101,35 @@ fn run(catalog: &Json, stamp: &str, body: &str, state: Option<&Json>) -> Ran {
     ]);
     let arrival = crate::env::object_of(vec![("adapterType", Js::str("crm")), ("edge", Js::str("Deals")), ("landing", landing)]);
     let event = crate::env::object_of(vec![("pipelineInputId", Js::str("p")), ("adapterType", Js::str("crm")), ("triggerType", Js::str("arrival")), ("arrival", arrival)]);
+    let serves: Vec<&str> = ["park.sink.commitTimerPark"].into_iter().chain(given.serves.iter().copied()).collect();
     let mut input = json!({
         "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1",
-        "serves": ["park.sink.commitTimerPark"], "now": "2026-12-24T12:00:00.000Z", "movementName": "sync",
+        "serves": serves, "now": "2026-12-24T12:00:00.000Z", "movementName": "sync",
         "event": crate::env::encode_plain(&event), "catalog": catalog,
     });
-    if let Some(state) = state {
+    if let Some(state) = given.resume {
         input["resume"] = json!({ "state": state });
+    }
+    if let Some(level) = given.recording {
+        input["recording"] = json!({ "level": level });
     }
     let methods = json!(["describe", "resolveEntity", "createRecord", "updateRecord", "linkRecords", "getFieldValue"]);
     let calls: RefCell<Vec<(String, Json)>> = RefCell::default();
     let parked: RefCell<Option<Json>> = RefCell::default();
+    let traced: RefCell<Vec<Json>> = RefCell::default();
     let serve = |request: &PendingRequest| match (request.family, request.method.as_str()) {
-        ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+        ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": given.stamps } }),
+        // The checker's own answer, as the JavaScript host forwards it.
+        ("check", "compatible") => json!({ "value": movement_checker::compatible::compatible_json(&request.args.to_string()) }),
         ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": "crm", "methods": methods } }),
         ("control.cancel", _) => json!({ "value": false }),
         ("locks", "acquire") => json!({ "value": { "token": "k1" } }),
-        ("locks", "release") | ("trace", "append") => json!({}),
+        ("locks", "release") => json!({}),
+        ("trace", "append") => {
+            traced.borrow_mut().push(request.args.clone());
+            json!({})
+        }
+        ("park.waits", "mark") => json!({ "value": { "mark": 0 } }),
         ("clock", "now") => json!({ "value": { "nowIso": "2026-12-24T12:00:00.000Z" } }),
         ("park.sink", "commitTimerPark") => {
             *parked.borrow_mut() = Some(request.args["state"].clone());
@@ -116,6 +149,8 @@ fn run(catalog: &Json, stamp: &str, body: &str, state: Option<&Json>) -> Ran {
                 "createRecord" => json!({ "adapterType": "crm", "externalId": "made-1", "recordType": args["recordType"], "data": {} }),
                 "updateRecord" => json!({ "adapterType": "crm", "externalId": args["externalId"], "recordType": args["recordType"], "data": {} }),
                 "linkRecords" => json!({ "created": true }),
+                // A cell the module leaves out, as Airtable leaves out an empty one.
+                "getFieldValue" => Json::Null,
                 other => panic!("unexpected adapter method {other}"),
             };
             json!({ "value": { "result": crate::env::encode_plain(&crate::env::js_of_json(&result)) } })
@@ -136,7 +171,7 @@ fn run(catalog: &Json, stamp: &str, body: &str, state: Option<&Json>) -> Ran {
             }
         }
     };
-    Ran { done, calls: calls.into_inner(), parked: parked.into_inner() }
+    Ran { done, calls: calls.into_inner(), parked: parked.into_inner(), traced: traced.into_inner() }
 }
 
 /// A note written off the arrival: the type it creates is read off the
@@ -220,4 +255,49 @@ fn a_run_parked_with_a_deals_handle_resumes_and_finds_its_type() {
     assert!(resumed.completed(), "{}", resumed.done);
     assert_eq!(note_created(&resumed), (json!("note"), json!("Deals")), "the module is sent the held stamp back");
     assert_eq!(resumed.names_written(), [json!("yes")]);
+}
+
+/// `crm0` where two types, `tblA` and `tblB`, show `Deals`.
+fn two_deals() -> Json {
+    catalog(&[deals("tblA", Some("Deals")), deals("tblB", Some("Deals"))], "tblA")
+}
+
+/// The run stopped with the stamp function's one message, naming the name
+/// and both types, and wrote nothing.
+fn stopped_naming_both(ran: &Ran) {
+    let failure = ran.failure();
+    assert!(failure.contains("a record's type is 'Deals'") && failure.contains("'tblA'") && failure.contains("'tblB'"), "{}", ran.done);
+    assert!(ran.sent("createRecord").is_empty(), "nothing is written: {}", ran.done);
+}
+
+/// A field read off the arrival: which type declares it a list depends on
+/// which type the record is, and a stamp two types show cannot say. Read
+/// as no type, the list would be absent rather than empty.
+#[test]
+fn a_field_read_off_a_record_whose_stamp_two_types_show_stops_the_run() {
+    stopped_naming_both(&run(&two_deals(), "Deals", "  t = c.Tags\n  write crm0-[:Notes]-> { Text: \"x\" }\n", None));
+}
+
+/// The waits a fired function's trigger opens: whether the record's type
+/// listens on the edge depends on which type the record is. Read as no
+/// type, the record would be taken at its word, and a wait opened on an
+/// edge neither type listens on.
+#[test]
+fn a_wait_off_a_record_whose_stamp_two_types_show_stops_the_run() {
+    let given = Given { stamps: vec![json!({ "path": "/statements/2/params/0", "opensWaits": ["Notes"] })], serves: &["park.waits.open"], ..Given::default() };
+    stopped_naming_both(&run_given(&two_deals(), "Deals", "  write crm0-[:Notes]-> { Text: \"x\" }\n", given));
+}
+
+/// A run's recording of a record as plain data reads the fields its type
+/// declares. A recording only observes: what it records of a record whose
+/// stamp two types show is the one message, and the run ends as it ends
+/// with no recording.
+#[test]
+fn a_recording_of_a_record_whose_stamp_two_types_show_says_why() {
+    let body = "  v = c\n  write crm0-[:Notes]-> { Text: \"x\" }\n";
+    let recorded = run_given(&two_deals(), "Deals", body, Given { recording: Some("values"), ..Given::default() });
+    let unrecorded = run_given(&two_deals(), "Deals", body, Given { recording: Some("none"), ..Given::default() });
+    assert_eq!(recorded.completed(), unrecorded.completed(), "{} / {}", recorded.done, unrecorded.done);
+    let traced = Json::Array(recorded.traced).to_string();
+    assert!(traced.contains("a record's type is 'Deals'") && traced.contains("'tblA'") && traced.contains("'tblB'"), "{traced}");
 }

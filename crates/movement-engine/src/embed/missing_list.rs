@@ -12,8 +12,12 @@ use super::*;
 use serde_json::json;
 
 fn catalog() -> Catalog {
+    Catalog::from_json(&catalog_json().to_string()).unwrap()
+}
+
+fn catalog_json() -> Json {
     let tags = json!({ "kind": "list", "of": "text" });
-    let json = json!({
+    json!({
         "adapters": { "shelf": { "constructionArgs": [], "canFire": true, "schemas": { "": {
             "positions": {
                 "Book": { "properties": {
@@ -40,8 +44,7 @@ fn catalog() -> Catalog {
         } } } },
         "credentials": {},
         "plugins": {}
-    });
-    Catalog::from_json(&json.to_string()).unwrap()
+    })
 }
 
 /// How the module answers a book's list cells (`Tags`, `Maybe`) and its
@@ -195,19 +198,43 @@ fn a_declared_list_field_the_module_leaves_out_or_answers_null_is_read_as_the_em
 /// Whether an arrival whose list cells are `cell` fires a listen filtered by
 /// `filter`.
 fn judged(filter: &str, cell: Cell) -> ListenVerdict {
+    judged_in(&catalog(), "Book", filter, cell)
+}
+
+/// `judged`, against `catalog`, the arrival stamped `stamp`.
+fn judged_in(catalog: &Catalog, stamp: &str, filter: &str, cell: Cell) -> ListenVerdict {
     let source = format!("import {{ shelf }} from adapters\nstore = connect shelf\nfunction m(x: <store-[:Book]->>) {{\n  return 1\n}}\nlisten to store-[x:Book WHERE {filter}]-> fire m\n");
-    let found = listens(&source, &catalog(), LANGUAGE_VERSION).unwrap();
-    assert_eq!(found.len(), 1, "{source}\n{:?}", check(&source, &catalog(), LANGUAGE_VERSION));
+    let found = listens(&source, catalog, LANGUAGE_VERSION).unwrap();
+    assert_eq!(found.len(), 1, "{source}\n{:?}", check(&source, catalog, LANGUAGE_VERSION));
     let arrival = PlanArrival {
         edge: "Book".into(),
         key: None,
-        landing: ArrivedRecord { record_type: Some("Book".into()), fields: Data::to_json(&book(cell)), unknown: Vec::new() },
+        landing: ArrivedRecord { record_type: Some(stamp.into()), fields: Data::to_json(&book(cell)), unknown: Vec::new() },
         parents: Vec::new(),
         taken_applied: false,
         scoped: false,
     };
     let none = PluginAnswers::default();
     found[0].judge(&arrival, Judging { now_ms: 0.0, answers: &none })
+}
+
+/// 0.18.2: an arrival a module not yet released again stamped `Shelved`,
+/// where both `Book` and `Case` show that name. Which fields are lists
+/// depends on which type the record is, so the judge cannot judge it: it is
+/// undecided, saying why, where read as no type its left out list would be
+/// absent and the listen would not fire.
+#[test]
+fn a_listen_on_an_arrival_whose_stamp_two_types_show_is_undecided_naming_both() {
+    let mut json = catalog_json();
+    let positions = &mut json["adapters"]["shelf"]["schemas"][""]["positions"];
+    for shown in ["Book", "Case"] {
+        positions[shown]["displayName"] = json!("Shelved");
+    }
+    let catalog = Catalog::from_json(&json.to_string()).unwrap();
+    let ListenVerdict::Undecided { reason: UndecidedReason::Unjudgeable(reason) } = judged_in(&catalog, "Shelved", "count(x.Tags) == 0", Cell::Missing) else {
+        panic!("not undecided: {:?}", judged_in(&catalog, "Shelved", "count(x.Tags) == 0", Cell::Missing));
+    };
+    assert!(reason.contains("a record's type is 'Shelved'") && reason.contains("'Book'") && reason.contains("'Case'"), "{reason}");
 }
 
 /// The judge of a listen's filter reads an arrival's list cells as a run

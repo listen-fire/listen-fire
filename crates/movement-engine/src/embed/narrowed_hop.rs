@@ -616,3 +616,18 @@ fn an_exists_tests_the_pin_written_last_first() {
     assert_eq!(ran_against(&format!("  v = exists({hop})\n"), truthful(), catalog()).0, Ok(json!(true)));
     assert_eq!(ran_against(&format!("  v = exists({hop}-[:Company]->)\n"), truthful(), catalog()).0, Ok(json!(true)));
 }
+
+/// 0.18.2: a module not yet released again stamps an entry with a name, and
+/// here two members show it. The gate cannot say which member the entry is,
+/// so the run stops naming both rather than drop the entry or test it as
+/// either.
+#[test]
+fn an_entry_stamped_with_a_name_two_members_show_stops_the_run() {
+    let mut schema = schema_with(json!({}));
+    for member in [DEALS, PIPELINE] {
+        schema["positions"][member]["displayName"] = json!("Entry");
+    }
+    let ambiguous = Affinity { stamp: "Entry", ..Affinity::new(1) };
+    let failure = ran_against(&format!("{DEAL}  v = deal.Status\n"), ambiguous, catalog_of(schema)).0.unwrap_err();
+    assert!(failure.contains("a record's type is 'Entry'") && failure.contains(&format!("'{DEALS}'")) && failure.contains(&format!("'{PIPELINE}'")), "{failure}");
+}
