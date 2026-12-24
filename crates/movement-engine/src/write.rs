@@ -18,6 +18,7 @@
 
 use std::rc::Rc;
 
+use movement_checker::types::position::TypeName;
 use movement_parser::ast::{self, FieldWriteMode, PathRoot, RefusalHandler, WriteExpression, WriteTarget};
 use movement_parser::catalog::types::{Composite, FieldType, InstanceSchema, RefusalSchema};
 use movement_parser::lowering::expression::{Expression, TraversalStep};
@@ -901,7 +902,7 @@ impl Run<'_> {
             Some(graph) => graph,
             None => graph_of(&root)?,
         };
-        let record_type = infer_linked_type(graph.schema.as_ref(), &parent_type, &edge, explicit_type, &name, verb)?;
+        let record_type = infer_linked_type(&graph, &parent_type, &edge, explicit_type, &name, verb)?;
         let data = parent_data.filter(|d| matches!(d, Js::Object(_) | Js::Array(_)));
         Ok(LinkedParent {
             graph,
@@ -2408,9 +2409,11 @@ pub(crate) fn discriminated_handle_type(schema: Option<&InstanceSchema>, record_
     Ok(position.filter(|position| schema.positions.0.contains_key(position)))
 }
 
-/// `inferLinkedSurfaceType`.
+/// `inferLinkedSurfaceType`: the key of the type a write along `edge_name`
+/// off a `parent_type` record in `graph` creates. A written `explicit` type
+/// is program text, read along the edge by the checker's own rule.
 pub(crate) fn infer_linked_type(
-    schema: Option<&InstanceSchema>,
+    graph: &InstanceBinding,
     parent_type: &str,
     edge_name: &str,
     explicit: Option<&str>,
@@ -2422,6 +2425,7 @@ pub(crate) fn infer_linked_type(
         Verb::Match => "match",
     };
     let (creates, written) = if verb == Verb::Write { ("write creates", "written") } else { ("match finds", "found") };
+    let schema = graph.schema.as_ref();
     let parent_key = crate::stamp::stamp_key(schema, parent_type).map_err(thrown)?;
     let edge = schema.and_then(|s| {
         s.positions.0.get(&parent_key).and_then(|p| p.edges.0.get(edge_name)).or_else(|| {
@@ -2440,7 +2444,14 @@ pub(crate) fn infer_linked_type(
         )));
     }
     if let Some(explicit) = explicit {
-        return Ok(explicit.to_string());
+        // An edge the schema does not describe leaves the name as written.
+        let Some((schema, edge)) = schema.zip(edge) else { return Ok(explicit.to_string()) };
+        return match movement_checker::types::position::written_type_along(schema, edge, explicit) {
+            TypeName::Stands(key) => Ok(key),
+            TypeName::Unknown => Ok(explicit.to_string()),
+            // The check refuses the program first; a run handed it anyway stops.
+            TypeName::Ambiguous(ambiguity) => Err(thrown(Failure::engine("MOVENG_RUNTIME", ambiguity.message(schema, &graph.name)))),
+        };
     }
     if let Some(edge) = edge {
         return Ok(edge.target.clone());

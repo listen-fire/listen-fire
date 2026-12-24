@@ -709,6 +709,15 @@ pub fn type_name_on_edge(schema: &InstanceSchema, target: &str, name: &str) -> T
     type_name_among(name, &types)
 }
 
+/// A write's explicit type, as a program writes it along `edge`: read among
+/// the types the edge lands on (`type_name_on_edge`); a polymorphic edge
+/// that names no union of them leaves the whole connection. The check and
+/// the run read it by this one rule.
+pub fn written_type_along(schema: &InstanceSchema, edge: &EdgeSchema, name: &str) -> TypeName {
+    let enumerates_targets = edge.polymorphic != Some(true) || schema.unions.as_ref().is_some_and(|u| u.contains_key(&edge.target));
+    if enumerates_targets { type_name_on_edge(schema, &edge.target, name) } else { type_name_in(schema, name) }
+}
+
 /// The record a type name names in `instance`: the type it stands for, else
 /// what the root collection of that name holds. A name two types show
 /// names none; where it is written, the checker says so.
