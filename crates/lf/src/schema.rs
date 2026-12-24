@@ -1760,6 +1760,30 @@ mod tests {
         assert_eq!(schema.get("positions").and_then(|p| p.get("tblA")).and_then(|p| p.get("edges")).and_then(|e| e.get("Notes")).and_then(|e| e.get("target")).map(Js::to_json), Some(r#""Note""#.into()));
     }
 
+    /// A type only written to has no position, so its write shape says the
+    /// name it shows, where its key is not it; a module whose ids are its
+    /// names gets the catalog it had before.
+    #[test]
+    fn a_type_only_written_to_shows_its_name_on_its_write_shape_where_the_key_is_not_it() {
+        let projected = |type_id: &str| {
+            let entries = [js(&format!(r#"{{ "typeId": "{type_id}", "displayName": "Notes", "writable": true, "readable": false }}"#))];
+            let described = js(&format!(r#"{{ "typeId": "{type_id}", "displayName": "Notes", "fields": [{{ "fieldId": "Title", "displayName": "Title", "kind": "string", "writable": true }}], "references": [] }}"#));
+            let descriptors: IndexMap<String, Js> = [(type_id.to_string(), described)].into_iter().collect();
+            let schema = describe_external_schema("crm", &Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+            assert!(schema.get("positions").is_some_and(|p| p.get(type_id).is_none()), "a type only written to has no position");
+            schema.get("writableRoots").unwrap().to_json()
+        };
+        assert_eq!(
+            projected("tblNote"),
+            r#"{"tblNote":{"fields":{"Title":"text"},"resultShape":{"externalId":"text","url":"text","Title":"text"},"displayName":"Notes"}}"#
+        );
+        assert_eq!(
+            projected("Notes"),
+            r#"{"Notes":{"fields":{"Title":"text"},"resultShape":{"externalId":"text","url":"text","Title":"text"}}}"#,
+            "a key equal to its name shows nothing more"
+        );
+    }
+
     #[test]
     fn a_connection_whose_module_gives_two_shapes_one_id_is_refused() {
         let deals = js(r#"{ "typeId": "tblA", "displayName": "Deals", "writable": true, "readable": true }"#);
