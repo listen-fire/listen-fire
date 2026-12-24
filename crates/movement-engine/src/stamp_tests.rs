@@ -1,0 +1,223 @@
+//! 0.18.2: a type's key is its module's own id, and the name a program
+//! writes is only the name the type shows. A record's stamp is read as a key
+//! first; a stamp that is the name one type shows (a run parked before the
+//! change, a module not yet released again) finds that type; a name two
+//! types show stops the run. Each run here is an arrival on `crm0`'s
+//! `Deals` firing `sync(c)`, against a scripted host whose catalog the test
+//! builds by hand, since no tool on this branch yet keys a type by an id
+//! that differs from its name. The checker's word is not asked (the host
+//! answers the check with no findings).
+
+use std::cell::RefCell;
+
+use serde_json::{Value as Json, json};
+
+use crate::executor::{PendingRequest, Step};
+use crate::js::Js;
+
+/// A `Deals` table keyed `key`, showing `shown`, with an edge to the notes
+/// keyed `note`.
+fn deals(key: &str, shown: Option<&str>) -> (String, Json) {
+    let mut position = json!({ "properties": { "id": "text", "Name": "text" }, "edges": { "Notes": { "target": "note", "writable": true } } });
+    if let Some(shown) = shown {
+        position["displayName"] = json!(shown);
+    }
+    (key.to_string(), position)
+}
+
+/// `crm0`'s catalog: each of `tables`, the notes type (keyed `note`, shown
+/// `Note`), and the root collection `Deals` landing on `root`.
+fn catalog(tables: &[(String, Json)], root: &str) -> Json {
+    let mut positions = serde_json::Map::new();
+    let mut writable = serde_json::Map::new();
+    for (key, position) in tables {
+        positions.insert(key.clone(), position.clone());
+        writable.insert(key.clone(), json!({ "fields": { "Name": "text" }, "requiredFields": [], "resultShape": { "Name": "text" } }));
+    }
+    positions.insert("note".into(), json!({ "properties": { "id": "text", "Text": "text" }, "edges": {}, "displayName": "Note" }));
+    writable.insert("note".into(), json!({ "fields": { "Text": "text" }, "requiredFields": [], "resultShape": { "Text": "text" } }));
+    json!({ "adapters": { "crm": { "constructionArgs": [], "schemas": { "": {
+        "positions": positions,
+        "collections": { "Deals": { "target": root }, "Notes": { "target": "note" } },
+        "supportsInPlaceUpdate": true,
+        "writableRoots": writable,
+    } } } }, "credentials": {}, "plugins": {} })
+}
+
+struct Ran {
+    done: Json,
+    calls: Vec<(String, Json)>,
+    parked: Option<Json>,
+}
+
+impl Ran {
+    fn failure(&self) -> String {
+        self.done.get("failed").map(|failed| failed["error"]["message"].as_str().unwrap_or_default().to_string()).unwrap_or_default()
+    }
+
+    fn completed(&self) -> bool {
+        self.done.get("failed").is_none() && self.done.get("result").is_some()
+    }
+
+    fn sent(&self, method: &str) -> Vec<&Json> {
+        self.calls.iter().filter(|(called, _)| called == method).map(|(_, args)| args).collect()
+    }
+
+    /// The `Name` each update set: what an `IS` branch wrote.
+    fn names_written(&self) -> Vec<Json> {
+        self.sent("updateRecord").iter().map(|args| args["fields"]["Name"].clone()).collect()
+    }
+}
+
+/// `body` as `sync(c)`'s, on an arrival whose record the module stamped
+/// `stamp`, against `catalog`; resumed from `state` when given.
+fn run(catalog: &Json, stamp: &str, body: &str, state: Option<&Json>) -> Ran {
+    let source = format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\nfunction sync(c: <crm0-[:Deals]->>) {{\n{body}}}\n\nlisten to crm0-[:Deals]-> fire sync\n");
+    let landing = crate::env::object_of(vec![
+        ("recordId", Js::str("deal-1")),
+        ("recordType", Js::str(stamp)),
+        ("fields", crate::env::object_of(vec![("id", Js::str("deal-1")), ("Name", Js::str("Osprey"))])),
+    ]);
+    let arrival = crate::env::object_of(vec![("adapterType", Js::str("crm")), ("edge", Js::str("Deals")), ("landing", landing)]);
+    let event = crate::env::object_of(vec![("pipelineInputId", Js::str("p")), ("adapterType", Js::str("crm")), ("triggerType", Js::str("arrival")), ("arrival", arrival)]);
+    let mut input = json!({
+        "entry": "segment", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1",
+        "serves": ["park.sink.commitTimerPark"], "now": "2026-12-24T12:00:00.000Z", "movementName": "sync",
+        "event": crate::env::encode_plain(&event), "catalog": catalog,
+    });
+    if let Some(state) = state {
+        input["resume"] = json!({ "state": state });
+    }
+    let methods = json!(["describe", "resolveEntity", "createRecord", "updateRecord", "linkRecords", "getFieldValue"]);
+    let calls: RefCell<Vec<(String, Json)>> = RefCell::default();
+    let parked: RefCell<Option<Json>> = RefCell::default();
+    let serve = |request: &PendingRequest| match (request.family, request.method.as_str()) {
+        ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+        ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": "crm", "methods": methods } }),
+        ("control.cancel", _) => json!({ "value": false }),
+        ("locks", "acquire") => json!({ "value": { "token": "k1" } }),
+        ("locks", "release") | ("trace", "append") => json!({}),
+        ("clock", "now") => json!({ "value": { "nowIso": "2026-12-24T12:00:00.000Z" } }),
+        ("park.sink", "commitTimerPark") => {
+            *parked.borrow_mut() = Some(request.args["state"].clone());
+            json!({})
+        }
+        ("adapters", "call") => {
+            let method = request.args["method"].as_str().unwrap().to_string();
+            let args = match crate::env::decode(&request.args["args"]) {
+                Ok(args) => crate::env::json_of_js(&args),
+                Err(e) => panic!("{method}'s arguments: {e}"),
+            };
+            calls.borrow_mut().push((method.clone(), args.clone()));
+            let field = |name: &str| json!({ "fieldId": name, "displayName": name, "kind": "string", "writable": true, "required": false });
+            let result = match method.as_str() {
+                "describe" => json!({ "typeId": args["recordType"], "displayName": args["recordType"], "fields": [field("Name"), field("Text")], "references": [] }),
+                "resolveEntity" => json!({ "candidates": [] }),
+                "createRecord" => json!({ "adapterType": "crm", "externalId": "made-1", "recordType": args["recordType"], "data": {} }),
+                "updateRecord" => json!({ "adapterType": "crm", "externalId": args["externalId"], "recordType": args["recordType"], "data": {} }),
+                "linkRecords" => json!({ "created": true }),
+                other => panic!("unexpected adapter method {other}"),
+            };
+            json!({ "value": { "result": crate::env::encode_plain(&crate::env::js_of_json(&result)) } })
+        }
+        other => panic!("unexpected {other:?}"),
+    };
+    let mut segment = crate::begin(&input.to_string()).unwrap();
+    let mut step = segment.start().unwrap();
+    let mut outstanding = std::collections::VecDeque::new();
+    let done = loop {
+        match step {
+            Step::Done(done) => break done,
+            Step::Pending(pending) => {
+                outstanding.extend(pending);
+                let request = outstanding.pop_front().expect("a request to answer");
+                let answer = crate::read_answer(&serve(&request).to_string()).unwrap();
+                step = segment.answer(request.id, answer).unwrap();
+            }
+        }
+    };
+    Ran { done, calls: calls.into_inner(), parked: parked.into_inner() }
+}
+
+/// A note written off the arrival: the type it creates is read off the
+/// record's own type, found by its stamp.
+const NOTE_OFF_THE_ARRIVAL: &str = "  write c-[:Notes]-> { Text: \"x\" }\n";
+
+/// The note's create, and the parent it was sent under: the stamp as the
+/// module gave it, whatever the engine read it as.
+fn note_created(ran: &Ran) -> (Json, Json) {
+    let created = ran.sent("createRecord");
+    assert_eq!(created.len(), 1, "one note created: {}", ran.done);
+    (created[0]["recordType"].clone(), created[0]["parentLinks"][0]["recordType"].clone())
+}
+
+#[test]
+fn a_stamp_that_is_a_key_finds_its_position() {
+    let ran = run(&catalog(&[deals("tblA", Some("Deals"))], "tblA"), "tblA", NOTE_OFF_THE_ARRIVAL, None);
+    assert!(ran.completed(), "{}", ran.done);
+    assert_eq!(note_created(&ran), (json!("note"), json!("tblA")));
+}
+
+#[test]
+fn a_stamp_that_is_one_types_name_finds_it() {
+    let ran = run(&catalog(&[deals("tblA", Some("Deals"))], "tblA"), "Deals", NOTE_OFF_THE_ARRIVAL, None);
+    assert!(ran.completed(), "{}", ran.done);
+    assert_eq!(note_created(&ran), (json!("note"), json!("Deals")), "the module is sent its own stamp back");
+}
+
+#[test]
+fn a_stamp_two_types_show_stops_the_run_naming_both() {
+    let ran = run(&catalog(&[deals("tblA", Some("Deals")), deals("tblB", Some("Deals"))], "tblA"), "Deals", NOTE_OFF_THE_ARRIVAL, None);
+    let failure = ran.failure();
+    assert!(failure.contains("'Deals'") && failure.contains("'tblA'") && failure.contains("'tblB'"), "{}", ran.done);
+    assert!(ran.sent("createRecord").is_empty(), "nothing is written: {}", ran.done);
+}
+
+/// What `IS <crm0-[:written]->>` decides of the arrival, written to it.
+fn is_test(catalog: &Json, stamp: &str, written: &str) -> Vec<Json> {
+    let body = format!("  if (c IS <crm0-[:{written}]->>) {{\n    write c {{ Name: \"yes\" }}\n  }} else {{\n    write c {{ Name: \"no\" }}\n  }}\n");
+    let ran = run(catalog, stamp, &body, None);
+    assert!(ran.completed(), "{}", ran.done);
+    ran.names_written()
+}
+
+#[test]
+fn a_record_stamped_with_an_id_is_the_type_whose_name_is_written() {
+    let catalog = catalog(&[deals("tblA", Some("Deals"))], "tblA");
+    assert_eq!(is_test(&catalog, "tblA", "Deals"), [json!("yes")]);
+    assert_eq!(is_test(&catalog, "tblA", "Note"), [json!("no")], "another type's name");
+}
+
+#[test]
+fn a_record_an_older_module_stamped_with_a_name_is_the_type_that_shows_it() {
+    let catalog = catalog(&[deals("tblA", Some("Deals"))], "tblA");
+    assert_eq!(is_test(&catalog, "Deals", "Deals"), [json!("yes")]);
+    assert_eq!(is_test(&catalog, "Deals", "Note"), [json!("no")], "another type's name");
+}
+
+/// The coordinator's ruling: the written name is program text, read by the
+/// name a type shows and never as a key; only the stamp is read key first.
+#[test]
+fn a_written_name_is_the_type_that_shows_it_not_the_type_keyed_by_it() {
+    let catalog = catalog(&[deals("Deals", Some("Old Deals")), deals("tblB", Some("Deals"))], "tblB");
+    assert_eq!(is_test(&catalog, "tblB", "Deals"), [json!("yes")], "the type that shows the name");
+    assert_eq!(is_test(&catalog, "Deals", "Deals"), [json!("no")], "the type keyed by the name, which shows another");
+}
+
+/// A run parked before 0.18.2 holds a written record's type by its name.
+/// Resumed after the change, where the catalog keys that type by its id and
+/// shows it by that name, the run finds its type: a note is written off the
+/// handle and the handle is the type its name is written as.
+#[test]
+fn a_run_parked_with_a_deals_handle_resumes_and_finds_its_type() {
+    let body = "  d = write crm0-[:Deals]-> { Name: \"new\" }\n  await sleep(1h)\n  write d-[:Notes]-> { Text: \"x\" }\n  if (d IS <crm0-[:Deals]->>) {\n    write d { Name: \"yes\" }\n  } else {\n    write d { Name: \"no\" }\n  }\n";
+    let before = catalog(&[deals("Deals", None)], "Deals");
+    let parked = run(&before, "Deals", body, None);
+    let state = parked.parked.unwrap_or_else(|| panic!("no timer park committed: {}", parked.done));
+    assert!(state.to_string().contains(r#"["targetType","Deals"]"#),"the park holds the handle's type by its name: {state}");
+    let after = catalog(&[deals("tblA", Some("Deals"))], "tblA");
+    let resumed = run(&after, "tblA", body, Some(&state));
+    assert!(resumed.completed(), "{}", resumed.done);
+    assert_eq!(note_created(&resumed), (json!("note"), json!("Deals")), "the module is sent the held stamp back");
+    assert_eq!(resumed.names_written(), [json!("yes")]);
+}

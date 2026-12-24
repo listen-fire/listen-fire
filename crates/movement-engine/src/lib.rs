@@ -90,6 +90,8 @@ mod nested_wait_tests;
 mod plugin_binding_tests;
 #[cfg(test)]
 mod write_warnings_tests;
+#[cfg(test)]
+mod stamp_tests;
 
 use serde_json::Value as Json;
 #[cfg(test)]
