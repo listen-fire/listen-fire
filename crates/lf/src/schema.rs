@@ -1817,6 +1817,17 @@ mod tests {
         assert_eq!(one_type_per_id(&[deals.clone(), deals]), None, "one type listed twice alike is one type");
     }
 
+    /// Two entries showing one name say how the author can tell them apart:
+    /// by the name both show, whichever is listed first.
+    #[test]
+    fn two_shapes_under_one_id_that_show_one_name_are_named_once() {
+        let deals = js(r#"{ "typeId": "Deals", "displayName": "Deals", "writable": true, "readable": true }"#);
+        let other = js(r#"{ "typeId": "Deals", "displayName": "Deals", "writable": false, "readable": true }"#);
+        let said = Some("lists two different types under the id 'Deals', both shown 'Deals': give each type its own id");
+        assert_eq!(one_type_per_id(&[deals.clone(), other.clone()]).as_deref(), said);
+        assert_eq!(one_type_per_id(&[other, deals]).as_deref(), said);
+    }
+
     fn described_with(refusals: &str) -> Js {
         js(&format!(r#"{{ "typeId": "co", "displayName": "Company", "fields": [], "references": [], "refusals": {refusals} }}"#))
     }
