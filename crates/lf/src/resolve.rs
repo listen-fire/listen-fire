@@ -234,6 +234,10 @@ fn text(value: &Js, key: &str) -> Option<Option<String>> {
 /// The record type a listen's last edge hangs off: what its heads are. A
 /// listen over a union whose members' heads are of several types names
 /// them all (`Person or Company record`).
+pub fn shown_type(_listen: &Listen, key: &str) -> String {
+    key.to_string()
+}
+
 pub fn position_of(listen: &Listen) -> String {
     let types = head_types(listen);
     match types.as_slice() {
@@ -702,6 +706,34 @@ mod tests {
         let numbered = Js::parse(br#"{"recordType":"Board","identity":{"kind":"stable","recordId":7}}"#).unwrap();
         assert_eq!(head_of(&numbered).unwrap().record_id, "7");
         assert_eq!(head_of(&Js::parse(br#"{"recordType":"Board","identity":{"kind":"unstable","data":{}}}"#).unwrap()), None);
+    }
+
+    /// The types a listen's heads are come from its plan, which keys each by
+    /// its module's own id: an author is told the name the type shows.
+    #[test]
+    fn a_type_is_said_by_the_name_it_shows_not_the_key_its_module_files_it_under() {
+        let plan = r#"{"movement":"a","connection":"f","adapter":"feed","hops":[{"edge":"Boards","from":"","to":"tblBoard","judged":"resolved"},{"edge":"Notes","from":"tblBoard","to":"tblNote","judged":"arrival"}]}"#;
+        let schema = r#"{"positions":{"tblBoard":{"displayName":"Board","properties":{},"edges":{}},"tblNote":{"displayName":"Note","properties":{},"edges":{}}},"collections":{},"writableRoots":{}}"#;
+        let listen = Listen {
+            file: "notes".into(),
+            adapter: "feed".into(),
+            movement_name: "a".into(),
+            credential: None,
+            payload: None,
+            args: Vec::new(),
+            plan: serde_json::from_str(plan).unwrap(),
+            trigger_awaits: Default::default(),
+            field_ids: Default::default(),
+            schema: Some(movement_parser::catalog::types::read_catalog(schema).unwrap()),
+        };
+        assert_eq!(position_of(&listen), "Board");
+        assert_eq!(shown_type(&listen, "tblNote"), "Note");
+        assert_eq!(
+            ResolveFailure::OverLimit { limit: 2, position: shown_type(&listen, "tblBoard") }.line(&listen),
+            "LISTEN_SCOPE_LIMIT: notes:a matched more Boards than its limit of 2; it is suspended until its filter matches fewer"
+        );
+        assert_eq!(ResolveFailure::Read("feed: down".into()).line(&listen), "LISTEN_RESOLVE_FAILED: notes:a could not list the Boards it watches: feed: down");
+        assert_eq!(watched_count(&listen, &Resolution { heads: vec!["b1".into(), "b2".into()], ..Resolution::default() }), "2 Boards");
     }
 
     #[test]

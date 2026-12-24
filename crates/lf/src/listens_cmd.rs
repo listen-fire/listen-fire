@@ -81,7 +81,7 @@ fn alias_clause(alias: &str) -> String {
 fn line(set: &FileSet, listen: &Listen, state: Option<&ListenState>, cadence: Cadence, now_ms: i64) -> String {
     let plan = &listen.plan;
     let alias = plan.alias.as_ref().map(|a| alias_clause(a)).unwrap_or_default();
-    let path = path_of(plan);
+    let path = path_of(listen);
     let members = plan.member_plans();
     // Each hop as each member's traversal judges it, said once where they
     // agree (`resolved/arrival` where they do not).
@@ -137,7 +137,8 @@ fn line(set: &FileSet, listen: &Listen, state: Option<&ListenState>, cadence: Ca
 /// The listen's traversal as its plan holds it, each hop's WHERE whole
 /// (`f-[b:Boards WHERE b.Name == "Ops"]->-[n:Notes]->`); past a hop onto a
 /// union, the members it is watched for (`-[:Subjects]-><Person | Company>`).
-fn path_of(plan: &ListenPlan) -> String {
+fn path_of(listen: &Listen) -> String {
+    let plan = &listen.plan;
     let members = plan.member_plans();
     let Some(first) = members.first() else { return spell_name(&plan.connection) };
     let hops = first.hops.iter().enumerate().map(|(i, hop)| {
@@ -224,7 +225,31 @@ mod tests {
             compare("Name", "Ops"),
             compare("Kind", "team")
         );
-        let plan: ListenPlan = serde_json::from_str(&plan).unwrap();
-        assert_eq!(path_of(&plan), r#"f-[b:Boards WHERE b.Name == "Ops" AND b.Kind == "team"]->-[:`Open Notes`]->"#);
+        assert_eq!(path_of(&listening(&plan, None)), r#"f-[b:Boards WHERE b.Name == "Ops" AND b.Kind == "team"]->-[:`Open Notes`]->"#);
+    }
+
+    /// A hop onto a union says the members it is watched for by the names
+    /// they show, never the keys their module files them under.
+    #[test]
+    fn a_listens_path_names_the_members_of_a_union_by_the_names_they_show() {
+        let plan = r#"{"movement":"a","connection":"f","adapter":"feed","hops":[{"edge":"Subjects","from":"","to":"Subject","judged":"arrival"}],
+            "members":[{"hops":[{"edge":"Subjects","from":"","to":"tblPerson","memberOf":"Subject","judged":"arrival"}]},{"hops":[{"edge":"Subjects","from":"","to":"tblCompany","memberOf":"Subject","judged":"arrival"}]}]}"#;
+        let schema = r#"{"positions":{"tblPerson":{"displayName":"Person","properties":{},"edges":{}},"tblCompany":{"displayName":"Company","properties":{},"edges":{}}},"collections":{},"writableRoots":{}}"#;
+        assert_eq!(path_of(&listening(plan, Some(schema))), "f-[:Subjects]-><Person | Company>");
+    }
+
+    fn listening(plan: &str, schema: Option<&str>) -> Listen {
+        Listen {
+            file: "notes".into(),
+            adapter: "feed".into(),
+            movement_name: "a".into(),
+            credential: None,
+            payload: None,
+            args: Vec::new(),
+            plan: serde_json::from_str(plan).unwrap(),
+            trigger_awaits: Default::default(),
+            field_ids: Default::default(),
+            schema: schema.map(|schema| movement_parser::catalog::types::read_catalog(schema).unwrap()),
+        }
     }
 }
