@@ -1586,8 +1586,9 @@ impl Checker<'_> {
                     .chain(schema.create_shapes.iter().flat_map(|shapes| shapes.iter()))
                     .chain(schema.update_shapes.iter().flat_map(|shapes| shapes.iter()));
                 for (type_name, shape) in shapes {
-                    let variants = shape.discriminated.iter().flat_map(|d| d.variants.iter());
-                    for (owner, shape) in std::iter::once((type_name, shape)).chain(variants) {
+                    let shown = crate::types::position::shown_name(schema, type_name);
+                    let variants = shape.discriminated.iter().flat_map(|d| d.variants.iter()).map(|(variant, shape)| (variant.as_str(), shape));
+                    for (owner, shape) in std::iter::once((shown, shape)).chain(variants) {
                         for (field, offered) in shape.field_functions.iter().flat_map(|fields| fields.iter()) {
                             let place = format!("'{field}' of {owner}");
                             if is_offered(offered, written) && !found.contains(&place) {
