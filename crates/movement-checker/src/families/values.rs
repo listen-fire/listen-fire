@@ -1823,11 +1823,12 @@ impl crate::checker::Checker<'_> {
     /// Whether it refused any.
     pub fn check_address_pins(&mut self, graph: &str, hops: &str, span: movement_parser::ast::Span, scope: crate::scope::ScopeId) -> bool {
         let crate::scope::Resolution::Found(id) = self.scopes.resolve(scope, graph) else { return false };
-        let schema = match &self.scopes.symbol(id).types.pos {
-            Some(Position::Meta { instance }) => instance.schema.clone(),
+        let instance = match &self.scopes.symbol(id).types.pos {
+            Some(Position::Meta { instance }) => instance.clone(),
             _ => return false,
         };
-        let address = crate::types::event_address::event_address_of_hops(hops);
+        let schema = instance.schema.clone();
+        let address = crate::types::event_address::event_address_in(&instance, hops);
         let pinned = address.as_ref().map(|address| address_pin_diagnostics(&schema, address)).unwrap_or_default();
         let mut refused = false;
         for found in pinned.into_iter().chain(type_where_enum_diagnostics(&schema, hops)) {
@@ -1850,10 +1851,11 @@ fn type_where_enum_diagnostics(schema: &movement_parser::catalog::types::Instanc
     let Ok(Expression::Traverse { steps, .. }) = crate::slots::expression_of_text(&probe) else { return Vec::new() };
     let [movement_parser::lowering::expression::TraversalStep::Edge(step)] = steps.as_slice() else { return Vec::new() };
     let Some(filter) = step.expression_filter.as_deref() else { return Vec::new() };
-    let landing = schema
-        .positions
-        .get(&step.edge_type_id)
-        .or_else(|| schema.collections.get(&step.edge_type_id).and_then(|c| schema.positions.get(&c.target)));
+    let landing = match crate::types::position::type_name_in(schema, &step.edge_type_id) {
+        crate::types::position::TypeName::Stands(key) => schema.positions.get(&key),
+        crate::types::position::TypeName::Ambiguous(_) => None,
+        crate::types::position::TypeName::Unknown => schema.collections.get(&step.edge_type_id).and_then(|c| schema.positions.get(&c.target)),
+    };
     let Some(landing) = landing else { return Vec::new() };
     let address_pinned = |key: &str| key == "action";
     let field_enum = |expr: &Expression| -> Option<Ty> {
