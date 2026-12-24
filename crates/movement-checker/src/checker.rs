@@ -1075,7 +1075,7 @@ impl<'c> Checker<'c> {
                     self.check_expr_slot(&ExprSlot::plain(subject_raw.clone(), slot.span), scope);
                 }
                 self.resolve_name(&type_.graph, slot.span, scope);
-                match self.is_type_in_place(type_, scope) {
+                match self.is_type_written_in_place(type_, scope) {
                     Ok(tested) => self.check_is_test(subject_raw, &tested, slot.span, scope, narrow_into),
                     Err(refusal) => self.report(crate::codes::UNKNOWN_TYPE_NAME, refusal, slot.span),
                 }

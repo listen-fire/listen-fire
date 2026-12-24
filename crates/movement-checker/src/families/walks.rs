@@ -2338,7 +2338,8 @@ impl crate::checker::Checker<'_> {
     }
 
     /// The `IS` test's walks rules: an unknown position, and the narrowing a
-    /// positive test declares into the arm (`narrow_into`).
+    /// positive test declares into the arm (`narrow_into`). `type_` is as
+    /// written (`is_type_written_in_place`): its name is read here, once.
     pub fn check_is_test(
         &mut self,
         subject_raw: &str,
@@ -2379,12 +2380,15 @@ impl crate::checker::Checker<'_> {
             return;
         }
         let instance = self.graph_instance(&type_.graph, scope);
-        if let (Some(instance), Some(position), None) = (&instance, &type_.position, &type_.hops_raw)
-            && let crate::types::position::TypeName::Ambiguous(ambiguity) = crate::types::position::type_name_in(&instance.schema, position)
+        let named = type_.hops_raw.as_deref().map_or(type_.position.clone(), crate::types::event_address::single_hop_edge);
+        if let (Some(instance), Some(name)) = (&instance, &named)
+            && let crate::types::position::TypeName::Ambiguous(ambiguity) = crate::types::position::type_name_in(&instance.schema, name)
         {
             self.report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &type_.graph), span);
             return;
         }
+        let keyed = self.is_type_by_key(type_.clone(), scope);
+        let type_ = &keyed;
         if let (Some(instance), Some(position)) = (&instance, &type_.position)
             && crate::types::position::position_ref_in(instance, position).is_none()
         {

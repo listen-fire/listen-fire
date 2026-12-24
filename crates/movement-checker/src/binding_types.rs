@@ -646,7 +646,14 @@ impl Checker<'_> {
     /// there (`IsType::of_alias`). Err with the refusal where IS takes no
     /// such type in place: a value type, a union, `| null`.
     pub(crate) fn is_type_in_place(&self, type_: &IsType, scope: ScopeId) -> Result<IsType, String> {
-        let alias = |tested: &IsType| match self.scopes.resolve(scope, &tested.graph) {
+        self.is_type_written_in_place(type_, scope).map(|written| self.is_type_by_key(written, scope))
+    }
+
+    /// `is_type_in_place` with its type name as written, for the one check
+    /// that reads the name (`check_is_test`): a key read again as a name
+    /// could stand for another type.
+    pub(crate) fn is_type_written_in_place(&self, type_: &IsType, scope: ScopeId) -> Result<IsType, String> {
+        let alias =|tested: &IsType| match self.scopes.resolve(scope, &tested.graph) {
             Resolution::Found(id) if tested.position.is_none() && tested.hops_raw.is_none() && self.scopes.symbol(id).kind == SymbolKind::Type => Some(id),
             _ => None,
         };
@@ -657,7 +664,7 @@ impl Checker<'_> {
         })
         .map_err(|_| movement_parser::ast::AliasChainTooLong::message(&type_.graph))?;
         if alias(&tested).is_none() {
-            return Ok(self.is_type_by_key(tested, scope));
+            return Ok(tested);
         }
         let plane = self.declared_plane_in(&tested.graph, scope).unwrap_or_default();
         let named = plane.field.as_ref().map(spell_type).or_else(|| plane.pos.as_deref().map(describe_position)).unwrap_or_else(|| "nothing".into());
@@ -670,7 +677,7 @@ impl Checker<'_> {
     /// An `IS` test's one plain hop names a record type by the name it shows;
     /// every later rule compares keys. A name that stands for no one type is
     /// left as written, for the test's own check to refuse.
-    fn is_type_by_key(&self, tested: IsType, scope: ScopeId) -> IsType {
+    pub(crate) fn is_type_by_key(&self, tested: IsType, scope: ScopeId) -> IsType {
         let (Some(name), None) = (&tested.position, &tested.hops_raw) else { return tested };
         let Resolution::Found(id) = self.scopes.resolve(scope, &tested.graph) else { return tested };
         let Some(Position::Meta { instance }) = &self.scopes.symbol(id).types.pos else { return tested };
