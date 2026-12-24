@@ -3,6 +3,7 @@
 // package ships is read, and the process is run with a token of its own. The package's start file runs the example
 // project's fake CRM, so a program writes through it over the wire. Every test stops what it started.
 
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -420,6 +421,50 @@ describe('what a start checks before anything runs, refused with the tool\'s cod
 
   test('a node older than the range admits', () => refusedWith('NODE_MODULE_NODE_MISSING', { engines: '>=99' }));
 
+  test('a link on the way to the module', () =>
+    refusedWith('MODULE_FOLDER_LINKED', {
+      change: (at) => {
+        const real = join(at.scratch, 'real-crm');
+        execFileSync('mv', [join(at.project, 'lf-modules/@acme/crm'), real]);
+        symlinkSync(real, join(at.project, 'lf-modules/@acme/crm'));
+      },
+    }));
+
+  test('a package folder that leads outside the module', () =>
+    refusedWith('NODE_MODULE_START_OUTSIDE', {
+      change: (at) => {
+        const packageFolder = join(at.project, 'lf-modules/@acme/crm/node_modules', PACKAGE);
+        const elsewhere = join(at.scratch, 'package');
+        execFileSync('mv', [packageFolder, elsewhere]);
+        symlinkSync(elsewhere, packageFolder);
+      },
+    }));
+
+  test('an install entry that leads outside the package', () =>
+    refusedWith('NODE_MODULE_START_OUTSIDE', {
+      change: (at) => {
+        const entry = join(at.project, 'lf-modules/@acme/crm/node_modules', PACKAGE, 'lf-external.yaml');
+        writeFileSync(join(at.scratch, 'entry.yaml'), ADAPTER);
+        rmSync(entry);
+        symlinkSync(join(at.scratch, 'entry.yaml'), entry);
+      },
+    }));
+
+  test('an install entry that is not YAML', () => refusedWith('NODE_MODULE_START_UNREADABLE', { installEntry: 'name: [crm\n' }));
+
+  test('an install entry of a plugin', () => refusedWith('MODULE_KIND_NOT_INSTALLABLE', { installEntry: `name: crm\nkind: plugin\ncommand: [node, ${START}]\n` }));
+
+  test('a start time limit no timer can wait', async () => {
+    const at = nodeProject({ installEntry: ADAPTER, startFile: '' });
+    await expect(start({ project: at.project, name: '@acme/crm', startTimeoutMs: 0 })).rejects.toThrow('startTimeoutMs must be a whole number of milliseconds from 1 to 2147483647; this is 0');
+  });
+
+  test('a lock entry held in a role', async () => {
+    const at = { project: freshFolder(), scratch: freshFolder() };
+    nodeProject({ project: at, name: 'ocr=@acme/crm', installEntry: ADAPTER, startFile: '' });
+    await expect(start({ project: at.project, name: 'ocr=@acme/crm' })).rejects.toMatchObject({ code: 'MODULE_ROLE_NOT_SUPPORTED' });
+  });
+
   test('a module that declares files, which a Node product does not yet carry to it', () =>
     refusedWith(
       'NODE_MODULE_NOT_SERVED',
@@ -526,4 +571,49 @@ listen to manual-[:Invocations]-> fire both
     rmSync(join(at.project, 'lf-modules/@acme/crm/node_modules/.package-lock.json'));
     await expect(loadInstalledModules(join(at.project, 'lf-modules'))).rejects.toMatchObject({ code: 'NODE_MODULE_NOT_INSTALLED_HERE' });
   });
+});
+
+test("an install entry with no auth is given MODULE_TOKEN, every call carries it, and it stops working with the process", async () => {
+  const at = nodeProject({ installEntry: '', startFile: '' });
+  const state = join(at.scratch, 'crm.json');
+  const pidFile = join(at.scratch, 'pid');
+  const unexpected = join(at.scratch, 'unexpected');
+  // Before the CRM runs: every request it is sent that does not carry this process's MODULE_TOKEN is noted.
+  const startFile = `const http = require('node:http'); const fs = require('node:fs');
+const serve = http.createServer;
+http.createServer = (handler) => serve((req, res) => {
+  if (req.headers.authorization !== 'Bearer ' + process.env.MODULE_TOKEN) fs.appendFileSync(${JSON.stringify(unexpected)}, String(req.headers.authorization) + '\\n');
+  handler(req, res);
+});
+require('node:module').syncBuiltinESMExports();
+${crmStart(pidFile)}`;
+  nodeProject({ project: at, installEntry: `name: crm\nkind: adapter\ncommand: [node, ${START}]\nenv:\n  ACME_CRM_STATE: ${JSON.stringify(state)}\n`, startFile });
+  const crm = await start({ project: at.project, name: '@acme/crm' });
+  const host = createEmbeddedHost({ modules: [crm.module], moduleHost: () => ({ log: SILENT }) });
+  await host.connect('acme', { name: 'plain', module: crm.module.module });
+  const source = MAKE(crm.module.package).replace('import { north } from credentials\n\n', '').replace(' using north', '');
+  expect(await host.save('acme', { name: 'make', source })).toEqual({ saved: true, listens: 1 });
+  const [ran] = await host.run('acme', { program: 'make' });
+  expect(ran?.outcome).toMatchObject({ ok: true, parked: false });
+  expect(stateIn(state)).toMatchObject({ companies: [{ fields: { Name: 'Acme' } }] });
+  expect(existsSync(unexpected)).toBe(false);
+  await crm.stop();
+  expect(gone(pidIn(pidFile))).toBe(true);
+});
+
+test("a write's warning from a started module reaches the run's trace", async () => {
+  const at = nodeProject({ installEntry: '', startFile: '' });
+  nodeProject({ project: at, installEntry: crmEntry(join(at.scratch, 'crm.json'), '  ACME_CRM_WRITE_WARNING: partly\n'), startFile: crmStart(join(at.scratch, 'pid')) });
+  const crm = await start({ project: at.project, name: '@acme/crm' });
+  const entries: unknown[] = [];
+  const host = createEmbeddedHost({
+    modules: [crm.module],
+    moduleHost: () => ({ log: SILENT }),
+    engine: { trace: { append: async ({ entries: added }) => void entries.push(...added) } },
+  });
+  await host.connect('acme', { name: 'north', module: crm.module.module, credential: { token: 'dev-token' } });
+  expect(await host.save('acme', { name: 'make', source: MAKE(crm.module.package) })).toEqual({ saved: true, listens: 1 });
+  const [ran] = await host.run('acme', { program: 'make' });
+  expect(ran?.outcome).toMatchObject({ ok: true });
+  expect(entries.filter((entry) => Reflect.get(Object(entry), 'kind') === 'warning')).toEqual([{ kind: 'warning', code: 'MOVENG_WRITE_WARNING', message: 'acme_crm Company company-1: partly' }]);
 });
