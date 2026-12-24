@@ -2193,18 +2193,20 @@ impl crate::checker::Checker<'_> {
     }
 }
 
-/// A union's member addressed by its action, as a type:
-/// `<gh-[e:`Event` WHERE e.action == "opened"]->>`.
-fn address_source(instance: &str, event: &str, (key, value): &(&str, &str)) -> String {
+/// A union's member addressed by its action, as a type, its event by the
+/// name it shows: `<gh-[e:`Event` WHERE e.action == "opened"]->>`.
+fn address_source(instance: &str, event_shown: &str, (key, value): &(&str, &str)) -> String {
     let value = serde_json::to_string(value).expect("strings always serialise");
-    format!("<{instance}-[e:`{event}` WHERE e.{key} == {value}]->>")
+    format!("<{instance}-[e:`{event_shown}` WHERE e.{key} == {value}]->>")
 }
 
 /// The IS test a NARROWING message suggests: the first `action` option whose
-/// narrowing of the union's own address carries what was asked for.
+/// narrowing of the union's own address carries what was asked for. An
+/// event whose name stands for no one type is given no test to copy.
 fn narrowing_example(u: &crate::types::position::UnionPosition, carrying: &[&String]) -> String {
     let fallback = format!("x IS <{}-[:`…` WHERE …]->>", u.instance.name);
     let Some(address) = &u.address else { return fallback };
+    let Some(event_shown) = crate::types::position::name_written_for(&u.instance.schema, &address.event) else { return fallback };
     let action = u.instance.schema.positions.get(&address.event).and_then(|p| p.properties.get("action")).map(Ty::from_schema);
     let Some(Ty::Enum { options, .. }) = action else { return fallback };
     for option in options {
@@ -2215,7 +2217,7 @@ fn narrowing_example(u: &crate::types::position::UnionPosition, carrying: &[&Str
         }
         let key = crate::types::event_address::event_address_key(&crate::types::event_address::EventAddress { event: address.event.clone(), narrowing });
         if carrying.iter().any(|v| **v == key) {
-            let address = address_source(&u.instance.name, &address.event, &("action", option.as_str()));
+            let address = address_source(&u.instance.name, event_shown, &("action", option.as_str()));
             return format!("x IS {address}");
         }
     }
