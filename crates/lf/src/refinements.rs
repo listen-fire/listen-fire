@@ -1446,6 +1446,20 @@ mod tests {
         }
     }
 
+    /// A type only a record field holds (the catalog's `heldOnly`) is not
+    /// one a program may name, so the search does not take it for one: a
+    /// name it shows is searched among the members as any unknown name is.
+    #[test]
+    fn a_type_only_a_record_field_holds_is_not_offered_by_the_search() {
+        let schema = Js::parse(br#"{"positions":{"Spreadsheet":{"properties":{"Title":"text"},"edges":{}},"tblM":{"displayName":"Money","heldOnly":true,"properties":{"Amount":"text"},"edges":{}}},"collections":{"Spreadsheet":{"target":"Spreadsheet"}},"writableRoots":{}}"#).unwrap();
+        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: false, same_titles: false };
+        let walker = Walker::new(&walk, "sheets");
+        let source = "import { sheets } from adapters\ns = connect sheets\n\nfunction f(m: <s-[:Money]->>) {\n  return m\n}\n";
+        let found = chains(source);
+        let refined = block_on(refine_instance_schema(schema, &found.iter().collect::<Vec<_>>(), &Refining { adapter: "sheets", entries: &[], walker: &walker })).unwrap();
+        assert_eq!(walk.asked.borrow().first().map(String::as_str), Some("meta:"), "searched among the members: {}", refined.to_json());
+    }
+
     /// The review's M2: two sheets of one title are two members, so a WHERE
     /// on the title selects neither alone.
     #[test]
