@@ -88,7 +88,7 @@ function assertStatement(made: FakeTokenAddress['exchanges'][number] | undefined
 // ---------------------------------------------------------------------------------------------
 // The adapter.
 
-const METHODS = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),\n";
+const METHODS = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest' && (m !== 'runPeriodic' || periodicTask !== undefined)),\n";
 const CALLED = '    hostCredential = req.headers.authorization;\n';
 
 /** The example project whose CRM declares `credentials`, writes every request it is sent to `received.log`

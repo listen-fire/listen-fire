@@ -48,7 +48,7 @@ function google(scope = SCOPE): Record<string, unknown> {
   };
 }
 
-const METHODS = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),\n";
+const METHODS = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest' && (m !== 'runPeriodic' || periodicTask !== undefined)),\n";
 
 /** The example, its external declaring `credentials` (rewritten in place by a second call). */
 function declare(dir: string, credentials: unknown[]): void {

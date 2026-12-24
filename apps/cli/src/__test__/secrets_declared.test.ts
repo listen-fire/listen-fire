@@ -52,8 +52,8 @@ function project(tokenUrl: string, options: { secrets?: string; answering?: stri
   writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('field: token', 'field: access_token').replace('env:\n', 'env:\n  CREDENTIAL_LOG: "{lf}/credential.log"\n'));
   const server = join(dir, 'externals/acme_crm/server.mjs');
   const source = readFileSync(server, 'utf8');
-  const methods = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),\n";
-  const parse = '      const { method, params, hostLimits, budget } = JSON.parse(body);\n';
+  const methods = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest' && (m !== 'runPeriodic' || periodicTask !== undefined)),\n";
+  const parse = '      const { method, params, hostLimits, budget, settings } = JSON.parse(body);\n';
   const answer = '      send(res, 200, { ok: true, result: await handler(params ?? {}, { budget }) });\n';
   const declaration = JSON.stringify([
     { name: 'acme', kind: 'oauth2', fields: [{ name: 'webhook_secret' }], oauth2: { authorizeUrl: 'https://acme.example.test/authorize', tokenUrl } },

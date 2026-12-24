@@ -30,7 +30,7 @@ function project(vault: SecretsModule, options: { local?: string | null; credent
   writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('field: token', 'field: access_token').replace('env:\n', 'env:\n  AUTH_LOG: "{lf}/auth.log"\n'));
   const server = join(dir, 'externals/acme_crm/server.mjs');
   const check = "if (!/^Bearer \\S+/.test(req.headers.authorization ?? '')) {";
-  const methods = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),\n";
+  const methods = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest' && (m !== 'runPeriodic' || periodicTask !== undefined)),\n";
   let source = readFileSync(server, 'utf8');
   assert.ok(source.includes(check) && source.includes(methods), 'the example external changed; update this test patch');
   source = source.replace(check, `(await import('node:fs')).appendFileSync(process.env.AUTH_LOG, (req.headers.authorization ?? '') + '\\n');\n    ${check}`);

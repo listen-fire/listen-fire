@@ -37,7 +37,7 @@ function project(credentials: Declaration[], secrets?: string): string {
   mkdirSync(join(dir, '.lf'), { recursive: true });
   const server = join(dir, 'externals/acme_crm/server.mjs');
   const source = readFileSync(server, 'utf8');
-  const methods = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest'),\n";
+  const methods = "    methods: Object.keys(METHODS).filter((m) => m !== 'manifest' && (m !== 'runPeriodic' || periodicTask !== undefined)),\n";
   assert.ok(source.includes(methods), 'the example external changed; update this test patch');
   writeFileSync(server, source.replace(methods, `${methods}    credentials: ${JSON.stringify(credentials)},\n`));
   if (secrets !== undefined) writeFileSync(join(dir, '.lf/secrets.yaml'), secrets, { mode: 0o600 });
