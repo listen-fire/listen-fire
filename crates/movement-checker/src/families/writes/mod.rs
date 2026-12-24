@@ -1634,9 +1634,16 @@ struct FieldFit<'h> {
 
 /// A written field's declared type, a record it holds typed by its position
 /// in the written record's instance, as a read of the same field types it.
+/// A landing of a node this run built holds what the type it lands on
+/// declares, so its fields are typed in that type's graph. A handle with no
+/// graph (an extracted record) declares no record a type names.
 fn write_field_type(handle: Option<&Position>, declared: &SchemaFieldType) -> Ty {
-    let holder = handle.and_then(position_schema_of_ref);
-    match crate::types::position::instance_of_ref(handle) {
+    let written = match handle {
+        Some(Position::Local(local)) => local.run_built.as_deref(),
+        handle => handle,
+    };
+    let holder = written.and_then(position_schema_of_ref);
+    match crate::types::position::instance_of_ref(written) {
         Some(instance) => crate::types::position::field_in(instance, holder.as_deref(), declared),
         None => Ty::from_schema(declared),
     }
