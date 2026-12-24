@@ -1,4 +1,0 @@
----
-"@listen-fire/embed": patch
----
-`startInstalledNodeModule({ project, name, hostUrl, callDeadlineMs, startTimeoutMs })` starts a module that `listen-fire add` placed as a Node program, after the checks `listen-fire` makes before a start, except the check of this machine's install record, and answers the module for `createEmbeddedHost({ modules })` and a `stop()`. Each started process holds a token of its own in `LF_HOST_TOKEN`; a product's models door asks `startedModuleOf`, `modelsRefusal` and `budgetRefusal`. Each call carries the connection's settings (the `constructionArgs` of `moduleHost`, checked as `listen-fire connect` checks them), and a process that ended on its own is started again at the next call. `loadInstalledModules` leaves a Node module that fills no role for `startInstalledNodeModule`, and `nodeModulesIn` names each.

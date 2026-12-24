@@ -1,5 +1,11 @@
 # @listen-fire/model-providers
 
+## 0.12.8
+
+### Patch Changes
+
+- 1e0e8be: `engines.node` is `>=24.20.0`: Node above 24 is admitted.
+
 ## 0.12.7
 
 ### Patch Changes

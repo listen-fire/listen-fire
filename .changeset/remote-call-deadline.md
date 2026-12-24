@@ -1,4 +1,0 @@
----
-"@listen-fire/engine": patch
----
-A call to a module served over the wire (`createRemoteAdapter`) has a deadline, `callDeadlineMs` on its config: 600000 by default, as listen-fire's `callTimeout`, a whole number from 1 to 2147483647, else refused when the adapter is made. A call past it fails with `Remote adapter at <url> did not answer "<method>" within <s>s (callDeadlineMs allows longer)`. fetch's own limits on a call's headers and body are off, so a call that waits longer than 300 seconds is answered when its deadline allows it. The engine depends on `undici` 7.30.2 for that. A call fetch itself fails says so in listen-fire's words: `Remote adapter at <url> could not be reached for method "<method>": <why>`. The config's `settings` are sent on every call as the protocol's `settings`, and a host that may start the module's process again gives `reach`, asked before each call for the address and secret of the process running now.

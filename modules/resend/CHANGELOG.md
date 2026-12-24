@@ -1,5 +1,11 @@
 # @listen-fire/resend
 
+## 0.19.1
+
+### Patch Changes
+
+- 1e0e8be: `engines.node` is `>=24.20.0`: Node above 24 is admitted.
+
 ## 0.19.0
 
 ### Minor Changes

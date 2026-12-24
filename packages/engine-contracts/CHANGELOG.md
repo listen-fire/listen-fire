@@ -1,5 +1,16 @@
 # @listen-fire/engine-contracts
 
+## 0.18.1
+
+### Patch Changes
+
+- e8e5aa0: An adapter call carries the run's budget (`budget`), as a priced call does, and a Node host may answer it a `budget` refusal, which parks the run at its cap.
+- 770dc2d: A call made for a step of a run carries the run's `budget`. The kit puts it, less what the call's earlier asks cost, on each model ask. An ask the host refuses throws `ModelBudgetSpentError`, and a call that lets it escape answers `budget_spent` (a write that sent its vendor a request first answers `write_may_have_applied`).
+- 1e0e8be: `engines.node` is `>=24.20.0`: Node above 24 is admitted.
+- 8b9a278: A component that declares `models` is lent the embedder's `moduleHost.models` (`loadComponent`, `loadComponentBytes`, `loadInstalledModules(folder, { moduleHost })`), told which module asks, and refused at load by name without it. Each answer's cost rides the call's own answer. An ask whose budget is spent is refused in listen-fire's words without asking, and the embedder's models may answer that refusal themselves. `HostModels` and `ModuleHostLending` are exported from `@listen-fire/embed`; `BUDGET_SPENT_MESSAGE` and `HostModelPricedAnswerShape` from `@listen-fire/engine-contracts`.
+- 66ae28f: `PROTOCOL_MINOR` is 15, adapter protocol 2.15, which names `warnings` on a write's answer. A host behaviour, so a module states no minor for it.
+- 7d626df: A write's answer (`createRecord`, `updateRecord`, `deleteRecord`, `linkRecords`, `unlinkRecords`) may carry `warnings`, a list of text; a link or unlink answer keeps it. A `warnings` that is not a list of text never fails a write that landed: the wire lets it through and the engine traces one warning saying it could not be read.
+
 ## 0.18.0
 
 ### Minor Changes

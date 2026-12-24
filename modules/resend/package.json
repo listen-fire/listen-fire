@@ -1,7 +1,7 @@
 {
   "name": "@listen-fire/resend",
   "license": "Apache-2.0",
-  "version": "0.19.0",
+  "version": "0.19.1",
   "description": "Inbound email through Resend as a module (`@lf/resend`): each message Resend receives at the address you set up, checked by its Svix signature, fetched from Resend's API with your key, with its fields and attachments. Built as a WebAssembly component.",
   "engines": {
     "node": ">=24.20.0"

@@ -1,5 +1,14 @@
 # @listen-fire/module-runtime
 
+## 0.13.1
+
+### Patch Changes
+
+- 8d2ab0b: `@listen-fire/embed`, `@listen-fire/module-kit` and `@listen-fire/module-runtime` declare `@listen-fire/engine-contracts` `>=0.18.1 <1.0.0` (they admitted 0.16.6, 0.12.0 and 0.12.0). Each reads names first shipped in contracts 0.18.1: the models door's priced answer (`HostModelPricedAnswer`), the budget refusal's words and code (`BUDGET_SPENT_MESSAGE`, `BUDGET_SPENT_CODE`) and the step call budget's shape (`WireBudgetShape`). Beside earlier contracts the kit and embed loaded and failed at the first call that read one.
+- 1e0e8be: `engines.node` is `>=24.20.0`: Node above 24 is admitted.
+- 8d2ab0b: A Node host's step call to a module carries what the run may still spend on the module's envelope (`budget`), for a component and for a process module, as listen-fire does: a model ask inside a step past the run's cap is refused at the door, and the run parks at its cap. `inStepCall` and `stepCallBudget` (`@listen-fire/module-runtime`, which the engine and the kit both depend on; the kit exports them too) set and read the figure. A plugin module's refused ask answers the engine the budget's refusal. The models lent over a models role refuse an ask whose prompt costs more than its budget leaves. Narrow break: `hostAdapter` takes the run's `ledger`, charges each call's cost to it and carries its budget; before, it dropped the cost.
+- 8d2ab0b: A role module's answer is handed each call's `ctx` as its fourth argument (`SlotAnswer`, `SlotContext`): `ctx.fetch`, whose every request names the call it belongs to, and `ctx.config.baseUrlOverride`, the names an adapter's `ctx` has. `componentRole` reads both from the call's envelope, as `componentAdapter` does. A role module reaches its vendor through `ctx.fetch` and reads the base URL from `ctx.config`, never through the global `fetch` or the `baseUrlOverride` import. A role module must be rebuilt against this kit to load in a Node host; a module built before still runs in listen-fire. `answerSlotRequest` takes the context as an optional fourth argument; a served module is handed its process's own `fetch` by default.
+
 ## 0.13.0
 
 ### Minor Changes

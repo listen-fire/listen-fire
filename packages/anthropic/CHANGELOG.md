@@ -1,5 +1,12 @@
 # @listen-fire/anthropic
 
+## 0.13.1
+
+### Patch Changes
+
+- 8d2ab0b: `parseJson` and `parseJsonReply`, which read a model's reply as JSON, are exported from `@listen-fire/engine/public/models`. `@listen-fire/anthropic` re-exports them from there and no longer depends on `jsonrepair`; `@listen-fire/engine` does.
+- 1e0e8be: `engines.node` is `>=24.20.0`: Node above 24 is admitted.
+
 ## 0.13.0
 
 ### Minor Changes

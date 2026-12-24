@@ -1,5 +1,11 @@
 # @listen-fire/pdf
 
+## 0.13.2
+
+### Patch Changes
+
+- 1e0e8be: `engines.node` is `>=24.20.0`: Node above 24 is admitted.
+
 ## 0.13.1
 
 ### Minor Changes

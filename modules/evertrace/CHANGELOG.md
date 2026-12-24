@@ -1,5 +1,11 @@
 # @listen-fire/evertrace
 
+## 0.15.1
+
+### Patch Changes
+
+- 1e0e8be: `engines.node` is `>=24.20.0`: Node above 24 is admitted.
+
 ## 0.15.0
 
 ### Minor Changes
