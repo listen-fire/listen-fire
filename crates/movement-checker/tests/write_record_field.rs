@@ -346,3 +346,33 @@ fn a_record_field_of_a_union_with_a_member_the_catalog_does_not_describe_is_refu
     let described = holder(either, MONEY_TYPE, r#"{"priced":["tblMoney"]}"#, r#"{"Name":"text"}"#);
     assert!(described.is_ok(), "{described:?}");
 }
+
+/// The codes `body` gets inside a function `m(deal)`, beside a node the
+/// program declares whose field `V` borrows a record field of a module's type
+/// (`<c-[:Deals]->.Value>`), in a catalog whose keys differ from the names
+/// they show (`tblDeal`, `tblMoney`).
+fn codes_beside_a_local_node(body: &str) -> Vec<String> {
+    let money = r#"{"kind":"record","position":{"kind":"position","position":"tblMoney"}}"#;
+    let catalog = holder(money, MONEY_TYPE, "{}", r#"{"Name":"text"}"#).unwrap();
+    let source = format!("import {{ crm }} from adapters\nc = connect crm\nnode N {{\n  V: <c-[:Deal]->.Value>\n}}\nfunction m(deal: <c-[:Deals]->>) {{\n{body}\n}}\n");
+    check_source(&source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
+}
+
+/// A graph built from such a node is held to the `money` the field holds, as
+/// the field read off a walked deal is: a number is refused.
+#[test]
+#[ignore = "finding C: graph<N> { V: 7 } checks clean, a local node's borrowed record field reads as any data"]
+fn a_local_node_s_borrowed_record_field_refuses_a_number() {
+    let none: Vec<String> = Vec::new();
+    assert_eq!(codes_beside_a_local_node("  v: <number> = deal.Value.amount"), none, "the walked deal's money reads as a money");
+    assert!(!codes_beside_a_local_node("  v: <number> = deal.Value").is_empty(), "the walked deal's money is not a number");
+    assert!(!codes_beside_a_local_node("  g = graph<N> { V: 7 }").is_empty(), "a number where a money is asked");
+}
+
+/// A `money` fits it and reads back as a `money`.
+#[test]
+#[ignore = "finding C: g.V.amount off a graph built with a money is refused MOV_READ_THROUGH_FIELD"]
+fn a_local_node_s_borrowed_record_field_takes_a_money_and_reads_it_as_one() {
+    let none: Vec<String> = Vec::new();
+    assert_eq!(codes_beside_a_local_node("  g = graph<N> { V: deal.Value }\n  n: <number> = g.V.amount"), none);
+}
