@@ -5,6 +5,7 @@
 ### Patch Changes
 
 - 1e0e8be: `engines.node` is `>=24.20.0`: Node above 24 is admitted.
+- The core peer floor is 0.18.1. The chapters teach a function's optional last parameter (`name?: <T>`), which 0.18.0's checker refuses, so a project on core 0.18.0 keeps the handbook's 0.18.0.
 
 ## 0.18.0
 
