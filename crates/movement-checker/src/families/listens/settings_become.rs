@@ -431,8 +431,16 @@ fn rewrite_of(statement: &ListenDeclaration, become_: &SettingsBecome, from: &Na
     // is typed by the record it lands on (a path is not a type's address).
     let param_type = match (kept, narrowed) {
         ([edge], _) => format!("<{}-[:{}]->>", spell_name(&statement.instance), spell_name(edge)),
-        (_, Some(landing)) => format!("<{}-[:{}]->>", spell_name(&statement.instance), spell_name(&landing)),
-        _ => format!("<{}-[:{}]->>", spell_name(&statement.instance), spell_name(landing_of(schema, kept).ok_or(NoRewrite::Unmapped)?)),
+        // A landing is written by the name it shows, where that name stands for it alone.
+        (_, Some(landing)) => {
+            let written = crate::types::position::name_written_for(schema, &landing).ok_or(NoRewrite::Unmapped)?;
+            format!("<{}-[:{}]->>", spell_name(&statement.instance), spell_name(written))
+        }
+        _ => {
+            let landing = landing_of(schema, kept).ok_or(NoRewrite::Unmapped)?;
+            let written = crate::types::position::name_written_for(schema, landing).ok_or(NoRewrite::Unmapped)?;
+            format!("<{}-[:{}]->>", spell_name(&statement.instance), spell_name(written))
+        }
     };
     Ok(Rewrite { path, param_type, param_from: become_.param_from.clone(), host_judged, uncompared, changed })
 }

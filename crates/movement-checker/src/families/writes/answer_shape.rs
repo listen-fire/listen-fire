@@ -50,7 +50,10 @@ impl Checker<'_> {
             for name in &clashing {
                 self.report(
                     codes::ANSWER_SHAPE,
-                    format!("'{node}' declares '{name}', a field every {landing} landing on '{edge_name}' has already: rename it in '{node}'"),
+                    format!(
+                        "'{node}' declares '{name}', a field every {} landing on '{edge_name}' has already: rename it in '{node}'",
+                        crate::types::position::shown_name(&handle_position.instance.schema, landing)
+                    ),
                     field.value.span,
                 );
             }

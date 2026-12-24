@@ -86,7 +86,8 @@ pub fn member_only(members: &[Position], offers: impl Fn(&Position) -> bool, sub
     let edge = spell_name(&past.edge);
     let narrowing = match subject {
         Some(Subject { name, step }) => {
-            let test = spell_if(&format!("{name} IS <{}-[:{}]->>", past.instance, spell_name(&offering.position)));
+            let shown = crate::types::position::shown_name(&offering.instance.schema, &offering.position);
+            let test = spell_if(&format!("{name} IS <{}-[:{}]->>", past.instance, spell_name(shown)));
             format!("Narrow it first (`{test} {{ … {step} … }}`)")
         }
         None => {

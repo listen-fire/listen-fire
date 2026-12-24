@@ -695,9 +695,9 @@ impl Checker<'_> {
             let available: Vec<String> = writable_edges_of(&instance).into_iter().map(|(parent, edge)| format!("{parent}-[:{edge}]->")).collect();
             let target_schema = instance.schema.positions.get(&edge.target);
             let cause = if target_schema.is_none_or(|s| s.undescribed == Some(true)) {
-                format!("nothing has described '{}' yet, so its writable fields aren't known here", edge.target)
+                format!("nothing has described '{}' yet, so its writable fields aren't known here", display_name_of(&instance, &edge.target))
             } else if target_schema.is_some_and(|s| s.properties.is_empty()) {
-                format!("'{}' has no fields to write", edge.target)
+                format!("'{}' has no fields to write", display_name_of(&instance, &edge.target))
             } else {
                 format!("'{}' fills it itself", instance.name)
             };
@@ -1762,7 +1762,7 @@ fn writable_edges_of(instance: &InstanceRef) -> Vec<(String, String)> {
     for (parent, position) in instance.schema.positions.iter() {
         for (edge, schema) in position.edges.iter() {
             if schema.writable == Some(true) {
-                out.push((parent.clone(), edge.clone()));
+                out.push((crate::types::position::shown_name(&instance.schema, parent).to_string(), edge.clone()));
             }
         }
     }
