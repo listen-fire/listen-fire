@@ -252,6 +252,34 @@ fn a_record_a_write_gave_back_reads_its_record_field_as_the_record_s_type() {
     }
 }
 
+/// The codes `source` gets, a whole program, against the deal written in place.
+fn program_codes(source: &str) -> Vec<String> {
+    check_source(source, &catalog(Writes::Root, "\"text\""), options())
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .filter(|d| d.severity.is_none())
+        .map(|d| d.code)
+        .collect()
+}
+
+/// A record field's type borrowed by path (`<c-[:Deal]->.Value>`), written
+/// inline or named by a `type`, is the record's type, as the field read off
+/// a walked deal is: a number is refused where a `money` is asked, a member
+/// it lacks is refused, and the deal's own value and its amount fit.
+#[test]
+fn a_record_field_s_borrowed_type_is_the_record_s_type() {
+    for (head, spelled) in [("", "<c-[:Deal]->.Value>"), ("type V = <c-[:Deal]->.Value>\n", "<V>")] {
+        let program = |body: &str| format!("import {{ crm }} from adapters\nc = connect crm\n{head}function m(deal: <c-[:Deal]->>) {{\n{body}\n}}\n");
+        let walked = program_codes(&program("  v: <number> = deal.Value"));
+        assert!(!walked.is_empty(), "a money where a number is asked is refused");
+        assert!(!program_codes(&program(&format!("  v: {spelled} = 7"))).is_empty(), "{head}{spelled} given 7");
+        let lacks = program_codes(&program(&format!("  v: {spelled} = deal.Value\n  x = v.nonexistent")));
+        assert_eq!(lacks, program_codes(&program("  x = deal.Value.nonexistent")), "{head}{spelled}: a member it lacks");
+        assert!(!lacks.is_empty(), "{head}{spelled}: a member it lacks");
+        assert_eq!(program_codes(&program(&format!("  v: {spelled} = deal.Value\n  n: <number> = v.amount"))), Vec::<String>::new(), "{head}{spelled}");
+    }
+}
+
 /// A deal filed under the key `tblDeal`, showing `Deal`, whose `Value`
 /// holds `VALUE`; `MORE`, the catalog's other types; `UNIONS`, its unions;
 /// `WRITTEN`, the fields a deal is written with.
