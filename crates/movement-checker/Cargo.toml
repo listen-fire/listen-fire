@@ -31,6 +31,10 @@ serde_json = { version = "1", features = ["float_roundtrip", "raw_value", "unbou
 # answers zones and no zone data is linked.
 default = ["native-zones"]
 native-zones = ["dep:jiff", "dep:jiff-tzdb"]
+# Every check of a source also checked against its catalog with each key
+# rewritten to differ from the name it shows (src/key_sweep.rs): run the
+# crate's tests with it to find a key printed where an author reads.
+key-sweep = []
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The engine's pins (its native-env): one zone database for both crates.

@@ -18,6 +18,8 @@ pub mod families;
 pub mod fires_fit;
 pub mod functions;
 pub mod host;
+#[doc(hidden)]
+pub mod key_sweep;
 mod meta;
 pub mod query;
 pub mod resume_view;
@@ -155,6 +157,13 @@ pub fn check_source(source: &str, catalog: &CatalogSnapshot, options: CheckOptio
 /// Its diagnostics quote the source in that form; a writer for a reader
 /// outside undoes it (`external_text`).
 pub fn check_form(source: &str, catalog: &CatalogSnapshot, options: CheckOptions) -> Result<Vec<Diagnostic>, ParseRefusal> {
+    #[cfg(feature = "key-sweep")]
+    key_sweep::report(source, catalog, options);
+    check_form_unswept(source, catalog, options)
+}
+
+/// `check_form`, which the key sweep checks by.
+pub(crate) fn check_form_unswept(source: &str, catalog: &CatalogSnapshot, options: CheckOptions) -> Result<Vec<Diagnostic>, ParseRefusal> {
     let program = movement_parser::stmt::parse_program(source, false).map_err(ParseRefusal::of)?;
     Ok(check_program(&program, catalog, options))
 }
@@ -190,6 +199,8 @@ pub fn check_answer_json(source: &str, catalog_json: &str, options: CheckOptions
         Ok(catalog) => catalog,
         Err(message) => return serde_json::json!({ "error": { "message": message } }),
     };
+    #[cfg(feature = "key-sweep")]
+    key_sweep::report(&form_of_text(source), &catalog, options);
     match movement_parser::stmt::parse_program(&form_of_text(source), false) {
         Ok(program) => answer::check_answer_with(&program, &catalog, options, asked).to_json(),
         Err(e) => ParseRefusal::of(e).to_json(),
