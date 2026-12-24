@@ -41,7 +41,7 @@ use crate::types::field::{
     HeldHandle, HeldWalk, Ty, closure_not_data_message, spell_type, field_assignable, field_kinds_compatible, field_type_compatible, handle_within,
     holds_records, is_list, is_maybe_absent, may_be_closure, may_be_list, spell_held_steps, strip_absent, takes_a_list, unbranded,
 };
-use crate::types::position::{HandlePosition, InstanceRef, Position, describe_position, display_name_of, position_schema_of_ref};
+use crate::types::position::{HandlePosition, InstanceRef, Position, describe_position, display_name_of, held_as_object, position_schema_of_ref};
 use crate::types::scope_env::SymbolTypes;
 use crate::types::Typing;
 
@@ -277,7 +277,7 @@ impl Checker<'_> {
             handle.as_ref().and_then(position_schema_of_ref).map(|schema| schema.edges.keys().cloned().collect());
         let mut omittable = 0;
         for field in &fields {
-            let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(Ty::from_schema);
+            let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(|declared| write_field_type(handle.as_ref(), declared));
             let schema = crate::types::position::instance_of_ref(handle.as_ref()).map(|instance| &*instance.schema);
             let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(|held| one_record_held(schema, held));
             if let Some(root) = &root
@@ -1353,6 +1353,35 @@ impl Checker<'_> {
             self.report(codes::WRITE_FIELD_TYPE, format!("{said}: {}", crate::families::list_for_one::remedy(crate::families::list_for_one::Join::No)), span);
             return;
         }
+        // A record the field holds is held to its members by the one fit a
+        // typed variable, a return and an argument meet. An absent value is
+        // the write's own absence rule's, and an append to one record the
+        // append rule's (MOV_WRITE_APPEND_NOT_MULTI), both judged above.
+        if !fit.relationship && holds_a_held_record(target) {
+            if matches!(value, Ty::Absent) || (fit.append && !is_list(Some(strip_absent(target)))) {
+                return;
+            }
+            let wanted = match strip_absent(target) {
+                Ty::List { of, .. } if fit.append && !may_be_list(value) => of.as_ref(),
+                _ => target,
+            };
+            let taker = crate::families::plain_text::Taker {
+                takes: format!("'{field_name}' on {subject} is"),
+                after: String::new(),
+                written: fit.path.map(str::to_string),
+                place: crate::families::plain_text::Place::Field { fill: fit.fill },
+                remedy: crate::binding_types::absence_remedy(None),
+            };
+            let handing = crate::families::fit::Handing {
+                value: Some(held_as_object(strip_absent(value))),
+                may_hold: None,
+                written: Some(written.into()),
+                this: taker.this().to_string(),
+                call: None,
+                span,
+            };
+            return self.fit_value(handing, &held_as_object(wanted), &taker);
+        }
         let is_record = matches!(strip_absent(value), Ty::Record(_));
         if is_record && fit.relationship {
             return;
@@ -1480,7 +1509,7 @@ impl Checker<'_> {
         let unique_by: &[UniqueClause] = if implied_identity { &[] } else { &matched.unique_by };
         self.check_identity(unique_by, root.as_ref(), &root_description, scope, local);
         for field in &fields {
-            let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(Ty::from_schema);
+            let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(|declared| write_field_type(handle.as_ref(), declared));
             let schema = crate::types::position::instance_of_ref(handle.as_ref()).map(|instance| &*instance.schema);
             let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(|held| one_record_held(schema, held));
             if let Some(root) = &root
@@ -1601,6 +1630,26 @@ struct FieldFit<'h> {
     one_record: Option<&'h str>,
     /// The field's address (`c-[:Company]->.Stage`): its type borrowed by path.
     path: Option<&'h str>,
+}
+
+/// A written field's declared type, a record it holds typed by its position
+/// in the written record's instance, as a read of the same field types it.
+fn write_field_type(handle: Option<&Position>, declared: &SchemaFieldType) -> Ty {
+    let holder = handle.and_then(position_schema_of_ref);
+    match crate::types::position::instance_of_ref(handle) {
+        Some(instance) => crate::types::position::field_in(instance, holder.as_deref(), declared),
+        None => Ty::from_schema(declared),
+    }
+}
+
+/// Whether a field holds a record a value is written as: one, one that may
+/// be absent, or a list of them.
+fn holds_a_held_record(ty: &Ty) -> bool {
+    match strip_absent(ty) {
+        Ty::HeldRecord(_) => true,
+        Ty::List { of, .. } => holds_a_held_record(of),
+        _ => false,
+    }
 }
 
 /// The record a field of a writable root holds, where the catalog says it

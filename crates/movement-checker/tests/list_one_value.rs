@@ -635,16 +635,19 @@ fn a_list_of_options_compared_with_a_text_that_is_no_option_draws_the_unknown_op
     }
 }
 
-/// A field the catalog says holds one record (`kind: record`) is written as
-/// data: anything but a record handle goes in, as before (an id, a number, a
-/// map), and no list does, whatever wrote it. The catalog says it is one
-/// record and which; it does not say whether a write takes an id or the
-/// record's fields, so only the list is refused.
+/// A field the catalog says holds one record (`kind: record`) holds the
+/// record's members as a value (the protocol's `record`; a link is an edge):
+/// a value of `Monster`'s members goes in, and an id, a number or a map of
+/// other keys does not, nor a list, whatever wrote it.
 #[test]
 fn a_field_that_holds_one_record_takes_no_list() {
-    for value in ["\"id1\"", "1", "true", "{ a: 1 }", "coalesce(monster-[:Home]->?.Title, \"x\")"] {
-        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner: {value} }}")), Vec::<String>::new(), "{value}");
-        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner ?: {value} }}")), Vec::<String>::new(), "{value}");
+    for op in [":", "?:"] {
+        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner {op} {{ Name: \"n\", Flag: true }} }}")), Vec::<String>::new(), "{op}");
+        for value in ["\"id1\"", "1", "true", "coalesce(monster-[:Home]->?.Title, \"x\")"] {
+            assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner {op} {value} }}")), ["MOV_WRITE_FIELD_TYPE"], "{op} {value}");
+        }
+        // Missing `Name` and `Flag`, and `a` is no member: one refusal each, as at a typed variable.
+        assert_eq!(codes(&format!("  write game-[:notes]-> {{ Title: \"t\", Owner {op} {{ a: 1 }} }}")), ["MOV_WRITE_FIELD_TYPE", "MOV_WRITE_FIELD_TYPE"], "{op}");
     }
     for value in ["ys", "[]", "[\"a\"]", "coalesce(monster-[:Home]->?.Title, ys)", "flag ? ys : \"x\"", "monster-[:Lair]->.Title", "Text.split(\"a\", \",\")"] {
         for op in [":", "?:"] {
@@ -655,8 +658,10 @@ fn a_field_that_holds_one_record_takes_no_list() {
     assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Team: ys }"), ["MOV_WRITE_FIELD_TYPE"]);
     // A record handle stays refused as it was, by its own rule.
     assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner: monster }"), ["MOV_WRITE_FIELD_TYPE"]);
-    // A list read through `only` is one member: it fits (a field that needs a value is the absence rule's).
-    assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner: only(ys) ?? \"x\" }"), Vec::<String>::new());
+    // A list read through `only` is one member: text, not a list, and no record's members either.
+    let only = errors("  write game-[:notes]-> { Title: \"t\", Owner: only(ys) ?? \"x\" }");
+    assert_eq!(only.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_WRITE_FIELD_TYPE"]);
+    assert!(only[0].message.ends_with("but this is text"), "{}", only[0].message);
     // An append to a field that holds one record stays refused as it was.
     assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner +: ys }"), ["MOV_WRITE_APPEND_NOT_MULTI"]);
 }
@@ -707,13 +712,15 @@ fn the_membership_fix_is_applied_and_checks_clean_in_each_place() {
 }
 
 /// A field that holds a LIST of records takes a list: the rule for a field
-/// that holds one record (a list is not one value) does not match it.
-/// (A list of record handles is refused for being records, as one record
-/// handle is: the write does not say whether it takes ids or fields.)
+/// that holds one record (a list is not one value) does not match it. Each
+/// member is held to the record's members, so a list of text is refused,
+/// and so is text appended. (A list of record handles is refused for being
+/// records, as one record handle is.)
 #[test]
 fn a_field_that_holds_a_list_of_records_takes_a_list() {
-    for body in ["  write game-[:notes]-> { Title: \"t\", Crew: ys }", "  write game-[:notes]-> { Title: \"t\", Crew: [] }", "  write game-[:notes]-> { Title: \"t\", Crew +: \"a\" }"] {
-        assert_eq!(codes(body), Vec::<String>::new(), "{body}");
+    assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Crew: [] }"), Vec::<String>::new());
+    for body in ["  write game-[:notes]-> { Title: \"t\", Crew: ys }", "  write game-[:notes]-> { Title: \"t\", Crew +: \"a\" }"] {
+        assert_eq!(codes(body), ["MOV_WRITE_FIELD_TYPE"], "{body}");
     }
     // The one record field still refuses a list.
     assert_eq!(codes("  write game-[:notes]-> { Title: \"t\", Owner: ys }"), ["MOV_WRITE_FIELD_TYPE"]);

@@ -1015,7 +1015,7 @@ pub fn lookup_property_type(position: Option<&Position>, property: &str) -> Opti
 /// A field's declared type, a record it holds typed by its position in the
 /// same instance; the live record is the one edge of `holder` landing on
 /// that position.
-fn field_in(instance: &InstanceRef, holder: Option<&PositionSchema>, declared: &movement_parser::catalog::types::FieldType) -> Ty {
+pub(crate) fn field_in(instance: &InstanceRef, holder: Option<&PositionSchema>, declared: &movement_parser::catalog::types::FieldType) -> Ty {
     Ty::from_schema_in(declared, &|name| {
         let position = position_ref_in(instance, name)?;
         let mut landing = holder.into_iter().flat_map(|h| h.edges.iter()).filter(|(_, edge)| edge.target == name).map(|(edge, _)| edge.clone());
@@ -1131,6 +1131,35 @@ pub fn same_write_typed(a: Option<&WriteTypedFields>, b: Option<&WriteTypedField
             a.len() == b.len() && a.iter().zip(b.iter()).all(|((x, s), (y, t))| x == y && field_type_equals(s, t))
         }
         _ => false,
+    }
+}
+
+/// What a value written where a record is held must be: TypeScript's object
+/// type of the record's members, where a member that may be absent may be
+/// left out; one of several record types is the union of theirs. Through
+/// lists and absence; a member that holds a record stays one, so a type
+/// that holds itself is opened one level at a time.
+pub fn held_as_object(ty: &Ty) -> Ty {
+    let object = |position: &Position| {
+        let members = record_field_types(position)?;
+        let of = super::field::unify_value_types(&members.values().map(|t| t.as_ref().map(|t| strip_absent(t).clone())).collect::<Vec<_>>()).unwrap_or(Ty::Json);
+        Some(Ty::Dict { of: Rc::new(of), shape: Some(Rc::new(JsMap(members))) })
+    };
+    match ty {
+        Ty::HeldRecord(held) => match &held.position {
+            Position::Union(union) => {
+                let members: Option<Vec<Ty>> = union.variants.iter().map(|variant| object(&position_ref_in(&union.instance, variant)?)).collect();
+                match members {
+                    Some(mut members) if members.len() == 1 => members.remove(0),
+                    Some(members) if !members.is_empty() => Ty::Union(Rc::new(members)),
+                    _ => ty.clone(),
+                }
+            }
+            position => object(position).unwrap_or_else(|| ty.clone()),
+        },
+        Ty::List { of, unordered } => Ty::List { of: Rc::new(held_as_object(of)), unordered: *unordered },
+        Ty::MaybeAbsent(of) => maybe_absent(held_as_object(of)),
+        _ => ty.clone(),
     }
 }
 

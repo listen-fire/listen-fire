@@ -1908,6 +1908,13 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     if let Ty::Union(members) = target {
         return members.iter().any(|m| field_assignable(source, m));
     }
+    // A record a field holds takes a value of its members' object type. A
+    // held record of another type is not opened: two types that each hold
+    // themselves would be opened without end.
+    if let (Ty::HeldRecord(_), false) = (target, matches!(source, Ty::HeldRecord(_))) {
+        let object = super::position::held_as_object(target);
+        return !matches!(object, Ty::HeldRecord(_)) && field_assignable(source, &object);
+    }
     // TypeScript's `A & Brand<"a"> extends B & Brand<"b">`: the bases fit
     // and the source carries every brand asked for. A value with no brand
     // never fits a branded target, and a branded one fits where its base does.
