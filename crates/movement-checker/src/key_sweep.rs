@@ -163,9 +163,11 @@ fn sweep_shared_names(source: &str, rewritten: &CatalogSnapshot, options: CheckO
             {
                 found.shared_suggestions += 1;
                 if let Ok(applied) = crate::check_form_unswept(&applied, &shared, options) {
-                    // The same refusal is the same code saying the same; an
-                    // edit may bring a finding of that code the first one hid.
-                    let same = |d: &Diagnostic| d.code == diagnostic.code && d.message == diagnostic.message;
+                    // The same refusal is the same code saying the same from
+                    // where it started (an edit moves nothing before it); an
+                    // edit may bring a finding of that code the first one hid,
+                    // or leave another that reads alike elsewhere.
+                    let same = |d: &Diagnostic| d.code == diagnostic.code && d.message == diagnostic.message && d.span.start == diagnostic.span.start;
                     if applied.iter().filter(|d| same(d)).count() >= checked.iter().filter(|d| same(d)).count() {
                         found.failures.push(format!("SHARED '{name}' EDIT-SAME-REFUSAL {}: {} | fix: {fix}", diagnostic.code, diagnostic.message));
                     }
