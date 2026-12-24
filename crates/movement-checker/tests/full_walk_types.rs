@@ -1,0 +1,77 @@
+//! A record type may be written as the walk that reaches it from its
+//! connection: `<pipeline-[b:Bases WHERE b.Name == "Ops"]->-[:Deals]->>` is
+//! the type `d` holds in `pipeline-[b:Bases WHERE b.Name == "Ops"]->-[d:Deals]->
+//! { … }`. The checker types both with one walk, so a written type and a
+//! body's walk can never disagree: where the body's walk is refused, the type
+//! is refused with the same error.
+//!
+//! Two bases of one connection, each with a table `Deals` (`tblA`, `tblB`),
+//! are the example: the name `Deals` stands for neither, and the walk through
+//! the base names one.
+
+use movement_checker::slots::expression_of_text;
+use movement_checker::{CheckOptions, Diagnostic, check_source};
+use movement_parser::catalog::helpers::refinement_key;
+use movement_parser::catalog::types::CatalogSnapshot;
+use movement_parser::lowering::expression::{Expression, TraversalStep};
+use serde_json::json;
+
+const PRELUDE: &str = "import { pipeline as pipeline_module } from adapters\npipeline = connect pipeline_module\n\n";
+
+const OPS: &str = "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->";
+const TRACKER: &str = "pipeline-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->-[:Deals]->";
+
+/// The key a host files a `Bases` hop's selection under.
+fn key_of(hop: &str) -> String {
+    let Ok(Expression::Traverse { steps, .. }) = expression_of_text(&format!("__movement_path_root__{hop}.`__probe__`")) else { panic!("{hop}") };
+    let [TraversalStep::Edge(edge)] = steps.as_slice() else { panic!("{hop}") };
+    refinement_key("Base", &serde_json::to_value(edge.expression_filter.as_deref().unwrap()).unwrap())
+}
+
+/// Both bases' `Deals`, each base selected by its name as the tool files it,
+/// and a name no base has recorded as selecting none.
+fn two_bases() -> CatalogSnapshot {
+    let schema = json!({
+        "positions": {
+            "Base": { "properties": { "Name": "text" }, "edges": {} },
+            "Base \"Pipeline Tracker\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblA" } } },
+            "Base \"Ops\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblB" } } },
+            "tblA": { "properties": { "Stage": "text" }, "edges": {}, "displayName": "Deals" },
+            "tblB": { "properties": { "Amount": "text" }, "edges": {}, "displayName": "Deals" }
+        },
+        "collections": { "Bases": { "target": "Base" } },
+        "refinements": {
+            key_of("-[b:Bases WHERE b.Name == \"Ops\"]->"): "Base \"Ops\"",
+            key_of("-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->"): "Base \"Pipeline Tracker\""
+        },
+        "unselected": { key_of("-[b:Bases WHERE b.Name == \"Opz\"]->"): ["Pipeline Tracker", "Ops"] },
+        "writableRoots": {}
+    });
+    let catalog = json!({ "adapters": { "pipeline": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
+    CatalogSnapshot::load(&catalog.to_string()).unwrap()
+}
+
+fn checked_against(catalog: &CatalogSnapshot, prelude: &str, body: &str) -> Vec<Diagnostic> {
+    let source = format!("{prelude}{body}");
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).collect()
+}
+
+fn checked(body: &str) -> Vec<Diagnostic> {
+    checked_against(&two_bases(), PRELUDE, body)
+}
+
+fn codes(found: &[Diagnostic]) -> Vec<&str> {
+    found.iter().map(|d| d.code.as_str()).collect()
+}
+
+const CLEAN: [&str; 0] = [];
+
+#[test]
+fn a_type_written_by_its_walk_is_the_type_the_walk_lands_on() {
+    let reads_its_own = checked(&format!("function score(d: <{OPS}>) {{\n  return d.Amount\n}}\n"));
+    assert_eq!(codes(&reads_its_own), CLEAN, "{reads_its_own:#?}");
+    let reads_another = checked(&format!("function score(d: <{OPS}>) {{\n  return d.Stage\n}}\n"));
+    assert_eq!(codes(&reads_another), ["MOV_UNKNOWN_PROPERTY"], "{reads_another:#?}");
+    assert!(reads_another[0].message.starts_with("Deals has no field 'Stage'"), "{}", reads_another[0].message);
+}
