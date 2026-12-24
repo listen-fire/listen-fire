@@ -697,13 +697,12 @@ impl Checker<'_> {
     /// undescribed position, a declaration whose schema did not resolve).
     pub fn conforms_to_declared_node(&self, instance: &InstanceRef, position: &str, declaration: SymbolId) -> Option<bool> {
         let declared = self.declared_node(declaration)?;
-        let schema = &declared.instance.schema;
-        if crate::types::declared::surface_not_enumerated(schema.positions.get(&declared.instance.name)) {
+        if crate::types::declared::surface_not_enumerated(declared.instance.schema.positions.get(&declared.instance.name)) {
             return None;
         }
-        let surface = crate::types::declared::schema_surface(&instance.schema, position)?;
+        let surface = crate::types::declared::schema_surface(instance, position)?;
         let options = crate::types::declared::MisfitOptions { absent_may_be_missing: false };
-        Some(crate::types::declared::surface_misfit(Some(&surface), schema, &declared.instance.name, options).is_none())
+        Some(crate::types::declared::surface_misfit(Some(&surface), &declared.instance, &declared.instance.name, options).is_none())
     }
 
     /// `declaredRootPosition` of the declaration `symbol` names.
@@ -1005,11 +1004,11 @@ fn empty_local(label: &str) -> Position {
 /// position (or every variant of a required union) declares.
 pub fn structural_misfit(supplied: &Position, required: &Position) -> Option<String> {
     match required {
-        Position::Position(p) => node_misfit_against(supplied, &p.instance.schema, &p.position),
+        Position::Position(p) => node_misfit_against(supplied, &p.instance, &p.position),
         Position::Union(u) => {
             let mut misfits = Vec::new();
             for variant in &u.variants {
-                let misfit = node_misfit_against(supplied, &u.instance.schema, variant)?;
+                let misfit = node_misfit_against(supplied, &u.instance, variant)?;
                 misfits.push(format!("{} ({misfit})", crate::types::position::shown_name(&u.instance.schema, variant)));
             }
             (!misfits.is_empty()).then(|| format!("it fits none of {}", or_list(&misfits)))
@@ -1028,8 +1027,8 @@ pub fn structural_misfit(supplied: &Position, required: &Position) -> Option<Str
     }
 }
 
-fn node_misfit_against(supplied: &Position, schema: &InstanceSchema, position: &str) -> Option<String> {
-    surface_misfit(supplied_surface(supplied).as_ref(), schema, position, MisfitOptions { absent_may_be_missing: false })
+fn node_misfit_against(supplied: &Position, instance: &InstanceRef, position: &str) -> Option<String> {
+    surface_misfit(supplied_surface(supplied).as_ref(), instance, position, MisfitOptions { absent_may_be_missing: false })
 }
 
 /// `orList`: `a`, `a or b`, `a, b, or c`.
@@ -1049,13 +1048,18 @@ use crate::types::field::{HeldHandle, HeldStep, HeldWalk, field_assignable, hand
 /// `RequiredPosition`: the declared node a graph body has to satisfy.
 #[derive(Clone)]
 pub struct Required {
-    pub schema: std::rc::Rc<InstanceSchema>,
+    pub instance: InstanceRef,
     pub position: String,
 }
 
 impl Required {
     fn declared(&self) -> Option<&movement_parser::catalog::types::PositionSchema> {
-        self.schema.positions.get(&self.position)
+        self.instance.schema.positions.get(&self.position)
+    }
+
+    /// The same declaration's node at `position`.
+    fn at(&self, position: &str) -> Required {
+        Required { instance: self.instance.clone(), position: position.to_string() }
     }
 }
 
@@ -1139,7 +1143,7 @@ fn reference_edge(name: &str, records: Option<Position>, sequenced: Option<movem
 fn record_surface(position: &Position) -> Option<crate::types::declared::Surface<'_>> {
     match position {
         Position::Handle(h) => match &h.position {
-            Some(p) => crate::types::declared::schema_surface(&h.instance.schema, p),
+            Some(p) => crate::types::declared::schema_surface(&h.instance, p),
             None => Some(crate::types::declared::Surface { properties: h.result_shape.iter().map(|(k, v)| (k.clone(), Some(v.clone()))).collect(), edges: Vec::new() }),
         },
         Position::Extract { node, .. } => crate::types::declared::extract_surface(node),
@@ -1180,7 +1184,7 @@ impl Checker<'_> {
         let Some(Position::Position(root)) = root else {
             return self.check_graph_body(literal, scope, None);
         };
-        let required = Required { schema: root.instance.schema.clone(), position: root.position.clone() };
+        let required = Required { instance: root.instance.clone(), position: root.position.clone() };
         let body = self.check_graph_body(literal, scope, Some(&required));
         shaped_with_references(declared_local_graph(&root.instance, &root.position), &body)
     }
@@ -1331,7 +1335,7 @@ impl Checker<'_> {
             self.report_graph_unknown(name, required, span, true);
             return None;
         };
-        Some(Required { schema: required.schema.clone(), position: edge.target.clone() })
+        Some(required.at(&edge.target))
     }
 
     /// `reportGraphUnknown`: an entry the shape doesn't declare as what it was written as.
@@ -1448,7 +1452,7 @@ impl Checker<'_> {
     /// `checkGraphReferenceFits`: do the records a reference entry holds carry
     /// what the shape's child node needs?
     fn check_graph_reference_fits(&mut self, name: &str, records: &Position, required: &Required, span: Span) {
-        let Some(misfit) = surface_misfit(record_surface(records).as_ref(), &required.schema, &required.position, MisfitOptions { absent_may_be_missing: true }) else { return };
+        let Some(misfit) = surface_misfit(record_surface(records).as_ref(), &required.instance, &required.position, MisfitOptions { absent_may_be_missing: true }) else { return };
         self.report(
             codes::GRAPH_REFERENCE_SHAPE,
             format!(
@@ -1524,12 +1528,12 @@ impl Checker<'_> {
 /// `declaredParamMisfit`: what a record lacks that a declared-node parameter needs.
 pub(crate) fn declared_param_misfit(arg: &Position, param: &crate::types::position::RecordPosition) -> Option<String> {
     let options = MisfitOptions { absent_may_be_missing: false };
-    let schema = &param.instance.schema;
+    let required = &param.instance;
     match arg {
         Position::Union(u) => {
             for variant in &u.variants {
-                let surface = crate::types::declared::schema_surface(&u.instance.schema, variant);
-                if let Some(misfit) = surface_misfit(surface.as_ref(), schema, &param.position, options) {
+                let surface = crate::types::declared::schema_surface(&u.instance, variant);
+                if let Some(misfit) = surface_misfit(surface.as_ref(), required, &param.position, options) {
                     let shown = crate::types::position::display_name_of(&u.instance, variant);
                     return Some(format!("{shown}, one of what this argument may be, does not fit: {misfit}"));
                 }
@@ -1540,7 +1544,7 @@ pub(crate) fn declared_param_misfit(arg: &Position, param: &crate::types::positi
             declared_param_misfit(member, param).map(|misfit| format!("{}, one of what this argument may be, does not fit: {misfit}", describe_position(member)))
         }),
         Position::Meta { .. } | Position::Closure(_) => Some(format!("this argument is {}, not a record", describe_position(arg))),
-        _ => surface_misfit(record_surface(arg).as_ref(), schema, &param.position, options),
+        _ => surface_misfit(record_surface(arg).as_ref(), required, &param.position, options),
     }
 }
 
@@ -1805,7 +1809,7 @@ impl Checker<'_> {
         let supplied = position.and_then(record_surface);
         let Some(supplied) = supplied else {
             if let Some(required) = required {
-                self.stamp(spread.span, crate::answer::StampKind::Copy(copy_plan_of(&required.schema, &required.position, &[])));
+                self.stamp(spread.span, crate::answer::StampKind::Copy(copy_plan_of(&required.instance.schema, &required.position, &[])));
             } else {
                 self.report(
                     codes::GRAPH_SPREAD_UNTYPED,
@@ -1846,7 +1850,7 @@ impl Checker<'_> {
             }
             let Some((_, landing)) = supplied.edges.iter().find(|(k, _)| k == name) else { continue };
             let landed = landing.as_ref().and_then(|thunk| thunk());
-            if let Some(misfit) = surface_misfit(landed.as_ref(), &required.schema, &edge.target, MisfitOptions { absent_may_be_missing: true }) {
+            if let Some(misfit) = surface_misfit(landed.as_ref(), &required.instance, &edge.target, MisfitOptions { absent_may_be_missing: true }) {
                 self.report(
                     codes::GRAPH_COPY_SHAPE,
                     format!(
@@ -1857,7 +1861,7 @@ impl Checker<'_> {
                     spread.span,
                 );
             }
-            plan_edges.insert(name.clone(), copy_plan_of(&required.schema, &edge.target, &[]));
+            plan_edges.insert(name.clone(), copy_plan_of(&required.instance.schema, &edge.target, &[]));
             edges.insert(name.clone(), local_edge(name, None));
         }
         self.stamp(spread.span, crate::answer::StampKind::Copy(serde_json::json!({ "fields": plan_fields, "edges": plan_edges })));
@@ -1904,7 +1908,7 @@ impl Checker<'_> {
                 continue;
             }
             let child = match (required, &declared) {
-                (Some(required), Some(d)) => d.edges.get(key).map(|e| Required { schema: required.schema.clone(), position: e.target.clone() }),
+                (Some(required), Some(d)) => d.edges.get(key).map(|e| required.at(&e.target)),
                 _ => None,
             };
             let Some(nested) = nested else {

@@ -12,7 +12,7 @@ use movement_parser::catalog::helpers::parse_field_type_name;
 use movement_parser::catalog::types::{Composite, EdgeSchema, FieldType, InstanceSchema, JsMap, PositionSchema, Scalar, SchemaFieldType};
 
 use super::field::{Ty, spell_type, field_assignable, strip_absent};
-use super::position::{ExtractNode, Instance, InstanceRef, LocalNode, Position};
+use super::position::{ExtractNode, Instance, InstanceRef, LocalNode, Position, field_in};
 
 /// `T | absent` as a schema spells it.
 pub fn schema_maybe_absent(of: SchemaFieldType) -> SchemaFieldType {
@@ -131,6 +131,12 @@ pub fn declared_instance(name: &str, schema: InstanceSchema, symbol: crate::scop
     Rc::new(Instance { name: name.to_string(), schema: Rc::new(schema), declared: Some(symbol), adapter: None, address: None })
 }
 
+/// A schema handed over on its own, as the instance its record fields are
+/// typed in: of no system and no declaration.
+pub fn schema_instance(name: &str, schema: InstanceSchema) -> InstanceRef {
+    Rc::new(Instance { name: name.to_string(), schema: Rc::new(schema), declared: None, adapter: None, address: None })
+}
+
 /// A record type a catalog describes by its fields alone, with no position
 /// of its own (a refusal kind), as a declared node's instance is: one root
 /// keyed by `name`, holding `properties`.
@@ -180,22 +186,24 @@ pub struct Surface<'a> {
 /// An edge's landing surface, forced only when the required side asks.
 pub type SurfaceThunk<'a> = Box<dyn Fn() -> Option<Surface<'a>> + 'a>;
 
-/// `schemaSurface`: what a published schema offers at `position`.
-pub fn schema_surface<'a>(schema: &'a InstanceSchema, position: &str) -> Option<Surface<'a>> {
+/// `schemaSurface`: what a published schema offers at `position`, a record
+/// field typed in `instance` as a walked record's is (`field_in`).
+pub fn schema_surface<'a>(instance: &'a InstanceRef, position: &str) -> Option<Surface<'a>> {
+    let schema = &instance.schema;
     let declared = schema.positions.get(position);
     if surface_not_enumerated(declared) {
         return None;
     }
     let declared = declared?;
     Some(Surface {
-        properties: declared.properties.iter().map(|(k, v)| (k.clone(), Some(Ty::from_schema(v)))).collect(),
+        properties: declared.properties.iter().map(|(k, v)| (k.clone(), Some(field_in(instance, Some(declared), v)))).collect(),
         edges: declared
             .edges
             .iter()
             .map(|(name, edge)| {
                 let target = edge.target.clone();
                 let thunk: Option<SurfaceThunk<'a>> =
-                    schema.positions.contains_key(&target).then(|| Box::new(move || schema_surface(schema, &target)) as SurfaceThunk<'a>);
+                    schema.positions.contains_key(&target).then(|| Box::new(move || schema_surface(instance, &target)) as SurfaceThunk<'a>);
                 (name.clone(), thunk)
             })
             .collect(),
@@ -208,7 +216,7 @@ pub fn supplied_surface(position: &Position) -> Option<Surface<'_>> {
     match position {
         Position::Local(local) => Some(local_surface(local)),
         Position::MaybeEmpty(of) => supplied_surface(of),
-        Position::Position(p) => schema_surface(&p.instance.schema, &p.position),
+        Position::Position(p) => schema_surface(&p.instance, &p.position),
         _ => None,
     }
 }
@@ -243,15 +251,15 @@ fn local_surface<'a>(local: &'a LocalNode) -> Surface<'a> {
 /// `surfaceMisfit`: the first thing `supplied` lacks that the required
 /// position declares, phrased for the author; `None` when it fits or when
 /// either side has nothing to compare.
-pub fn surface_misfit(supplied: Option<&Surface>, schema: &InstanceSchema, position: &str, options: MisfitOptions) -> Option<String> {
-    misfit_at(supplied, schema, position, options, "", &mut vec![])
+pub fn surface_misfit(supplied: Option<&Surface>, instance: &InstanceRef, position: &str, options: MisfitOptions) -> Option<String> {
+    misfit_at(supplied, instance, position, options, "", &mut vec![])
 }
 
 /// `surface_misfit` at a position reached across declared edges, `seen` the
 /// positions passed on the way there (each edge's target), so a cycle back
 /// to one of them is not compared again.
-pub fn surface_misfit_from(supplied: Option<&Surface>, schema: &InstanceSchema, position: &str, options: MisfitOptions, mut seen: Vec<String>) -> Option<String> {
-    misfit_at(supplied, schema, position, options, "", &mut seen)
+pub fn surface_misfit_from(supplied: Option<&Surface>, instance: &InstanceRef, position: &str, options: MisfitOptions, mut seen: Vec<String>) -> Option<String> {
+    misfit_at(supplied, instance, position, options, "", &mut seen)
 }
 
 /// How `surface_misfit` reads and phrases a misfit.
@@ -261,8 +269,10 @@ pub struct MisfitOptions {
     pub absent_may_be_missing: bool,
 }
 
-fn misfit_at(supplied: Option<&Surface>, schema: &InstanceSchema, position: &str, options: MisfitOptions, path: &str, seen: &mut Vec<String>) -> Option<String> {
-    let required = schema.positions.get(position);
+/// A record field of the required side is typed in `instance`, as a walked
+/// record's is (`field_in`).
+fn misfit_at(supplied: Option<&Surface>, instance: &InstanceRef, position: &str, options: MisfitOptions, path: &str, seen: &mut Vec<String>) -> Option<String> {
+    let required = instance.schema.positions.get(position);
     if surface_not_enumerated(required) {
         return None;
     }
@@ -276,7 +286,7 @@ fn misfit_at(supplied: Option<&Surface>, schema: &InstanceSchema, position: &str
             return Some(format!("it has no {path}`{name}`"));
         };
         let Some(have) = have else { continue };
-        let want = Ty::from_schema(want);
+        let want = field_in(instance, Some(required), want);
         if !field_assignable(have, &want) {
             return Some(format!("its {path}`{name}` is {}, not {}{}", spell_type(have), spell_type(&want), text_repair(have, &want)));
         }
@@ -288,7 +298,7 @@ fn misfit_at(supplied: Option<&Surface>, schema: &InstanceSchema, position: &str
         }
         let landed = landing.as_ref().and_then(|thunk| thunk());
         seen.push(edge.target.clone());
-        let misfit = misfit_at(landed.as_ref(), schema, &edge.target, options, &format!("{name} → "), seen);
+        let misfit = misfit_at(landed.as_ref(), instance, &edge.target, options, &format!("{name} → "), seen);
         seen.pop();
         if misfit.is_some() {
             return misfit;

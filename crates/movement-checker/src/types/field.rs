@@ -2009,10 +2009,11 @@ pub fn shares_no_optional_key(given: &JsMap<Option<Ty>>, asked: &JsMap<Option<Ty
         && !given.0.keys().any(|key| asked.0.contains_key(key))
 }
 
-/// A record of values, or a list of them at any depth.
+/// A record of values, or a list of them at any depth. A record a field
+/// holds is one, of the members its type declares.
 fn records_of_values_within(ty: &Ty) -> bool {
     match ty {
-        Ty::Dict { .. } => true,
+        Ty::Dict { .. } | Ty::HeldRecord(_) => true,
         Ty::List { of, .. } => records_of_values_within(strip_absent(of)),
         _ => false,
     }

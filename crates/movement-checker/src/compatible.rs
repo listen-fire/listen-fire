@@ -12,7 +12,7 @@ use movement_parser::util::form::{form_of_text, read_json_text};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
-use crate::types::declared::{MisfitOptions, inherit_declaration, inherit_schema, schema_surface, shape_to_schema, surface_misfit_from};
+use crate::types::declared::{MisfitOptions, inherit_declaration, inherit_schema, schema_instance, schema_surface, shape_to_schema, surface_misfit_from};
 
 /// The request, as the host forwards the engine's.
 #[derive(Deserialize)]
@@ -37,7 +37,7 @@ pub fn compatible_json(request_json: &str) -> Json {
         Ok(request) => request,
         Err(e) => return refusal(format!("check.compatible: the request does not read: {e}")),
     };
-    match compatible(&request) {
+    match compatible(request) {
         Ok(answer) => answer,
         Err(message) => refusal(message),
     }
@@ -47,12 +47,13 @@ fn refusal(message: String) -> Json {
     json!({ "error": { "message": message } })
 }
 
-fn compatible(request: &Request) -> Result<Json, String> {
+fn compatible(request: Request) -> Result<Json, String> {
     let program = movement_parser::stmt::parse_program(&form_of_text(&request.source), false)
         .map_err(|e| format!("{} (line {}, col {})", e.message, e.loc.line, e.loc.col))?;
     // Asked in the order the TypeScript shim asked it: what the record offers
     // first, then the declaration.
-    let Some(supplied) = schema_surface(&request.schema, &request.record_type) else {
+    let records = schema_instance(&request.record_type, request.schema);
+    let Some(supplied) = schema_surface(&records, &request.record_type) else {
         return Ok(json!({ "undescribed": true }));
     };
     let declarations: IndexMap<&str, &ShapeDeclaration> = program
@@ -82,7 +83,8 @@ fn compatible(request: &Request) -> Result<Json, String> {
         return Ok(json!({ "fits": true }));
     };
     let options = MisfitOptions { absent_may_be_missing: false };
-    Ok(json!({ "fits": surface_misfit_from(Some(&supplied), &schema, &position, options, seen).is_none() }))
+    let declared = schema_instance(&declaration.name, schema);
+    Ok(json!({ "fits": surface_misfit_from(Some(&supplied), &declared, &position, options, seen).is_none() }))
 }
 
 /// The fold of a chain written declaration first, its bases after it.
