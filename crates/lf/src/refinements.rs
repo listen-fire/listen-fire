@@ -573,7 +573,7 @@ pub async fn refine_instance_schema<W: Walk>(schema: Js, chains: &[&InstanceChai
     if chains.is_empty() {
         return Ok(Js::Obj(schema));
     }
-    let mut refining = Grafting { input, schema, attempted: HashSet::new(), grafted: IndexMap::new(), landed: IndexMap::new() };
+    let mut refining = Grafting { input, schema, attempted: HashSet::new(), grafted: IndexMap::new(), landed: IndexMap::new(), handed: IndexMap::new() };
     // What the connection holds before any walk: a name only members hold is
     // searched among them all, so a walk grafted earlier cannot decide it.
     let unwalked = refining.clone_positions();
@@ -616,6 +616,10 @@ struct Grafting<'a, 'i, 'w, W> {
     /// Each node a grafted member's edges landed on, by its key: the member
     /// it landed from and what the module described there.
     landed: IndexMap<String, (String, Js)>,
+    /// Each type of a grafted member's own that one of its polymorphic
+    /// edges lands on, by its key: the member, and the kind its hop stamps
+    /// the edge's members with.
+    handed: IndexMap<String, (String, String)>,
 }
 
 impl<W: Walk> Grafting<'_, '_, '_, W> {
@@ -665,12 +669,22 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         if self.schema.get("narrowBy").and_then(|n| n.get(type_name)).is_some() {
             return Ok(());
         }
-        let members = self.input.walker.members_of(&self.typed()?, type_name).await?;
+        let members = self.members_of(type_name).await?;
         let fields = narrow_by_of(&members);
         if !fields.is_empty() {
             self.entry("narrowBy").insert(type_name.to_string(), Js::strings(&fields));
         }
         Ok(())
+    }
+
+    /// The members a WHERE on a hop landing on `type_name` chooses among:
+    /// on a type of a grafted member's own, those that member's hop handed
+    /// over; on any other, every member the walk was handed of the type.
+    async fn members_of(&self, type_name: &str) -> Result<Vec<(String, Js)>, String> {
+        match self.handed.get(type_name) {
+            Some((member, kind)) => self.input.walker.members_handed_by(member, kind).await,
+            None => self.input.walker.members_of(&self.typed()?, type_name).await,
+        }
     }
 
     /// The refined position `filter` selects on `type_name`, grafted once per key.
@@ -686,7 +700,7 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         let failed = |why: String| format!("narrowing {type_name} by its WHERE failed: {why}");
         self.record_narrow_by(type_name).await.map_err(failed)?;
 
-        let members = self.input.walker.members_of(&self.typed().map_err(failed)?, type_name).await.map_err(failed)?;
+        let members = self.members_of(type_name).await.map_err(failed)?;
         let (selected, decided_by) = match select_member_for(&members, filter) {
             Selection::Selected { member, by } => (member, by),
             Selection::NotPolymorphic | Selection::Undecidable | Selection::Several => return Ok(None),
@@ -715,7 +729,13 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         if self.grafted.contains_key(&refined_name) {
             return Ok(Some(refined_name));
         }
-        let refined_shown = format!("{} \"{}\"", movement_checker::types::position::shown_name(&self.typed()?, type_name), self.input.walker.label_of(selected));
+        // A member of a type of another member's own shows its kind, as
+        // the module's hop stamped it.
+        let type_shown = match self.handed.get(type_name) {
+            Some((_, kind)) => kind.clone(),
+            None => movement_checker::types::position::shown_name(&self.typed()?, type_name).to_string(),
+        };
+        let refined_shown = format!("{type_shown} \"{}\"", self.input.walker.label_of(selected));
         if self.position(&refined_name).is_some() {
             return Ok(None);
         }
@@ -740,6 +760,7 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         for (target, landing) in projected.landings {
             positions_mut(&mut self.schema).insert(target, landing);
         }
+        self.land_own_kinds(selected, (&refined_name, &refined_shown), &mut position).await?;
         for (target, landing) in landings {
             self.landed.entry(target).or_insert_with(|| (selected.to_string(), landing));
         }
@@ -750,6 +771,52 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         positions_mut(&mut self.schema).insert(refined_name.clone(), Js::Obj(position));
         self.grafted.insert(refined_name.clone(), member_type);
         Ok(Some(refined_name))
+    }
+
+    /// Each polymorphic edge of `member`, grafted as `refined_name`, whose
+    /// kind no position describes, landed on a type of the member's own:
+    /// each sheet's `Tables` hands over its own Board, so a WHERE on the hop
+    /// on chooses among what this member's hop handed over and is filed
+    /// apart from the same WHERE off another member. Until a WHERE narrows
+    /// it, the type reads any field, as the edge to a type nothing
+    /// describes did, beside the fields its members are labelled with,
+    /// which the WHERE reads. It shows where it is, never the kind alone:
+    /// a record stamped with the kind would otherwise be read as this type,
+    /// or, with two members narrowed, as two.
+    async fn land_own_kinds(&mut self, member: &str, refined: (&str, &str), position: &mut Obj) -> Result<(), String> {
+        let (refined_name, refined_shown) = refined;
+        let Some(Js::Obj(edges)) = position.get_mut("edges") else { return Ok(()) };
+        for (edge, schema) in edges.iter_mut() {
+            let Some(kind) = schema.get("target").and_then(Js::as_str).map(str::to_string) else { continue };
+            if self.position(&kind).is_some() {
+                continue;
+            }
+            let handed = self.input.walker.members_handed_by(member, &kind).await?;
+            if handed.is_empty() {
+                continue;
+            }
+            let own = format!("{refined_name}-[:{edge}]->");
+            let Js::Obj(schema) = schema else { continue };
+            schema.insert("target".to_string(), Js::str(&own));
+            let labelled = handed.iter().filter_map(|(_, data)| match data {
+                Js::Obj(data) => Some(data),
+                _ => None,
+            });
+            let mut properties = Obj::new();
+            for (field, value) in labelled.flatten() {
+                let kind = match value {
+                    Js::Str(_) => "text",
+                    Js::Num(_) => "number",
+                    Js::Bool(_) => "boolean",
+                    Js::Null | Js::Arr(_) | Js::Obj(_) => continue,
+                };
+                properties.entry(field.clone()).or_insert_with(|| Js::str(kind));
+            }
+            let landing = obj! { "displayName" => Js::str(format!("{refined_shown}-[:{edge}]->")), "properties" => Js::Obj(properties), "edges" => Js::Obj(Obj::new()), "openProperties" => Js::Bool(true) };
+            positions_mut(&mut self.schema).insert(own.clone(), Js::Obj(landing));
+            self.handed.insert(own, (member.to_string(), kind));
+        }
+        Ok(())
     }
 
     /// A record type the program names that the schema lacks: one a member

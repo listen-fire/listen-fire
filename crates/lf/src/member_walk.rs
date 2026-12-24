@@ -102,6 +102,24 @@ impl<'a, W: Walk> Walker<'a, W> {
         Ok(members)
     }
 
+    /// The members `member`'s own hop handed over along a polymorphic edge
+    /// (under no edge of its own name) that are stamped `kind`, each with the
+    /// key the walk files it under and its data: a WHERE on the hop on from
+    /// `member` chooses among these, never among another member's.
+    pub(crate) async fn members_handed_by(&self, member: &str, kind: &str) -> Result<Vec<(String, Js)>, String> {
+        self.root().await?;
+        let Some(at) = self.paths.borrow().get(member).cloned() else { return Ok(Vec::new()) };
+        let Some(hop) = self.hop(&at).await? else { return Ok(Vec::new()) };
+        let references = hop.get("descriptor").and_then(|d| d.get("references")).and_then(Js::as_array).unwrap_or_default();
+        let named = |field_id: &str| references.iter().any(|r| r.get("fieldId").and_then(Js::as_str) == Some(field_id));
+        let Some(Js::Obj(positions)) = hop.get("targetPositions") else { return Ok(Vec::new()) };
+        Ok(positions
+            .iter()
+            .filter(|(field_id, position)| !named(field_id) && position.get("recordType").and_then(Js::as_str) == Some(kind) && position_label(position).is_some())
+            .map(|(field_id, position)| (field_id.clone(), position_data(position).cloned().unwrap_or(Js::Null)))
+            .collect())
+    }
+
     /// The members the root hands over, each with its name and its kind.
     pub(crate) async fn root_members(&self) -> Result<Vec<(String, String)>, String> {
         let Some(hop) = self.root().await? else { return Ok(Vec::new()) };
