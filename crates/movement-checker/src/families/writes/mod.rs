@@ -101,9 +101,13 @@ pub struct Landing {
     pub resolved: Option<Resolved>,
 }
 
-/// A record type's address, as a program writes one: `crm-[:company]->`.
-fn type_address(graph: &str, type_name: &str) -> String {
-    format!("{}-[:{}]->", spell_name(graph), spell_name(type_name))
+/// A record type's address, as a program writes one: `crm-[:company]->`,
+/// by the name the type keyed `key` shows, where a borrowed type reads that
+/// name as it alone.
+fn type_address(instance: &crate::types::position::InstanceRef, key: &str) -> Option<String> {
+    let shown = crate::types::position::shown_name(&instance.schema, key);
+    let alone = crate::types::position::type_name_borrowed(&instance.schema, shown) == crate::types::position::TypeName::Stands(key.to_string());
+    alone.then(|| format!("{}-[:{}]->", spell_name(&instance.name), spell_name(shown)))
 }
 
 /// What a name holds, for a rule that needs a record (`recordOfName`).
@@ -816,7 +820,7 @@ impl Checker<'_> {
             root,
             handle: Some(handle),
             description: Some(spell_name(&display_name_of(&instance, &written))),
-            address: Some(type_address(&instance.name, &written)),
+            address: type_address(&instance, &written),
             local: false,
             declared: false,
             resolved: Some(Resolved { instance, written, parent_type, edge_name }),
@@ -996,7 +1000,7 @@ impl Checker<'_> {
             Position::Handle(h) => h.position.clone(),
             _ => None,
         };
-        let address = record_type.as_deref().map(|t| type_address(&instance.name, t));
+        let address = record_type.as_deref().and_then(|t| type_address(&instance, t));
         let root = record_type.and_then(|t| crate::types::position::update_shape_of(&instance.schema, &t).cloned());
         Landing { root, description: Some(describe_position(&position)), address, handle: Some(position), ..Landing::default() }
     }
