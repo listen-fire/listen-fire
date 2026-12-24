@@ -92,17 +92,18 @@ pub struct TriggerAwaits {
 impl Listen {
     /// The listen's pipeline: what its receipts, its runs, its polls and
     /// its resolved heads name it by: `listen:<file>:<movement>:` and the
-    /// first 8 hex digits of the sha256 of its plan's identity and of its
+    /// first 8 hex digits of the sha256 of its plan's identity, its types
+    /// written by the names they show (crate::listen_name), and of its
     /// connection's construction, so two in one file that fire one function
     /// are two listens, and so is one whose connection is constructed with
     /// another credential or other arguments: each has its own receipts, and
     /// its own heads, listed afresh.
     pub fn pipeline(&self) -> String {
-        self.named_by(&self.plan)
+        crate::listen_name::of(self)
     }
 
-    /// The pipeline `plan` names this listen by (crate::carried_names reads
-    /// it with the plan 0.18.1 made).
+    /// The pipeline `plan` names this listen by, `plan` written as
+    /// crate::listen_name writes it.
     pub(crate) fn named_by(&self, plan: &ListenPlan) -> String {
         use sha2::{Digest, Sha256};
         let mut args = self.args.clone();

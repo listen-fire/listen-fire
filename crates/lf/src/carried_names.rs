@@ -11,45 +11,17 @@
 //! Deprecated in 0.18.2, and retired under the next compatibility key with
 //! the engine's rule that reads a stamp as a type's name.
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 use indexmap::IndexMap;
-use movement_checker::types::position::shown_name;
-use movement_parser::catalog::helpers::union_key;
-use movement_parser::catalog::types::InstanceSchema;
-use movement_parser::listen_plan::PlanHop;
-use movement_parser::util::js::cmp_utf16;
 
 use crate::backend::RunHostStore;
 use crate::json::Js;
 use crate::routing::Listen;
 
-/// The name 0.18.1 gave `listen`: its plan with each type written as 0.18.1
-/// keyed it, by the name it shows (a narrowed member by its type's name and
-/// the member's label, a union by the names its members show), and its
-/// members in the order those names sort in, as 0.18.1 listed a union's.
+/// The name 0.18.1 gave `listen`, which is its name now (crate::listen_name).
 pub fn name_0_18_1(listen: &Listen) -> String {
-    let Some(schema) = listen.schema.as_ref() else { return listen.pipeline() };
-    let mut plan = listen.plan.clone();
-    for hop in plan.hops.iter_mut().chain(plan.members.iter_mut().flat_map(|member| member.hops.iter_mut())) {
-        keyed_as_0_18_1(schema, hop);
-    }
-    plan.members.sort_by(|a, b| a.hops.iter().zip(&b.hops).map(|(x, y)| cmp_utf16(&x.to, &y.to)).find(|order| order.is_ne()).unwrap_or(Ordering::Equal));
-    listen.named_by(&plan)
-}
-
-fn keyed_as_0_18_1(schema: &InstanceSchema, hop: &mut PlanHop) {
-    hop.from = type_as_0_18_1(schema, &hop.from);
-    hop.to = type_as_0_18_1(schema, &hop.to);
-    hop.member_of = hop.member_of.as_deref().map(|union| type_as_0_18_1(schema, union));
-}
-
-fn type_as_0_18_1(schema: &InstanceSchema, key: &str) -> String {
-    match schema.unions.as_ref().and_then(|unions| unions.get(key)) {
-        Some(members) => union_key(&members.iter().map(|member| shown_name(schema, member).to_string()).collect::<Vec<_>>()),
-        None => shown_name(schema, key).to_string(),
-    }
+    listen.pipeline()
 }
 
 /// Carry to each listen of the set what 0.18.1 kept under the name it gave
