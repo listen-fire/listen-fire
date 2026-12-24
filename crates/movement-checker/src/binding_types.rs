@@ -645,7 +645,8 @@ impl Checker<'_> {
     /// What `x IS <T>` tests: an alias read as its type written in place
     /// there (`IsType::of_alias`). Err with the refusal where IS takes no
     /// such type in place: a value type, a union, `| null`.
-    pub(crate) fn is_type_in_place(&self, type_: &IsType, scope: ScopeId) -> Result<IsType, String> {
+    /// `Ok(None)`: a name that stands for no one type, refused where the test is checked.
+    pub(crate) fn is_type_in_place(&self, type_: &IsType, scope: ScopeId) -> Result<Option<IsType>, String> {
         self.is_type_written_in_place(type_, scope).map(|written| self.is_type_by_key(written, scope))
     }
 
@@ -675,16 +676,15 @@ impl Checker<'_> {
     }
 
     /// An `IS` test's one plain hop names a record type by the name it shows;
-    /// every later rule compares keys. A name that stands for no one type is
-    /// left as written, for the test's own check to refuse.
-    pub(crate) fn is_type_by_key(&self, tested: IsType, scope: ScopeId) -> IsType {
-        let (Some(name), None) = (&tested.position, &tested.hops_raw) else { return tested };
-        let Resolution::Found(id) = self.scopes.resolve(scope, &tested.graph) else { return tested };
-        let Some(Position::Meta { instance }) = &self.scopes.symbol(id).types.pos else { return tested };
-        match crate::types::position::type_name_in(&instance.schema, name).key() {
-            Some(key) => IsType { position: Some(key), ..tested },
-            None => tested,
-        }
+    /// every later rule compares keys. A name that stands for no one type
+    /// tests nothing: the test's own check refuses it, and the text, left as
+    /// written, could be read as a key.
+    pub(crate) fn is_type_by_key(&self, tested: IsType, scope: ScopeId) -> Option<IsType> {
+        let (Some(name), None) = (&tested.position, &tested.hops_raw) else { return Some(tested) };
+        let Resolution::Found(id) = self.scopes.resolve(scope, &tested.graph) else { return Some(tested) };
+        let Some(Position::Meta { instance }) = &self.scopes.symbol(id).types.pos else { return Some(tested) };
+        let key = crate::types::position::type_name_in(&instance.schema, name).key()?;
+        Some(IsType { position: Some(key), ..tested })
     }
 
     /// `positionFromTypeRef`: `<crm.Company>` is a position (or a union) of

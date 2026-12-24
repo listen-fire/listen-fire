@@ -1031,7 +1031,7 @@ impl<'c> Checker<'c> {
             match conjunct {
                 MovementCondition::Expr { expr } => self.narrow_presence(&expr, scope, scope, slot.span),
                 MovementCondition::IsTest { subject_raw, type_ } if crate::slots::is_bare_ident(subject_raw.trim()) => {
-                    if let Ok(tested) = self.is_type_in_place(&type_, scope) {
+                    if let Ok(Some(tested)) = self.is_type_in_place(&type_, scope) {
                         self.narrow_is_true(subject_raw.trim(), &tested, scope, scope);
                     }
                 }

@@ -2389,7 +2389,7 @@ impl crate::checker::Checker<'_> {
             let message = format!("'{}' has no position type '{position}'{}", type_.graph, it_has(&available));
             self.report(codes::UNKNOWN_POSITION, message, span);
         }
-        let keyed = self.is_type_by_key(type_.clone(), scope);
+        let Some(keyed) = self.is_type_by_key(type_.clone(), scope) else { return };
         let type_ = &keyed;
         if let Some(hops) = &type_.hops_raw {
             self.check_address_pins(&type_.graph, hops, span, scope);
@@ -2532,7 +2532,7 @@ impl crate::checker::Checker<'_> {
     /// `collectIsElimination`: a bare `IS` that failed rules its variant out.
     pub fn collect_is_elimination(&self, condition: &movement_parser::lowering::condition::MovementCondition, scope: ScopeId, ruled_out: &mut RuledOut) {
         let movement_parser::lowering::condition::MovementCondition::IsTest { subject_raw, type_ } = condition else { return };
-        let Ok(type_) = &self.is_type_in_place(type_, scope) else { return };
+        let Ok(Some(type_)) = &self.is_type_in_place(type_, scope) else { return };
         let subject = subject_raw.trim();
         if !crate::slots::is_bare_ident(subject) {
             return;
