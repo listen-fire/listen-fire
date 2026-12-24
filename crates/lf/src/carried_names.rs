@@ -273,6 +273,46 @@ mod tests {
         assert_eq!(file.receipts(), vec![name_0_18_1(&listen)], "the second open read no old name");
     }
 
+    /// What 0.18.1 kept, written through the store as 0.18.1 wrote it, is
+    /// carried once; a listen 0.18.1 kept nothing for gets a state of its
+    /// own at the first carry, and a row put under its old name after that
+    /// is never read.
+    fn carried_by(store: &dyn RunHostStore) {
+        use crate::store::EventReceipt;
+        let kept = deals_listen("Stages");
+        let old = name_0_18_1(&kept);
+        store.set_listen_paused(&old, Some("LISTEN_LOOP: a loop 0.18.1 saw")).unwrap();
+        assert!(store.claim_event(&EventReceipt::own(&old, "Deals:d1")).unwrap());
+        assert_eq!(carry(store, &[kept.clone()]).unwrap(), Vec::<String>::new());
+        assert_eq!(store.listen_state(&kept.pipeline()).unwrap().and_then(|state| state.paused).as_deref(), Some("LISTEN_LOOP: a loop 0.18.1 saw"));
+        assert_eq!(store.listen_state(&old).unwrap(), None, "nothing is left under the old name");
+        assert!(!store.claim_event(&EventReceipt::own(&kept.pipeline(), "Deals:d1")).unwrap(), "the event 0.18.1 ran is not run again");
+
+        let fresh = landing_on(&kept, "tblB");
+        let fresh_old = name_0_18_1(&fresh);
+        assert_ne!(fresh_old, fresh.pipeline());
+        assert_eq!(carry(store, &[fresh.clone()]).unwrap(), Vec::<String>::new());
+        assert_eq!(store.listen_state(&fresh.pipeline()).unwrap(), Some(crate::resolve::ListenState::default()), "a state of its own");
+        store.set_listen_paused(&fresh_old, Some("LISTEN_LOOP: a stale one")).unwrap();
+        assert_eq!(carry(store, &[fresh.clone()]).unwrap(), Vec::<String>::new());
+        assert_eq!(store.listen_state(&fresh.pipeline()).unwrap(), Some(crate::resolve::ListenState::default()), "the old name is not read again");
+        assert!(store.listen_state(&fresh_old).unwrap().is_some(), "and its row is left where it is");
+    }
+
+    #[test]
+    fn what_0_18_1_kept_is_carried_in_the_state_file() {
+        carried_by(&StateFile::new().1);
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    #[ignore = "needs a Postgres database: set LF_TEST_POSTGRES_URL"]
+    fn what_0_18_1_kept_is_carried_in_postgres() {
+        let url = std::env::var("LF_TEST_POSTGRES_URL").unwrap_or_else(|_| panic!("set LF_TEST_POSTGRES_URL"));
+        crate::pg_store::PgStore::migrate(&url).unwrap();
+        carried_by(&crate::pg_store::PgStore::connect(&url, &uuid::Uuid::new_v4().to_string()).unwrap());
+    }
+
     #[test]
     fn a_poll_that_armed_the_old_name_names_the_new_one() {
         let listen = deals_listen("Stages");
