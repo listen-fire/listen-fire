@@ -654,7 +654,7 @@ impl Checker<'_> {
     /// that reads the name (`check_is_test`): a key read again as a name
     /// could stand for another type.
     pub(crate) fn is_type_written_in_place(&self, type_: &IsType, scope: ScopeId) -> Result<IsType, String> {
-        let alias =|tested: &IsType| match self.scopes.resolve(scope, &tested.graph) {
+        let alias = |tested: &IsType| match self.scopes.resolve(scope, &tested.graph) {
             Resolution::Found(id) if tested.position.is_none() && tested.hops_raw.is_none() && self.scopes.symbol(id).kind == SymbolKind::Type => Some(id),
             _ => None,
         };

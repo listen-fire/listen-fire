@@ -190,6 +190,8 @@ fn a_written_type_on_an_edge_is_read_among_the_edges_targets() {
     assert_eq!(codes(&both), ["MOV_TYPE_NAME_AMBIGUOUS"], "two of the edge's targets show the name: {both:#?}");
     let none = wrote("write ops-[:Tables]-><Leads> { Amount: \"1\" }");
     assert_eq!(codes(&none), ["MOV_LINKED_TYPE_MISMATCH"], "{none:#?}");
+    let elsewhere = wrote("write ops-[:Mixed]-><Contacts> { Email: \"a@b.c\" }");
+    assert_eq!(codes(&elsewhere), ["MOV_LINKED_TYPE_MISMATCH"], "a type of the connection the edge does not land on: {elsewhere:#?}");
 }
 
 /// The refusal speaks in names: each type and each record that holds one by
