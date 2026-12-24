@@ -723,27 +723,35 @@ pub fn position_named(instance: &InstanceRef, name: &str) -> Option<Position> {
 }
 
 impl Ambiguity {
-    /// The refusal: each type by the walk that reaches it, the record that
-    /// holds it then the edge, so the program can walk to the one it means.
+    /// The refusal: each type by the edges that reach it and the fields it
+    /// has, so the program can walk to the one it means. It speaks only in
+    /// names: a key is a module's id, which no program writes.
     pub fn message(&self, schema: &InstanceSchema, graph: &str) -> String {
-        let shown = |key: &str| schema.positions.get(key).and_then(|p| p.display_name.clone()).unwrap_or_else(|| key.to_string());
         let each: Vec<String> = self
             .keys
             .iter()
             .map(|key| {
-                let from_root = schema.collections.iter().filter(|(_, c)| c.target == *key).map(|(edge, _)| format!("{}-[:{}]->", spell_name(graph), spell_name(edge)));
-                let held = schema.positions.iter().flat_map(|(holder, p)| {
-                    p.edges.iter().filter(|(_, e)| e.target == *key).map(move |(edge, _)| format!("{}-[:{}]->", spell_name(&shown(holder)), spell_name(edge)))
+                // An edge reaches the type when it targets it, or a union of which it is one.
+                let lands_on = |target: &str| target == key || schema.unions.as_ref().and_then(|u| u.get(target)).is_some_and(|variants| variants.contains(key));
+                let from_root = schema.collections.iter().filter(|(_, c)| lands_on(&c.target)).map(|(edge, _)| format!("{}-[:{}]->", spell_name(graph), spell_name(edge)));
+                let held = schema.positions.iter().flat_map(|(_, holder)| {
+                    let of = holder.display_name.as_ref().map_or_else(|| "another record type".to_string(), |shown| format!("'{shown}'"));
+                    holder.edges.iter().filter(|(_, e)| lands_on(&e.target)).map(move |(edge, _)| format!("the edge '{edge}' of {of}"))
                 });
                 let walks: Vec<String> = from_root.chain(held).collect();
-                match walks.as_slice() {
-                    [] => format!("'{key}'"),
-                    _ => walks.join(" or "),
+                let reached = match walks.as_slice() {
+                    [] => "no edge reaches".to_string(),
+                    _ => format!("reached by {}", walks.join(" or ")),
+                };
+                let fields: Vec<&str> = schema.positions.get(key).map(|p| p.properties.keys().map(String::as_str).collect()).unwrap_or_default();
+                match fields.as_slice() {
+                    [] => format!("{reached} (no fields)"),
+                    _ => format!("{reached} (fields: {})", fields.join(", ")),
                 }
             })
             .collect();
         format!(
-            "'{}' is the name of {} types '{graph}' holds: the one {} reaches. The name alone cannot say which: walk to the one you mean and use the record the walk lands on, or connect where only one of them is held",
+            "'{}' is the name of {} types '{graph}' holds: the one {}. The name alone cannot say which: walk to the one you mean and use the record the walk lands on, or connect where only one of them is held",
             self.name,
             self.keys.len(),
             each.join(", and the one ")

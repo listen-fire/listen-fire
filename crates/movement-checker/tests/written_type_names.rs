@@ -79,8 +79,9 @@ fn a_written_type_name_two_positions_show_is_refused_by_their_members() {
         let found = checked(TWO_BASES, body);
         assert_eq!(codes(&found), ["MOV_TYPE_NAME_AMBIGUOUS"], "{body}: {found:#?}");
         let message = found[0].message.clone();
-        for holder in ["`Base \"Pipeline Tracker\"`-[:Deals]->", "`Base \"Ops\"`-[:Deals]->"] {
-            assert!(message.contains(holder), "the message names each record that holds a `Deals`, by the walk to it ({holder}): {message}");
+        // The holders show no name, and their keys become ids: the fields tell the two apart.
+        for each in ["the edge 'Deals' of another record type (fields: Stage)", "the edge 'Deals' of another record type (fields: Amount)"] {
+            assert!(message.contains(each), "the message tells each `Deals` by the edge that reaches it and its fields ({each}): {message}");
         }
         message
     };
