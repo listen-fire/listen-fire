@@ -2160,6 +2160,15 @@ impl crate::checker::Checker<'_> {
         }
         let symbol = self.scopes.symbol(id);
         let Some(Position::Meta { instance }) = &symbol.types.pos else { return };
+        let named = reference.hops_raw.as_deref().map_or(reference.position.clone(), crate::types::event_address::single_hop_edge);
+        if let Some(name) = &named
+            && let crate::types::position::TypeName::Ambiguous(ambiguity) = crate::types::position::type_name_in(&instance.schema, name)
+        {
+            if !refused {
+                self.report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &reference.graph), reference.span);
+            }
+            return;
+        }
         if let Some(hops) = &reference.hops_raw {
             // A hop or a pin refused above already says why the address lands nowhere.
             if crate::types::event_address::position_from_address(instance, hops).is_none() && !refused {
@@ -2174,7 +2183,7 @@ impl crate::checker::Checker<'_> {
             return;
         }
         let Some(position) = &reference.position else { return };
-        if crate::types::position::position_ref_in(instance, position).is_some() {
+        if crate::types::position::type_name_in(&instance.schema, position).key().is_some() {
             return;
         }
         let mut available: Vec<&str> = instance.schema.unions.iter().flat_map(|u| u.keys()).map(String::as_str).collect();
@@ -2252,7 +2261,7 @@ fn is_member_named(member: &Position, instance: &str, position: &str) -> bool {
 /// `ruledOutVariant`: the variant a failed test disproves, if any.
 fn ruled_out_variant(type_: &movement_parser::lowering::condition::IsType, union: &crate::types::position::UnionPosition) -> Option<String> {
     let Some(hops) = &type_.hops_raw else { return type_.position.clone() };
-    let test = crate::types::event_address::event_address_of_hops(hops)?;
+    let test = crate::types::event_address::event_address_in(&union.instance, hops)?;
     let subject = union.address.clone().unwrap_or(crate::types::event_address::EventAddress { event: union.union.clone(), narrowing: Vec::new() });
     if subject.event != test.event {
         return None;
@@ -2370,6 +2379,12 @@ impl crate::checker::Checker<'_> {
             return;
         }
         let instance = self.graph_instance(&type_.graph, scope);
+        if let (Some(instance), Some(position), None) = (&instance, &type_.position, &type_.hops_raw)
+            && let crate::types::position::TypeName::Ambiguous(ambiguity) = crate::types::position::type_name_in(&instance.schema, position)
+        {
+            self.report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &type_.graph), span);
+            return;
+        }
         if let (Some(instance), Some(position)) = (&instance, &type_.position)
             && crate::types::position::position_ref_in(instance, position).is_none()
         {
@@ -2421,7 +2436,7 @@ impl crate::checker::Checker<'_> {
             self.scopes.declare(into, narrowed);
         }
         let Some(hops) = &type_.hops_raw else { return };
-        let Some(test) = crate::types::event_address::event_address_of_hops(hops) else { return };
+        let Some(test) = crate::types::event_address::event_address_in(&instance, hops) else { return };
         let (subject_instance, subject_address) = match &subject_pos {
             Some(Position::Position(p)) => (&p.instance, crate::types::event_address::EventAddress { event: p.position.clone(), narrowing: Vec::new() }),
             Some(Position::Union(u)) => {

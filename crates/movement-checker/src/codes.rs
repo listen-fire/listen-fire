@@ -181,6 +181,9 @@ pub const WRITE_REFUSAL_IN_CALL: &str = "MOV_WRITE_REFUSAL_IN_CALL";
 /// `else (why) { … }` on a write whose record may be one of several types.
 pub const WRITE_REFUSAL_TYPE_UNKNOWN: &str = "MOV_WRITE_REFUSAL_TYPE_UNKNOWN";
 pub const UNKNOWN_POSITION: &str = "MOV_UNKNOWN_POSITION";
+/// A record type named by a name more than one type of the connection shows
+/// (a table `Deals` in two bases): the name alone cannot say which.
+pub const TYPE_NAME_AMBIGUOUS: &str = "MOV_TYPE_NAME_AMBIGUOUS";
 pub const UNKNOWN_TYPE_NAME: &str = "MOV_UNKNOWN_TYPE_NAME";
 /// `type A = <B[]>` and `type B = <A>`: an alias that names itself.
 pub const TYPE_ALIAS_CYCLE: &str = "MOV_TYPE_ALIAS_CYCLE";

@@ -642,6 +642,103 @@ pub fn instance_of_ref(position: Option<&Position>) -> Option<&InstanceRef> {
     }
 }
 
+/// What a record type's name, as a program writes it, stands for in one
+/// connection. A module files each type under its own id; a program writes
+/// the name the type shows, as TypeScript reads a bare imported name: one
+/// type shows it, and it is that type; two do, and the bare name is an error.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypeName {
+    /// The key of the one type the name stands for.
+    Stands(String),
+    Unknown,
+    Ambiguous(Ambiguity),
+}
+
+/// A name more than one type of a connection shows.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ambiguity {
+    pub name: String,
+    /// The key of each type that shows it.
+    pub keys: Vec<String>,
+}
+
+impl TypeName {
+    pub fn key(self) -> Option<String> {
+        match self {
+            TypeName::Stands(key) => Some(key),
+            TypeName::Unknown | TypeName::Ambiguous(_) => None,
+        }
+    }
+}
+
+/// The one place a written type name becomes a key, given each type's key
+/// beside the name it shows. A key spelled out stands for itself when no
+/// type shows that name: the key is the identity, so naming it can never
+/// pick another type.
+pub fn type_name_among(name: &str, types: &[(&str, &str)]) -> TypeName {
+    let mut showing: Vec<String> = Vec::new();
+    for (key, _) in types.iter().filter(|(_, shown)| *shown == name) {
+        if !showing.iter().any(|k| k == key) {
+            showing.push((*key).to_string());
+        }
+    }
+    match showing.len() {
+        0 if types.iter().any(|(key, _)| *key == name) => TypeName::Stands(name.to_string()),
+        0 => TypeName::Unknown,
+        1 => TypeName::Stands(showing.remove(0)),
+        _ => TypeName::Ambiguous(Ambiguity { name: name.to_string(), keys: showing }),
+    }
+}
+
+/// `type_name_among` over everything a connection's schema holds: its
+/// positions, each by the name it shows, and its unions, each by its key
+/// (a union is the tool's grouping of an edge's targets, not a module's type).
+pub fn type_name_in(schema: &InstanceSchema, name: &str) -> TypeName {
+    let unions = schema.unions.iter().flat_map(|u| u.keys()).map(|key| (key.as_str(), key.as_str()));
+    let positions = schema.positions.iter().map(|(key, p)| (key.as_str(), p.display_name.as_deref().unwrap_or(key)));
+    type_name_among(name, &unions.chain(positions).collect::<Vec<_>>())
+}
+
+/// The record a type name names in `instance`: the type it stands for, else
+/// what the root collection of that name holds. A name two types show
+/// names none; where it is written, the checker says so.
+pub fn position_named(instance: &InstanceRef, name: &str) -> Option<Position> {
+    match type_name_in(&instance.schema, name) {
+        TypeName::Stands(key) => position_ref_in(instance, &key),
+        TypeName::Ambiguous(_) => None,
+        TypeName::Unknown => position_ref_in(instance, &instance.schema.collections.get(name)?.target),
+    }
+}
+
+impl Ambiguity {
+    /// The refusal: each type by the walk that reaches it, the record that
+    /// holds it then the edge, so the program can walk to the one it means.
+    pub fn message(&self, schema: &InstanceSchema, graph: &str) -> String {
+        let shown = |key: &str| schema.positions.get(key).and_then(|p| p.display_name.clone()).unwrap_or_else(|| key.to_string());
+        let each: Vec<String> = self
+            .keys
+            .iter()
+            .map(|key| {
+                let from_root = schema.collections.iter().filter(|(_, c)| c.target == *key).map(|(edge, _)| format!("{}-[:{}]->", spell_name(graph), spell_name(edge)));
+                let held = schema.positions.iter().flat_map(|(holder, p)| {
+                    p.edges.iter().filter(|(_, e)| e.target == *key).map(move |(edge, _)| format!("{}-[:{}]->", spell_name(&shown(holder)), spell_name(edge)))
+                });
+                let walks: Vec<String> = from_root.chain(held).collect();
+                match walks.as_slice() {
+                    [] => format!("'{key}'"),
+                    _ => walks.join(" or "),
+                }
+            })
+            .collect();
+        format!(
+            "'{}' is the name of {} types '{graph}' holds: the one {} reaches. The name alone cannot say which: walk to the one you mean and use the record the walk lands on, or connect where only one of them is held",
+            self.name,
+            self.keys.len(),
+            each.join(", and the one ")
+        )
+    }
+}
+
 /// `displayNameOf`.
 pub fn display_name_of(instance: &Instance, position: &str) -> String {
     instance.schema.positions.get(position).and_then(|p| p.display_name.clone()).unwrap_or_else(|| position.to_string())

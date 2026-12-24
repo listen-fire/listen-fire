@@ -26,6 +26,16 @@ pub fn event_address_of_hops(hops_raw: &str) -> Option<EventAddress> {
     Some(EventAddress { event: step.edge_type_id.clone(), narrowing })
 }
 
+/// `event_address_of_hops` in a connection: the event is the key of the
+/// type its written name stands for, so it compares with a record's key.
+pub fn event_address_in(instance: &InstanceRef, hops_raw: &str) -> Option<EventAddress> {
+    let address = event_address_of_hops(hops_raw)?;
+    match super::position::type_name_in(&instance.schema, &address.event).key() {
+        Some(event) => Some(EventAddress { event, ..address }),
+        None => Some(address),
+    }
+}
+
 /// `addressNarrowing`: a conjunction of `` `key` == "literal" ``.
 fn address_narrowing(filter: Option<&Expression>) -> Option<Vec<(String, String)>> {
     let Some(filter) = filter else { return Some(Vec::new()) };
@@ -105,12 +115,12 @@ pub fn event_address_key(address: &EventAddress) -> String {
 /// what they are. An address that names nothing is `None`, and where it is
 /// written that is an error (`address_absence`).
 pub fn position_from_address(instance: &InstanceRef, hops_raw: &str) -> Option<Position> {
-    let edge = single_hop_edge(hops_raw)?;
-    position_ref_in(instance, &edge).or_else(|| position_ref_in(instance, &instance.schema.collections.get(&edge)?.target))
+    super::position::position_named(instance, &single_hop_edge(hops_raw)?)
 }
 
-/// The edge a one-hop address walks, whatever its WHERE.
-fn single_hop_edge(hops_raw: &str) -> Option<String> {
+/// The edge a one-hop address walks, whatever its WHERE: the name of the
+/// record type it lands on, or of a root collection.
+pub fn single_hop_edge(hops_raw: &str) -> Option<String> {
     let probe = format!("__movement_path_root__{}.`__movement_path_probe__`", hops_raw.trim());
     let Expression::Traverse { steps, .. } = crate::slots::expression_of_text(&probe).ok()? else { return None };
     let [TraversalStep::Edge(step)] = steps.as_slice() else { return None };

@@ -18,7 +18,7 @@ use crate::checker::Checker;
 use crate::scope::{Resolution, ScopeId, SymbolKind};
 use crate::slots::expression_of_slot;
 use crate::types::field::{Ty, maybe_absent, spell_type, strip_absent, unify_value_types};
-use crate::types::position::{ClosureParam, ClosureType, Instance, PlaneType, Position, ReturnShape, SystemAddress, describe_position, position_ref_in};
+use crate::types::position::{ClosureParam, ClosureType, Instance, PlaneType, Position, ReturnShape, SystemAddress, describe_position};
 use crate::types::scope_env::{ScopeEnv, SymbolTypes};
 use crate::types::field::is_maybe_absent;
 use crate::types::narrowing::PresenceProof;
@@ -657,7 +657,7 @@ impl Checker<'_> {
         })
         .map_err(|_| movement_parser::ast::AliasChainTooLong::message(&type_.graph))?;
         if alias(&tested).is_none() {
-            return Ok(tested);
+            return Ok(self.is_type_by_key(tested, scope));
         }
         let plane = self.declared_plane_in(&tested.graph, scope).unwrap_or_default();
         let named = plane.field.as_ref().map(spell_type).or_else(|| plane.pos.as_deref().map(describe_position)).unwrap_or_else(|| "nothing".into());
@@ -665,6 +665,19 @@ impl Checker<'_> {
             "'{}' names {named}, and IS tests what record a value is: a connection's ('<crm>'), one of its record types ('<crm-[:Company]->>') or a declared node ('<Deal>') — compare a value instead ('x == \"Seed\"')",
             tested.graph
         ))
+    }
+
+    /// An `IS` test's one plain hop names a record type by the name it shows;
+    /// every later rule compares keys. A name that stands for no one type is
+    /// left as written, for the test's own check to refuse.
+    fn is_type_by_key(&self, tested: IsType, scope: ScopeId) -> IsType {
+        let (Some(name), None) = (&tested.position, &tested.hops_raw) else { return tested };
+        let Resolution::Found(id) = self.scopes.resolve(scope, &tested.graph) else { return tested };
+        let Some(Position::Meta { instance }) = &self.scopes.symbol(id).types.pos else { return tested };
+        match crate::types::position::type_name_in(&instance.schema, name).key() {
+            Some(key) => IsType { position: Some(key), ..tested },
+            None => tested,
+        }
     }
 
     /// `positionFromTypeRef`: `<crm.Company>` is a position (or a union) of
@@ -683,10 +696,7 @@ impl Checker<'_> {
         }
         match &reference.position {
             None => Some(Position::Meta { instance: instance.clone() }),
-            Some(name) => position_ref_in(instance, name).or_else(|| {
-                let target = &instance.schema.collections.get(name)?.target;
-                position_ref_in(instance, target)
-            }),
+            Some(name) => crate::types::position::position_named(instance, name),
         }
     }
 

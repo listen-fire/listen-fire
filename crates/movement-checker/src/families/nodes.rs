@@ -449,8 +449,15 @@ impl Checker<'_> {
             ));
         }
         let Some(schema) = self.graph_schema(id) else { return Ok(None) };
-        let readable = schema.positions.get(root).map(|p| &p.properties);
-        let writable = schema.writable_roots.get(root).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(root))).map(|r| &r.fields);
+        let key = match crate::types::position::type_name_in(&schema, root) {
+            crate::types::position::TypeName::Stands(key) => key,
+            crate::types::position::TypeName::Unknown => root.to_string(),
+            crate::types::position::TypeName::Ambiguous(ambiguity) => {
+                return Err(TypeNameRefusal::Report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&schema, graph)));
+            }
+        };
+        let readable = schema.positions.get(&key).map(|p| &p.properties);
+        let writable = schema.writable_roots.get(&key).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(&key))).map(|r| &r.fields);
         if readable.is_none() && writable.is_none() {
             let mut available: Vec<&String> = schema.writable_roots.keys().collect();
             for key in schema.positions.keys() {

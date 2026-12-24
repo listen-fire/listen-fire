@@ -22,6 +22,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ## [0.18.2]
 
+### Added
+
+- `MOV_TYPE_NAME_AMBIGUOUS`: a program that names a record type by a name two types of one connection show is refused, and the refusal names the walk that reaches each. One Airtable login sees two bases, each with a table `Deals`; `function score(d: <pipeline-[:Deals]->>)` cannot say which base's table it means. The checker reads every written type name through one rule: the name one type shows stands for that type, and a name no type shows is the unknown type it always was. This covers a parameter's, a return's and a variable's type, a `type` alias, an `IS` test, a write's explicit type and a field's type borrowed by path. A program whose type names are each shown by one type checks as before.
+
 ### Changed
 
 - A module built on the module kit no longer takes the last of two types that show one name. One Airtable login sees two bases, `Pipeline Tracker` and `Ops`, each with a table `Deals`; a call that named `Deals` reached whichever table the module listed last. The kit now answers such a name with a refusal that names both type ids, a type id resolves to itself, and a name only one type shows resolves to that type as before. The contract's comments now say that `recordType` on a call and on a stamped record is the type id the module's schema gives, never the display name.

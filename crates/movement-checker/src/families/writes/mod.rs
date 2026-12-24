@@ -719,8 +719,19 @@ impl Checker<'_> {
             );
         }
 
+        // The written type by its key; a name that stands for no type is
+        // kept as written, for the rules below to refuse by its words.
+        let explicit_key = match explicit_type.map(|explicit| (explicit, crate::types::position::type_name_in(&instance.schema, explicit))) {
+            None => None,
+            Some((_, crate::types::position::TypeName::Stands(key))) => Some(key),
+            Some((explicit, crate::types::position::TypeName::Unknown)) => Some(explicit.to_string()),
+            Some((_, crate::types::position::TypeName::Ambiguous(ambiguity))) => {
+                self.report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &instance.name), span);
+                return Landing::default();
+            }
+        };
         let written = if edge.polymorphic == Some(true) {
-            let Some(explicit) = explicit_type else {
+            let (Some(explicit), Some(explicit_key)) = (explicit_type, &explicit_key) else {
                 let what = if purpose == Purpose::Write { "write creates" } else { "match finds" };
                 self.report(
                     codes::LINKED_NEEDS_TYPE,
@@ -731,8 +742,8 @@ impl Checker<'_> {
             };
             let variants = instance.schema.unions.as_ref().and_then(|u| u.get(&edge.target));
             let fits = match variants {
-                Some(variants) => variants.iter().any(|v| v == explicit),
-                None => instance.schema.positions.contains_key(explicit),
+                Some(variants) => variants.iter().any(|v| v == explicit_key),
+                None => instance.schema.positions.contains_key(explicit_key),
             };
             if !fits {
                 let message = match variants {
@@ -750,10 +761,10 @@ impl Checker<'_> {
                 self.report(codes::LINKED_TYPE_MISMATCH, message, span);
                 return Landing::default();
             }
-            explicit.to_string()
+            explicit_key.clone()
         } else {
-            if let Some(explicit) = explicit_type
-                && explicit != edge.target
+            if let (Some(explicit), Some(explicit_key)) = (explicit_type, &explicit_key)
+                && *explicit_key != edge.target
             {
                 self.report(
                     codes::LINKED_TYPE_MISMATCH,
