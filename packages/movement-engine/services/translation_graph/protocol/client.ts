@@ -134,6 +134,12 @@ function wireDispatcher(): Agent {
   return wireAgent;
 }
 
+// Node's fetch reads `dispatcher`, which the DOM RequestInit does not name and whose type in Node's types (undici-types)
+// is not the type of the `undici` Agent: the intersection is accepted as a RequestInit under either set of types.
+function withWireDispatcher(init: RequestInit): RequestInit & { dispatcher: Agent } {
+  return Object.assign(init, { dispatcher: wireDispatcher() });
+}
+
 /** A call past its deadline fails as one that could not be reached does, in listen-fire's words (`crates/lf/src/protocol.rs` `not_answered_within`). */
 function notAnsweredWithin(call: { baseUrl: string; method: string; deadlineMs: number }, cause: unknown): TypeError {
   return new TypeError(`Remote adapter at ${call.baseUrl} did not answer "${call.method}" within ${call.deadlineMs / 1000}s (callDeadlineMs allows longer)`, { cause });
@@ -180,8 +186,7 @@ export async function postRpc(opts: {
   const signal = AbortSignal.timeout(deadlineMs);
   const pastDeadline = (cause: unknown): unknown =>
     signal.aborted ? notAnsweredWithin({ baseUrl: opts.baseUrl, method: opts.method, deadlineMs }, cause) : notReached({ baseUrl: opts.baseUrl, method: opts.method }, cause);
-  // Node's fetch reads `dispatcher`, which the standard RequestInit type does not name: so the init is a value of its own.
-  const init = {
+  const init: RequestInit = {
     method: 'POST',
     headers: { 'content-type': 'application/json', [ADAPTER_TEAM_HEADER]: opts.teamId, ...opts.auth },
     body: JSON.stringify({
@@ -194,11 +199,10 @@ export async function postRpc(opts: {
       ...(budget !== undefined ? { budget } : {}),
     }),
     signal,
-    dispatcher: wireDispatcher(),
   };
   let text: string;
   try {
-    const res = await fetch(opts.baseUrl, init);
+    const res = await fetch(opts.baseUrl, withWireDispatcher(init));
     if (!res.ok) throw new RemoteTransportError(res.status, opts.method);
     text = await res.text();
   } catch (failed) {
