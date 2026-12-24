@@ -354,7 +354,9 @@ impl<'s> Canon<'s> {
     /// the right side is, which only the checker can tell
     /// (checker typed_spelling `membership`): this finding names both and
     /// fixes nothing, so a right side of no known type is never rewritten.
-    /// Read once the alias reads are the bare field (`through_alias`); a
+    /// Read before the alias reads are made the bare field (`through_alias`
+    /// runs after), so it takes `own` for both spellings of the hop's own
+    /// record, as an `IS` test's WHERE, which keeps its alias reads, needs; a
     /// walk nested here is read by its own hops.
     fn retired_in(&mut self, e: &MExpr, own: Option<&str>) {
         match e {
