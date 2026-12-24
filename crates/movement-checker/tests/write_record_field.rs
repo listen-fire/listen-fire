@@ -1,0 +1,207 @@
+//! A value written to a field that holds a record (the catalog's `record`)
+//! is held to the record's type, as TypeScript holds an object literal to
+//! an object type: each member of its type, every member the catalog does
+//! not mark possibly absent, and no member the type lacks
+//! (MOV_WRITE_FIELD_TYPE). A write is judged by the one fit a typed
+//! variable, a return and an argument are judged by, in every write form.
+
+use movement_checker::{CheckOptions, Diagnostic, check_source};
+use movement_parser::catalog::types::CatalogSnapshot;
+
+fn options() -> CheckOptions<'static> {
+    CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones }
+}
+
+/// `Deal` holds a `money` (`Value`), a list of them (`Values`), one that may
+/// be absent (`MaybeValue`), a record of the union `priced` (`Either`) and a
+/// relationship to an `other` (`Owner`, an edge). `CURRENCY` is how `money`
+/// declares its `currency`; `WRITES` is where the write shape sits.
+const CATALOG: &str = r#"{"adapters":{"crm":{"canFire":true,"constructionArgs":[],"schemas":{"":{
+  "positions":{
+    "Deal":{"properties":{"Name":"text","Flag":"boolean","Value":MONEY,"Values":{"kind":"list","of":MONEY},
+      "MaybeValue":{"kind":"maybeAbsent","of":MONEY},"Either":{"kind":"record","position":{"kind":"union","union":"priced"}},
+      "Owner":{"kind":"record","position":{"kind":"position","position":"other"}}},"edges":{"Owner":{"target":"other"}}},
+    "money":{"properties":{"amount":"number","currency":CURRENCY},"edges":{}},
+    "other":{"properties":{"title":"text"},"edges":{}}},
+  "unions":{"priced":["money","other"]},
+  "collections":{"Deal":{"target":"Deal"},"Deals":{"target":"Deal"}},
+  WRITES,
+  "supportsInPlaceUpdate":true}}}},"credentials":{},"plugins":{}}"#;
+
+const MONEY: &str = r#"{"kind":"record","position":{"kind":"position","position":"money"}}"#;
+
+const FIELDS: &str = r#"{"Name":"text","Flag":"boolean","Value":MONEY,"Values":{"kind":"list","of":MONEY},
+  "MaybeValue":{"kind":"maybeAbsent","of":MONEY},"Either":{"kind":"record","position":{"kind":"union","union":"priced"}},
+  "Owner":{"kind":"record","position":{"kind":"position","position":"other"}}}"#;
+
+/// Where the catalog lets a deal be written.
+#[derive(Clone, Copy)]
+enum Writes {
+    /// Updated in place only (`updateShapes`), as the embedder's catalog has it.
+    InPlace,
+    /// Created and updated (`writableRoots`).
+    Root,
+}
+
+fn catalog(writes: Writes, currency: &str) -> CatalogSnapshot {
+    let shape = match writes {
+        Writes::InPlace => format!(r#""writableRoots":{{}},"updateShapes":{{"Deal":{{"fields":{FIELDS},"resultShape":{{"externalId":"text"}}}}}}"#),
+        Writes::Root => format!(r#""writableRoots":{{"Deal":{{"fields":{FIELDS},"requiredFields":["Name"],"resultShape":{{"externalId":"text"}}}}}}"#),
+    };
+    let json = CATALOG.replace("WRITES", &shape).replace("MONEY", MONEY).replace("CURRENCY", currency);
+    CatalogSnapshot::load(&json).unwrap_or_else(|e| panic!("{e:?}\n{json}"))
+}
+
+fn src(body: &str) -> String {
+    format!("import {{ crm }} from adapters\nc = connect crm\nfunction m(deal: <c-[:Deal]->>) {{\n{body}\n}}\n")
+}
+
+fn errors_in(writes: Writes, currency: &str, body: &str) -> Vec<Diagnostic> {
+    let source = src(body);
+    check_source(&source, &catalog(writes, currency), options())
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .filter(|d| d.severity.is_none())
+        .collect()
+}
+
+fn errors(writes: Writes, body: &str) -> Vec<Diagnostic> {
+    errors_in(writes, "\"text\"", body)
+}
+
+fn codes(writes: Writes, body: &str) -> Vec<String> {
+    errors(writes, body).into_iter().map(|d| d.code).collect()
+}
+
+/// The text a diagnostic sits on, in `body` (lines and columns count from 1).
+fn sits_on(body: &str, d: &Diagnostic) -> String {
+    let source = src(body);
+    let lines: Vec<&str> = source.lines().collect();
+    assert_eq!(d.span.start.line, d.span.end.line, "{d:?}");
+    let line: Vec<char> = lines[d.span.start.line as usize - 1].chars().collect();
+    line[d.span.start.col as usize - 1..d.span.end.col as usize - 1].iter().collect()
+}
+
+/// The one refusal `body` gets: MOV_WRITE_FIELD_TYPE on `on`, its message.
+fn refused_on(writes: Writes, body: &str, on: &str) -> String {
+    let found = errors(writes, body);
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_WRITE_FIELD_TYPE"], "{body}: {found:#?}");
+    assert_eq!(sits_on(body, &found[0]), on, "{body}");
+    found[0].message.clone()
+}
+
+fn clean(writes: Writes, body: &str) {
+    let found = errors(writes, body);
+    assert!(found.is_empty(), "{body}: {found:#?}");
+}
+
+/// The embedder's six rows, in its own catalog (an update in place).
+#[test]
+fn the_six_rows_of_the_report() {
+    clean(Writes::InPlace, "  write deal { Value: { amount: 7, currency: \"USD\" } }");
+    let number = refused_on(Writes::InPlace, "  write deal { Value: 7 }", "7");
+    assert!(number.contains("'Value' on Deal is") && number.contains("this is number"), "{number}");
+    let member = refused_on(Writes::InPlace, "  write deal { Value: { amount: \"oops\", currency: \"USD\" } }", "{ amount: \"oops\", currency: \"USD\" }");
+    assert!(member.contains("'amount' takes number, but the value given for it is text"), "{member}");
+    let missing = refused_on(Writes::InPlace, "  write deal { Value: { amount: 7 } }", "{ amount: 7 }");
+    assert!(missing.contains("missing the key 'currency'"), "{missing}");
+    let flag = refused_on(Writes::InPlace, "  write deal { Flag: 7 }", "7");
+    assert!(flag.contains("'Flag' on Deal is boolean"), "{flag}");
+    assert_eq!(codes(Writes::InPlace, "  write deal { Missing: 7 }"), ["MOV_WRITE_UNKNOWN_FIELD"]);
+}
+
+#[test]
+fn an_extra_member_of_a_literal_is_refused() {
+    let extra = refused_on(Writes::InPlace, "  write deal { Value: { amount: 7, currency: \"USD\", extra: 1 } }", "{ amount: 7, currency: \"USD\", extra: 1 }");
+    assert!(extra.contains("'extra'"), "{extra}");
+}
+
+/// Every write form reaches the one fit.
+#[test]
+fn an_update_through_a_writable_root_holds_the_field() {
+    refused_on(Writes::Root, "  write deal { Value: 7 }", "7");
+    clean(Writes::Root, "  write deal { Value: { amount: 7, currency: \"USD\" } }");
+}
+
+#[test]
+fn a_create_holds_the_field() {
+    refused_on(Writes::Root, "  write c-[:Deals]-> { Name: \"a\", Value: 7 }", "7");
+    let member = refused_on(Writes::Root, "  write c-[:Deals]-> { Name: \"a\", Value: { amount: \"oops\", currency: \"USD\" } }", "{ amount: \"oops\", currency: \"USD\" }");
+    assert!(member.contains("'amount'"), "{member}");
+    clean(Writes::Root, "  write c-[:Deals]-> { Name: \"a\", Value: { amount: 7, currency: \"USD\" } }");
+}
+
+#[test]
+fn a_create_with_unique_by_and_a_match_hold_the_field() {
+    refused_on(Writes::Root, "  write c-[:Deals]-> { unique by (`Name`), Name: \"a\", Value: 7 }", "7");
+    refused_on(Writes::Root, "  x = match c-[:Deals]-> { unique by (`Name`), Name: \"a\", Value: 7 }", "7");
+    clean(Writes::Root, "  x = match c-[:Deals]-> { unique by (`Name`), Name: \"a\", Value: { amount: 7, currency: \"USD\" } }");
+}
+
+#[test]
+fn a_value_held_in_a_name_is_held_to_the_type() {
+    let other = refused_on(Writes::InPlace, "  v = { title: \"x\" }\n  write deal { Value: v }", "v");
+    assert!(other.contains("'Value' on Deal is"), "{other}");
+    clean(Writes::InPlace, "  v: <{ amount: number, currency: text }> = { amount: 7, currency: \"USD\" }\n  write deal { Value: v }");
+    clean(Writes::InPlace, "  v = { amount: 7, currency: \"USD\" }\n  write deal { Value: v }");
+}
+
+#[test]
+fn the_field_read_off_a_record_writes_back_clean() {
+    clean(Writes::InPlace, "  write deal { Value: deal.Value }");
+    refused_on(Writes::InPlace, "  write deal { Value: deal.Flag }", "deal.Flag");
+}
+
+#[test]
+fn each_record_of_a_list_is_held_to_the_type() {
+    refused_on(Writes::InPlace, "  write deal { Values: 7 }", "7");
+    refused_on(Writes::InPlace, "  write deal { Values: [{ amount: \"oops\", currency: \"USD\" }] }", "[{ amount: \"oops\", currency: \"USD\" }]");
+    refused_on(Writes::InPlace, "  write deal { Values: [{ amount: 7 }] }", "[{ amount: 7 }]");
+    clean(Writes::InPlace, "  write deal { Values: [] }");
+    clean(Writes::InPlace, "  write deal { Values: [{ amount: 7, currency: \"USD\" }] }");
+    clean(Writes::InPlace, "  write deal { Values: deal.Values }");
+}
+
+#[test]
+fn a_record_that_may_be_absent_takes_null_and_the_type() {
+    refused_on(Writes::InPlace, "  write deal { MaybeValue: 7 }", "7");
+    refused_on(Writes::InPlace, "  write deal { MaybeValue: { amount: 7 } }", "{ amount: 7 }");
+    clean(Writes::InPlace, "  write deal { MaybeValue: null }");
+    clean(Writes::InPlace, "  write deal { MaybeValue: { amount: 7, currency: \"USD\" } }");
+}
+
+#[test]
+fn a_record_of_a_union_takes_either_member() {
+    refused_on(Writes::InPlace, "  write deal { Either: 7 }", "7");
+    clean(Writes::InPlace, "  write deal { Either: { title: \"x\" } }");
+    clean(Writes::InPlace, "  write deal { Either: { amount: 7, currency: \"USD\" } }");
+}
+
+/// A system that takes part of a record says so: a member its catalog marks
+/// possibly absent may be left out, and is still held to its type.
+#[test]
+fn a_member_that_may_be_absent_may_be_left_out() {
+    let optional = r#"{"kind":"maybeAbsent","of":"text"}"#;
+    assert!(errors_in(Writes::InPlace, optional, "  write deal { Value: { amount: 7 } }").is_empty());
+    let found = errors_in(Writes::InPlace, optional, "  write deal { Value: { amount: 7, currency: 7 } }");
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_WRITE_FIELD_TYPE"], "{found:#?}");
+    assert!(found[0].message.contains("'currency'"), "{}", found[0].message);
+}
+
+/// A record handle is not a value: refused by its own rule, alone or in a list.
+#[test]
+fn a_record_handle_is_refused_by_its_own_rule() {
+    let one = refused_on(Writes::InPlace, "  write deal { Value: deal }", "deal");
+    assert!(one.contains("a record, not a value"), "{one}");
+    let listed = refused_on(Writes::InPlace, "  write deal { Values: [deal] }", "[deal]");
+    assert!(listed.contains("record"), "{listed}");
+}
+
+/// A field that is also a relationship (an edge of the record) is a link,
+/// not a value: the fit leaves it to the link rules, which take these today.
+#[test]
+fn a_link_field_is_not_held_to_the_record_s_type() {
+    for value in ["deal", "7", "{ amount: 7 }"] {
+        assert_eq!(codes(Writes::Root, &format!("  write c-[:Deals]-> {{ Name: \"a\", Owner: {value} }}")), Vec::<String>::new(), "{value}");
+    }
+}
