@@ -112,3 +112,15 @@ fn a_walk_whose_where_selects_no_base_is_refused_as_the_body_walk_is() {
     assert_eq!(typed[0].message, body[0].message);
     assert!(typed[0].message.starts_with("'pipeline' has no Base whose Name is \"Opz\""), "{}", typed[0].message);
 }
+
+/// No WHERE: the walk stays on the base type, which holds no `Deals`; not a
+/// union of every base's `Deals`.
+#[test]
+fn a_walk_through_an_unselected_base_is_refused_as_the_body_walk_is() {
+    let typed = checked("function score(d: <pipeline-[:Bases]->-[:Deals]->>) {\n  return 1\n}\n");
+    assert_eq!(codes(&typed), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{typed:#?}");
+    let body = checked("function go() {\n  pipeline-[:Bases]->-[d:Deals]-> { x = 1 }\n}\n");
+    assert_eq!(codes(&body), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{body:#?}");
+    assert_eq!(typed[0].message, body[0].message);
+    assert!(typed[0].message.starts_with("Base has no edge 'Deals'"), "{}", typed[0].message);
+}
