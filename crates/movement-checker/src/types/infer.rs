@@ -1436,7 +1436,10 @@ impl<'a> Typing<'a> {
     fn read_dict_key(&mut self, held: &Ty, member: &Expression, subject: &str, read: DictRead) -> Option<Option<Ty>> {
         let DictRead { within, optional } = read;
         let RecordsAmong { records, lists, no_fields } = records_among(held)?;
-        let dicts = dict_members(&records)?;
+        let dicts = match &records {
+            Some(records) => dict_members(records)?,
+            None => Vec::new(),
+        };
         // Each list's members, whether they may be absent, and its order.
         let listed: Vec<(Vec<(Rc<Ty>, DictShape)>, bool, CollectionOrder)> = lists
             .iter()
@@ -1495,7 +1498,7 @@ impl<'a> Typing<'a> {
         } else {
             // A list of records answers a key read with a list of the key's
             // values, one for each member, as the run maps the read.
-            let mut reads = vec![read_all(&dicts)];
+            let mut reads = if dicts.is_empty() { Vec::new() } else { vec![read_all(&dicts)] };
             for (of, member_absent, order) in &listed {
                 reads.push(read_all(of).map(|read| list_of(if *member_absent { maybe_absent(read) } else { read }, *order)));
             }
@@ -2494,8 +2497,8 @@ struct ScalarFieldRead {
 
 /// The members of a union a key is read off, by what each answers.
 struct RecordsAmong {
-    /// The record values alone, absence kept.
-    records: Ty,
+    /// The record values alone, absence kept; `None` for a list of them alone.
+    records: Option<Ty>,
     /// Each list of record values among the members (`{ a: 1 } | [{ a: 1 }]`).
     lists: Vec<Ty>,
     /// The first member with no fields.
@@ -2503,21 +2506,26 @@ struct RecordsAmong {
 }
 
 /// A union of record values, lists of record values and values with no
-/// fields (`{ a: 1 } | [{ a: 1 }] | 5`). `None` unless every member is one
-/// of these and one is a record: a member whose type is not known keeps the
-/// read untyped.
+/// fields (`{ a: 1 } | [{ a: 1 }] | 5`), or a list of record values alone.
+/// `None` unless every member is one of these and one is a record or a list
+/// of them: a member whose type is not known keeps the read untyped.
 fn records_among(ty: &Ty) -> Option<RecordsAmong> {
     if dict_members(ty).is_some() {
-        return Some(RecordsAmong { records: ty.clone(), lists: Vec::new(), no_fields: None });
+        return Some(RecordsAmong { records: Some(ty.clone()), lists: Vec::new(), no_fields: None });
     }
-    let Ty::Union(members) = strip_absent(ty) else { return None };
+    let list_of_records = |member: &Ty| matches!(member, Ty::List { .. } | Ty::Tuple { .. }) && collection_element_of(member).is_some_and(|of| dict_members(&of).is_some());
+    let members = match strip_absent(ty) {
+        Ty::Union(members) => members.to_vec(),
+        list if list_of_records(list) => vec![list.clone()],
+        _ => return None,
+    };
     let mut records = Vec::new();
     let mut lists = Vec::new();
     let mut no_fields = None;
-    for member in members.iter() {
+    for member in &members {
         if matches!(member, Ty::Dict { .. }) {
             records.push(member.clone());
-        } else if matches!(member, Ty::List { .. } | Ty::Tuple { .. }) && collection_element_of(member).is_some_and(|of| dict_members(&of).is_some()) {
+        } else if list_of_records(member) {
             lists.push(member.clone());
         } else {
             let none = fieldless(member)?;
@@ -2525,11 +2533,12 @@ fn records_among(ty: &Ty) -> Option<RecordsAmong> {
         }
     }
     let present = match records.len() {
-        0 => return None,
+        0 if lists.is_empty() => return None,
+        0 => return Some(RecordsAmong { records: None, lists, no_fields }),
         1 => records.pop()?,
         _ => Ty::Union(Rc::new(records)),
     };
-    Some(RecordsAmong { records: if is_maybe_absent(Some(ty)) { maybe_absent(present) } else { present }, lists, no_fields })
+    Some(RecordsAmong { records: Some(if is_maybe_absent(Some(ty)) { maybe_absent(present) } else { present }), lists, no_fields })
 }
 
 /// What a name holding a held record (`r = c.Previous`) holds once `path`

@@ -331,3 +331,33 @@ fn every_form_of_a_check_on_a_key_path_narrows_as_a_check_on_a_name() {
     let told = errors("  x = n > 1 ? { b: 1 } : 5\n  if (x.b != null) {\n    y: <number> = x.b\n  }");
     assert!(told.len() == 2 && told.iter().all(|d| d.starts_with("MOV_TEXT_HAS_NO_FIELDS")), "{told:?}");
 }
+
+/// A key read off a plain list of records is a list of the key's values,
+/// read off each member as off a union of records, as the run reads it.
+#[test]
+fn a_key_read_off_a_plain_list_of_records_is_a_list_of_the_keys_values() {
+    let mut wrong = Vec::new();
+    for (list, read, said) in [
+        ("  xs = [{ b: 1 }]\n", "xs.b", "but this is number[]"),
+        ("  xs = [{ b: 1 }, { b: 2 }]\n", "xs.b", "but this is number[]"),
+        ("  xs = map([1], (v) => ({ b: v }))\n", "xs.b", "but this is number[]"),
+        ("  xs = [{ a: 1 }, { a: 1, b: 2 }]\n", "xs.b", "but this is (number | null)[]"),
+        ("  xs = [{ b: { c: 1 } }]\n", "xs.b", "but this is { c: number }[]"),
+        ("", "([{ b: 1 }]).b", "but this is number[]"),
+        ("  h = (k: <number>) => [{ b: k }]\n", "h(n).b", "but this is number[]"),
+    ] {
+        let told = errors(&format!("{list}  y: <text> = {read}"));
+        if !(told.len() == 1 && told[0].starts_with("MOV_BINDING_TYPE") && told[0].ends_with(said)) {
+            wrong.push(format!("{list}{read}: {told:?}"));
+        }
+    }
+    let told = errors("  xs = [{ a: 1 }]\n  y = xs.z");
+    if !(told.len() == 1 && told[0].starts_with("MOV_DICT_UNKNOWN_KEY")) {
+        wrong.push(format!("xs.z: {told:?}"));
+    }
+    let told = errors("  xs = [{ b: 1 }]\n  y: <number[]> = xs.b");
+    if !told.is_empty() {
+        wrong.push(format!("number[]: {told:?}"));
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
