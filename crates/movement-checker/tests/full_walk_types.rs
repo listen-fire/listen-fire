@@ -75,3 +75,16 @@ fn a_type_written_by_its_walk_is_the_type_the_walk_lands_on() {
     assert_eq!(codes(&reads_another), ["MOV_UNKNOWN_PROPERTY"], "{reads_another:#?}");
     assert!(reads_another[0].message.starts_with("Deals has no field 'Stage'"), "{}", reads_another[0].message);
 }
+
+#[test]
+fn a_parameter_typed_by_a_walk_takes_what_the_same_walk_in_a_body_lands_on() {
+    let score = format!("function score(d: <{OPS}>) {{\n  return d.Amount\n}}\n");
+    let from_ops = checked(&format!("{score}function go() {{\n  pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[d:Deals]-> {{ x = score(d) }}\n}}\n"));
+    assert_eq!(codes(&from_ops), CLEAN, "{from_ops:#?}");
+    let from_tracker = checked(&format!("{score}function go() {{\n  pipeline-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->-[d:Deals]-> {{ x = score(d) }}\n}}\n"));
+    assert_eq!(codes(&from_tracker), ["MOV_CALL_ARG_TYPE"], "{from_tracker:#?}");
+    // The other base's type, written by its own walk, takes the other row.
+    let score_tracker = format!("function score(d: <{TRACKER}>) {{\n  return d.Stage\n}}\n");
+    let tracked = checked(&format!("{score_tracker}function go() {{\n  pipeline-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->-[d:Deals]-> {{ x = score(d) }}\n}}\n"));
+    assert_eq!(codes(&tracked), CLEAN, "{tracked:#?}");
+}
