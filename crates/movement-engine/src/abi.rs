@@ -366,12 +366,14 @@ fn identity_json(plan: &str) -> Result<serde_json::Value, serde_json::Value> {
     Ok(json!({ "identity": plan.identity() }))
 }
 
-/// `landing_node({source, node})`: the node `node` a listen states its
-/// landing is, as `source` declares it (crate::listen_landing), as data —
-/// `{"declared": …}` and 0 — for `landing_misfits` to check each arrival
-/// against without parsing the source again; `{error}` and 1 for an input
-/// that does not read, a source that does not parse or one that declares no
-/// such node.
+/// `landing_node({source, node, types?})`: the node `node` a listen states
+/// its landing is, as `source` declares it (crate::listen_landing), each
+/// field typed by `types` (the check's `resolvedType` stamps of `source`,
+/// as its answer gave them) when handed, as data — `{"declared": …}` and 0
+/// — for `landing_misfits` to check each arrival against without parsing
+/// the source again; `{error}` and 1 for an input that does not read, a
+/// source that does not parse, types that do not fit it, one that declares
+/// no such node, or, handed no types, a field only the check types.
 ///
 /// # Safety
 /// The input range must be readable; the out slots writable.
@@ -392,14 +394,16 @@ fn declared_json(input: &str) -> Result<serde_json::Value, serde_json::Value> {
     struct Node {
         source: String,
         node: String,
+        #[serde(default)]
+        types: Option<serde_json::Value>,
     }
     let asked: Node = serde_json::from_str(input).map_err(|e| json!({ "message": format!("landing_node's input is not a source and a node: {e}") }))?;
-    let stated = crate::listen_landing::Stated { source: &asked.source, node: &asked.node, types: None };
+    let stated = crate::listen_landing::Stated { source: &asked.source, node: &asked.node, types: asked.types.as_ref() };
     let declared = crate::listen_landing::landing_node(&stated).map_err(|message| json!({ "message": format!("landing_node: {message}") }))?;
     Ok(json!({ "declared": serde_json::to_value(declared).expect("a declared node is always JSON") }))
 }
 
-/// `landing_misfits({source, node, landing})`, or `({declared, landing})`
+/// `landing_misfits({source, node, types?, landing})`, or `({declared, landing})`
 /// with what `landing_node` answered: what of an arrival's landing (its
 /// record's fields) does not fit the node `node` the listen states it is,
 /// as `source` declares it (crate::listen_landing) — `{"node": "…",
@@ -439,13 +443,15 @@ fn misfits_json(input: &str) -> Result<serde_json::Value, serde_json::Value> {
     struct Written {
         source: String,
         node: String,
+        #[serde(default)]
+        types: Option<serde_json::Value>,
         landing: serde_json::Value,
     }
     let refused = |e: serde_json::Error| json!({ "message": format!("landing_misfits's input is not a source, a node and a landing, or a declared node and a landing: {e}") });
     let (declared, landing) = match serde_json::from_str(input).map_err(refused)? {
         Landing::Declared(Declared { declared, landing }) => (declared, landing),
-        Landing::Written(Written { source, node, landing }) => {
-            let stated = crate::listen_landing::Stated { source: &source, node: &node, types: None };
+        Landing::Written(Written { source, node, types, landing }) => {
+            let stated = crate::listen_landing::Stated { source: &source, node: &node, types: types.as_ref() };
             (crate::listen_landing::landing_node(&stated).map_err(|message| json!({ "message": format!("landing_misfits: {message}") }))?, landing)
         }
     };

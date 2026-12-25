@@ -356,9 +356,11 @@ export function callListenIdentity(planJson: string): { ok: boolean; json: unkno
 
 /**
  * The node a listen states its landing is, as a program declares it, as data
- * (crates/movement-engine/src/abi.rs `landing_node`): `{source, node}` as
- * JSON, and the reply — `{declared}` — or `{error}` for an input that does
- * not read, a source that does not parse, or one that declares no such node.
+ * (crates/movement-engine/src/abi.rs `landing_node`): `{source, node,
+ * types?}` as JSON (`types`, the check's `resolvedType` stamps of `source`),
+ * and the reply — `{declared}` — or `{error}` for an input that does not
+ * read, a source that does not parse, types that do not fit it, one that
+ * declares no such node, or, handed no types, a field only the check types.
  *
  * @internal Used by the engine's landing check (movement-engine triggers/listen_plans.ts).
  */
@@ -369,7 +371,7 @@ export function callLandingNode(inputJson: string): { ok: boolean; json: unknown
 /**
  * What of an arrival's landing does not fit the node a listen states it is
  * (crates/movement-engine/src/abi.rs `landing_misfits`): `{source, node,
- * landing}`, or `{declared, landing}` with what `landing_node` answered, as
+ * types?, landing}`, or `{declared, landing}` with what `landing_node` answered, as
  * JSON, and the reply — `{node, misfits}`, the misfits empty when it fits —
  * or `{error}` for an input that does not read, a source that does not
  * parse, or one that declares no such node.
