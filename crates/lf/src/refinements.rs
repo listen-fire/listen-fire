@@ -1742,4 +1742,181 @@ mod tests {
         let (_, asked) = refined_clashing(&[&source]);
         assert_eq!(asked, ["meta:", "Spreadsheet:sh1", "Table:tblE", "Note:nE", "Table:tblL", "Spreadsheet:sh2", "Table:tblD", "Note:nD"], "{source}");
     }
+
+    const OTHER_TYPE: &str = "s-[y:Spreadsheet WHERE y.Title == \"Other Sheet\"]->-[:Deals]->";
+    const PIPELINE_TYPE: &str = "s-[x:Spreadsheet WHERE x.Title == \"Pipeline Sheet\"]->-[:Deals]->";
+
+    /// The member each selection filed, by the key it is filed under.
+    fn selections(schema: &Js) -> Vec<(String, String)> {
+        map(schema, "refinements")
+    }
+
+    /// What `files[0]` gets from the checker, refined by every file's chains.
+    fn checked_among(files: &[&str]) -> Vec<(String, String)> {
+        checked(&refined_clashing(files).0, files[0])
+    }
+
+    #[test]
+    fn a_type_written_by_its_walk_files_the_sheet_its_where_selects() {
+        let reads = |field: &str| format!("{HEADER}function read(d: <{OTHER_TYPE}>) {{\n  return d.{field}\n}}\n");
+        let body = program(&format!("  o = {OTHER_DEALS} {{ return e.Amount }}"));
+        let (by_body, _) = refined_clashing(&[&body]);
+        let (by_type, _) = refined_clashing(&[&reads("Amount")]);
+        assert_eq!(selections(&by_type), selections(&by_body), "the key the checker looks up, and the other sheet: {}", by_type.to_json());
+        assert_eq!(selections(&by_type).iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), [r#"Spreadsheet "sh2""#]);
+        assert_eq!(checked(&by_type, &reads("Amount")), Vec::<(String, String)>::new(), "the other sheet's Deals has Amount");
+        let refused = checked_among(&[&reads("Stage")]);
+        assert_eq!(codes(&refused), ["MOV_UNKNOWN_PROPERTY"], "{refused:?}");
+        assert!(refused[0].1.starts_with("Deals has no field 'Stage'"), "{refused:?}");
+    }
+
+    /// The type's walk asks what the same walk in a body asks: the root, the
+    /// sheet it selects and what that sheet holds, never the other sheet.
+    #[test]
+    fn a_type_s_walk_asks_only_for_the_sheet_it_selects() {
+        let typed = format!("{HEADER}function read(d: <{OTHER_TYPE}>) {{\n  return d.Amount\n}}\n");
+        let body = program(&format!("  o = {OTHER_DEALS} {{ return e.Amount }}"));
+        let (_, by_type) = refined_clashing(&[&typed]);
+        let (_, by_body) = refined_clashing(&[&body]);
+        assert_eq!(by_type, by_body);
+        assert!(by_type.iter().any(|hop| hop == "Spreadsheet:sh2"), "{by_type:?}");
+        assert!(!by_type.iter().any(|hop| ["sh1", "tblE", "nE", "bE", "tblL"].iter().any(|other| hop.ends_with(other))), "{by_type:?}");
+    }
+
+    /// Each place a type is written, with the walk written there alone: the
+    /// sheet it selects is filed, nothing of the other sheet is asked, and
+    /// the program checks clean.
+    #[test]
+    fn a_walk_written_in_each_place_a_type_is_written_files_its_sheet() {
+        let w = OTHER_TYPE;
+        // A text feeds the places that take a value, so no other written
+        // type holds the walk. The checker refuses the text as no record,
+        // which says nothing of where the walk lands, so only the walk's own
+        // refusals are held against each place.
+        let lookup = "function lookup(x: <text>) {\n  return x\n}\n";
+        let places = [
+            ("a parameter", format!("function read(d: <{w}>) {{\n  return d.Amount\n}}\n")),
+            ("a return", format!("{lookup}function pick(x: <text>): <{w}> {{\n  return lookup(x)\n}}\nfunction read(x: <text>) {{\n  return pick(x).Amount\n}}\n")),
+            ("a closure's parameter", format!("function read() {{\n  pick = (d: <{w}>) => d.Amount\n  return pick\n}}\n")),
+            ("a closure's return", format!("{lookup}function read() {{\n  pick = (x: <text>): <{w}> => lookup(x)\n  return pick\n}}\n")),
+            ("a typed variable", format!("{lookup}function read(x: <text>) {{\n  d: <{w}> = lookup(x)\n  return d.Amount\n}}\n")),
+            ("a type alias", format!("type OtherDeal = <{w}>\nfunction read(d: <OtherDeal>) {{\n  return d.Amount\n}}\n")),
+            ("a declared node's edge", format!("function read() {{\n  n = node {{ deals: <{w}> }}\n  return n\n}}\n")),
+            ("a union member", format!("function read(d: <{w} | s-[:Spreadsheet]->>) {{\n  return d\n}}\n")),
+            ("a list of records", format!("function read(ds: <{w}[]>) {{\n  return map(ds, (d) => d.Amount)\n}}\n")),
+            ("a function type's parameter", format!("function read(f: <(d: <{w}>) => <text>>) {{\n  return f\n}}\n")),
+            ("a function type's return", format!("function read(f: <(x: <text>) => <{w}>>) {{\n  return f\n}}\n")),
+            ("an IS test", format!("{lookup}function read(x: <text>) {{\n  d = lookup(x)\n  if (d is <{w}>) {{\n    return 1\n  }}\n  return 0\n}}\n")),
+        ];
+        let walk_refusals = ["MOV_TRAVERSE_UNKNOWN_EDGE", "MOV_UNKNOWN_POSITION", "MOV_UNKNOWN_PROPERTY"];
+        for (place, body) in &places {
+            let source = format!("{HEADER}{body}");
+            let (schema, asked) = refined_clashing(&[&source]);
+            assert_eq!(selections(&schema).iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), [r#"Spreadsheet "sh2""#], "{place}: {}", schema.to_json());
+            assert!(!asked.iter().any(|hop| hop == "Spreadsheet:sh1"), "{place}: {asked:?}");
+            let found = checked(&schema, &source);
+            assert!(!codes(&found).iter().any(|code| walk_refusals.contains(code)), "{place}: {found:?}");
+        }
+    }
+
+    /// A type's walk, a body's walk and the search for a name only the
+    /// pipeline sheet holds (`Log`) reach one sheet: whichever file comes
+    /// first, the selection is filed under one key, the sheet is one
+    /// position, and the type's file gets one verdict.
+    #[test]
+    fn a_type_s_walk_and_a_body_s_walk_land_on_one_key_in_either_order() {
+        let typed = format!("{HEADER}function read(d: <{PIPELINE_TYPE}>) {{\n  return d.Stage\n}}\n");
+        let body = program(&format!("  p = {PIPELINE_DEALS} {{ return d.Stage }}"));
+        let named = format!("{HEADER}function log(l: <s-[:Log]->>) {{\n  return l.Text\n}}\n");
+        let sheets = |schema: &Js| match schema.get("positions") {
+            Some(Js::Obj(positions)) => positions.keys().filter(|key| key.starts_with("Spreadsheet \"") && key.ends_with('"')).cloned().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        let (alone, _) = refined_clashing(&[&typed]);
+        for other in [&body, &named] {
+            for files in [[typed.as_str(), other.as_str()], [other.as_str(), typed.as_str()]] {
+                let (schema, _) = refined_clashing(&files);
+                assert_eq!(selections(&schema), selections(&alone), "{files:?}: {}", schema.to_json());
+                assert_eq!(sheets(&schema), [r#"Spreadsheet "sh1""#], "{files:?}");
+                assert_eq!(checked(&schema, &typed), Vec::<(String, String)>::new(), "{files:?}");
+                assert_eq!(checked(&schema, other), Vec::<(String, String)>::new(), "{files:?}");
+            }
+        }
+    }
+
+    /// The design's refusals, each as the same walk in a body gets it, with
+    /// nothing described that the WHERE does not select.
+    #[test]
+    fn a_type_s_walk_is_refused_as_the_body_s_walk_is() {
+        let as_type = |walk: &str| format!("{HEADER}function read(d: <{walk}>) {{\n  return d.Amount\n}}\n");
+        let as_body = |walk: &str| program(&format!("  o = {walk} {{ return 1 }}"));
+        let cases = [
+            ("a WHERE that selects none", "s-[y:Spreadsheet WHERE y.Title == \"Nope\"]->-[:Deals]->", "MOV_UNKNOWN_POSITION"),
+            ("a WHERE that selects both", "s-[y:Spreadsheet WHERE y.Title != \"Nope\"]->-[:Deals]->", "MOV_TRAVERSE_UNKNOWN_EDGE"),
+            ("no WHERE", "s-[:Spreadsheet]->-[:Deals]->", "MOV_TRAVERSE_UNKNOWN_EDGE"),
+        ];
+        for (why, walk, code) in cases {
+            let (typed, typed_asked) = refined_clashing(&[&as_type(walk)]);
+            let found = checked(&typed, &as_type(walk));
+            assert_eq!(codes(&found), [code], "{why}: {found:?}");
+            let body_walk = walk.replace("-[:Deals]->", "-[e:Deals]->");
+            let (body, body_asked) = refined_clashing(&[&as_body(&body_walk)]);
+            assert_eq!(found[0].1, checked(&body, &as_body(&body_walk))[0].1, "{why}: the body's words");
+            assert_eq!(typed_asked, body_asked, "{why}");
+            assert!(typed_asked.iter().all(|hop| hop == "meta:"), "{why}: no sheet described: {typed_asked:?}");
+        }
+    }
+
+    /// Two sheets of one title: the WHERE selects neither alone, so the type
+    /// stays on the sheet type, as the body's walk does, and neither sheet
+    /// is described.
+    #[test]
+    fn a_type_s_walk_through_two_sheets_of_one_label_is_refused_as_the_body_s_walk_is() {
+        let typed = format!("{HEADER}function read(d: <{PIPELINE_TYPE}>) {{\n  return d.Stage\n}}\n");
+        let body = program(&format!("  p = {PIPELINE_DEALS} {{ return d.Stage }}"));
+        let same = || Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: true, same_titles: true };
+        let (typed_schema, typed_asked) = refined_over(same(), &[&typed]);
+        let (body_schema, body_asked) = refined_over(same(), &[&body]);
+        let found = checked(&typed_schema, &typed);
+        assert_eq!(codes(&found), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{found:?}");
+        assert_eq!(found[0].1, checked(&body_schema, &body)[0].1);
+        assert_eq!(typed_asked, body_asked);
+        assert_eq!(typed_asked, ["meta:"]);
+    }
+
+    /// A type's WHERE that reads a top level name or a parameter is refused,
+    /// and no sheet is described for it.
+    #[test]
+    fn a_type_s_where_that_reads_a_name_is_refused_and_describes_no_sheet() {
+        let top = format!("{HEADER}title = \"Other Sheet\"\nfunction read(d: <s-[y:Spreadsheet WHERE y.Title == title]->-[:Deals]->>) {{\n  return d.Amount\n}}\n");
+        let parameter = format!("{HEADER}function read(title: <text>, d: <s-[y:Spreadsheet WHERE y.Title == title]->-[:Deals]->>) {{\n  return d.Amount\n}}\n");
+        let (schema, asked) = refined_clashing(&[&top]);
+        assert_eq!(codes(&checked(&schema, &top)), ["MOV_TYPE_WHERE_NOT_LITERAL"]);
+        assert!(asked.iter().all(|hop| hop == "meta:"), "{asked:?}");
+        let (schema, asked) = refined_clashing(&[&parameter]);
+        assert!(!checked(&schema, &parameter).is_empty(), "refused");
+        assert!(asked.iter().all(|hop| hop == "meta:"), "{asked:?}");
+    }
+
+    /// A type's walk through an edge the catalog lacks gets the walk's own
+    /// unknown edge error, never the old advice to write one hop; off the
+    /// root it asks the module nothing, off a selected sheet what the body's
+    /// walk asks.
+    #[test]
+    fn a_type_s_walk_through_an_edge_the_catalog_lacks_gets_the_walk_s_error() {
+        let as_type = |walk: &str| format!("{HEADER}function read(d: <{walk}>) {{\n  return d\n}}\n");
+        let off_root = as_type("s-[:Nope]->-[:Deals]->");
+        let (schema, asked) = refined_clashing(&[&off_root]);
+        let found = checked(&schema, &off_root);
+        assert_eq!(codes(&found), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{found:?}");
+        assert!(!found[0].1.contains("one hop"), "{found:?}");
+        assert_eq!(asked, Vec::<String>::new());
+        let off_sheet = as_type("s-[y:Spreadsheet WHERE y.Title == \"Other Sheet\"]->-[:Nope]->");
+        let (schema, asked) = refined_clashing(&[&off_sheet]);
+        let found = checked(&schema, &off_sheet);
+        assert_eq!(codes(&found), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{found:?}");
+        assert!(!found[0].1.contains("one hop"), "{found:?}");
+        let (_, body_asked) = refined_clashing(&[&program("  o = s-[y:Spreadsheet WHERE y.Title == \"Other Sheet\"]->-[e:Nope]-> { return 1 }")]);
+        assert_eq!(asked, body_asked);
+    }
 }
