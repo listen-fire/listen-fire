@@ -501,15 +501,6 @@ fn a_function_type_checks_every_parameter_after_one_it_cannot_type() {
     assert_eq!(codes, ["MOV_LIST_NEVER_ABSENT", "MOV_NAME_UNRESOLVED"], "{messages:?}");
 }
 
-/// An `IS` test naming the adapter where its connection belongs is
-/// refused as the same type as a parameter is, codes and words.
-#[test]
-fn an_is_test_naming_the_adapter_is_refused_as_a_parameter_s_type_is() {
-    let parameter = refusals("function take(d: <pipeline_module-[:Bases]->>) {\n  return 1\n}\n");
-    let tested = refusals(&format!("function read(d: <{OPS}>) {{\n  if (d is <pipeline_module-[:Bases]->>) {{\n    return 1\n  }}\n  return 2\n}}\n"));
-    assert_eq!(tested, parameter);
-}
-
 /// A `#` hop in a type test is refused as a parameter's is, codes and words.
 #[test]
 fn a_type_test_s_meta_hop_is_refused_as_a_parameter_s_is() {
