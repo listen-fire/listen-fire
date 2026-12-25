@@ -237,6 +237,27 @@ fn a_return_type_s_where_reads_only_its_hops_and_literals() {
     }
 }
 
+/// A type test's WHERE that reads a value is refused as a parameter's is,
+/// in words true of a test too, and the comparison beside the type, which
+/// the same test spells, checks clean.
+#[test]
+fn a_type_test_s_where_that_reads_a_value_is_refused_with_the_remedy_beside_the_type() {
+    let one_hop = "pipeline-[x:Bases WHERE x.Name == owner]->";
+    let two_hops = "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[x:Deals WHERE x.Amount == owner]->";
+    for walk in [one_hop, two_hops] {
+        let body = format!("function mine(d: <{OPS}>, owner: <text>) {{\n  if (d is <{walk}>) {{\n    return 1\n  }}\n  return 0\n}}\n");
+        let found = checked(&body);
+        assert_eq!(codes(&found), ["MOV_TYPE_WHERE_NOT_LITERAL"], "{body}: {found:#?}");
+        let message = &found[0].message;
+        assert!(message.contains("compares with literals only") && message.contains("'owner' is a value"), "{message}");
+        assert!(message.contains("outside the type") && message.contains("&& d.Field == owner"), "{message}");
+        assert!(!message.contains("fixed when the program is checked"), "{message}");
+    }
+    let beside = format!("function mine(d: <{OPS}>, owner: <text>) {{\n  if (d is <{OPS}> && d.Amount == owner) {{\n    return 1\n  }}\n  return 0\n}}\n");
+    let found = checked(&beside);
+    assert_eq!(codes(&found), CLEAN, "{found:#?}");
+}
+
 /// A collection the module only writes to.
 const OUTBOX: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
     "Note":{"properties":{"Text":"text"},"edges":{"Files":{"target":"File"}}},
