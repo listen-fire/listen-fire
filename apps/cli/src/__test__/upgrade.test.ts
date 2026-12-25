@@ -378,29 +378,18 @@ function either(c: <crm-[:Company]->-[:Comments]-> | crm-[:Note]->>) {
 }
 `;
 
-test('listen-fire upgrade lists the address a walked parameter type names, and applies it only with --all, a union member without its own brackets', () => {
+test('listen-fire upgrade keeps a walked parameter type as written, a union member without its own brackets too, since the walk is the type', () => {
   const dir = project();
   rmSync(join(dir, 'movements', 'companies.mvt'));
   const file = join(dir, 'movements', 'walked.mvt');
   writeFileSync(file, WALKED_012);
   pinned(dir, '0.12.13');
 
-  const listed = lf(dir, 'upgrade');
-  assert.equal(listed.code, 1, listed.out);
-  assert.equal((listed.out.match(/error MOV_UNKNOWN_POSITION .*its walk lands on 'Comment', so write `<crm-\[:Comment\]->>`/g) ?? []).length, 2, listed.out);
-  assert.match(listed.out, /fix \(not applied, may change meaning; --all applies it\): "<crm-\[:Comment\]->>"/);
-  assert.match(listed.out, /fix \(not applied, may change meaning; --all applies it\): "crm-\[:Comment\]->"/);
-  assert.match(listed.out, /lf\.yaml: engine: left at 0\.12\.13 until the 2 remaining diagnostic\(s\) are fixed/);
+  const upgraded = lf(dir, 'upgrade');
+  assert.equal(upgraded.code, 0, upgraded.out);
   assert.equal(readFileSync(file, 'utf8'), WALKED_012);
-  assert.match(readFileSync(join(dir, 'lf.yaml'), 'utf8'), /^engine: 0\.12\.13$/m);
-
-  const applied = lf(dir, 'upgrade', '--all');
-  assert.equal(applied.code, 0, applied.out);
-  assert.equal(
-    readFileSync(file, 'utf8'),
-    WALKED_012.replace('<crm-[:Company]->-[:Comments]->>', '<crm-[:Comment]->>').replace('<crm-[:Company]->-[:Comments]-> | crm-[:Note]->>', '<crm-[:Comment]-> | crm-[:Note]->>'),
-  );
-  assert.match(applied.out, new RegExp(String.raw`lf\.yaml: engine: ${RELEASE_RE} \(was 0\.12\.13\)`));
+  assert.match(upgraded.out, new RegExp(String.raw`lf\.yaml: engine: ${RELEASE_RE} \(was 0\.12\.13\)`));
+  assert.match(upgraded.out, /1 file\(s\), 0 rewritten, 0 left to change by hand/);
   const checked = lf(dir, 'check');
   assert.equal(checked.code, 0, checked.out);
   assert.doesNotMatch(checked.out, /MOV_PARSE|MOV_UNKNOWN_POSITION/);
