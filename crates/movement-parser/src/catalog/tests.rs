@@ -181,6 +181,25 @@ fn a_member_the_typescript_does_not_declare_is_refused() {
     assert!(sheets_result(json!({ "": schema })).unwrap_err().contains("colour"));
 }
 
+/// A member a host filed says which type it is a member of and the field
+/// and value it is labelled by; a position filed without it still loads.
+#[test]
+fn a_filed_member_carries_the_type_it_is_one_of_and_its_label() {
+    let schema = json!({
+        "positions": {
+            "Base": { "properties": { "Name": "text" }, "edges": {} },
+            "Base \"b2\"": { "properties": { "Name": "text" }, "edges": {}, "member": { "of": "Base", "field": "Name", "value": "Ops" } }
+        },
+        "collections": { "Bases": { "target": "Base" } },
+        "writableRoots": {}
+    });
+    let catalog = sheets_result(json!({ "": schema })).unwrap();
+    let positions = &catalog.adapters["a"].schemas[""].positions;
+    let member = positions["Base \"b2\""].member.as_ref().unwrap();
+    assert_eq!((member.of.as_str(), member.field.as_str(), member.value.as_str()), ("Base", "Name", "Ops"));
+    assert_eq!(positions["Base"].member, None);
+}
+
 #[test]
 fn the_adapter_s_own_words_are_read_wherever_it_may_write_them() {
     let schema = json!({
