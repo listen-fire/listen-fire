@@ -539,7 +539,10 @@ pub fn join_check(root: File, answer: &Json) -> Result<Checked, String> {
                 let held: HeldRecords = serde_json::from_value(held.clone()).map_err(|e| format!("the records stamped at {path}: {e}"))?;
                 checked.held_records.insert((declaring.clone(), span_key(span)), held);
             }
+            // Read by where the type is written, never by path: a parameter's
+            // path may hold the edges its record opens waits on too.
             checked.resolved_types.insert((declaring, span_key(span)), resolved.clone());
+            continue;
         }
         file.stamps.insert(path, stamped);
     }

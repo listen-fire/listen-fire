@@ -550,6 +550,12 @@ impl Checker<'_> {
     pub fn type_param(&mut self, body: ScopeId, param: &MovementParam, declared_in: ScopeId, of: &ParamOf) {
         let Some(type_) = &param.type_ else { return };
         let plane = self.declared_param_plane(of, param, type_, declared_in);
+        // The run binds an argument as a value or as a record's position by
+        // this stamp, so it never resolves the written type again (a type
+        // borrowed from a connection it cannot resolve at all).
+        if let (None, Some(field)) = (&plane.pos, &plane.field) {
+            self.stamp(param.span, crate::answer::StampKind::ResolvedType(Some(field.to_schema()), crate::answer::HeldRecords::default()));
+        }
         self.set_types(body, &param.name, SymbolTypes { pos: plane.pos.map(|p| *p), field: plane.field, ..SymbolTypes::default() });
     }
 

@@ -72,7 +72,7 @@ impl ValueKind {
     }
 
     /// What JSON a value of the type the check resolved takes.
-    fn of_type(typed: &FieldType) -> ValueKind {
+    pub(crate) fn of_type(typed: &FieldType) -> ValueKind {
         match typed {
             FieldType::Scalar(Scalar::Text | Scalar::Date | Scalar::Datetime) => ValueKind::Text,
             FieldType::Scalar(Scalar::Number) => ValueKind::Number,

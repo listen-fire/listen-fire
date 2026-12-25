@@ -164,7 +164,7 @@ impl Run<'_> {
                 )));
             };
             // A parameter typed by a refinement names one the callee's file declares.
-            let takes_value = self.takes_value(declared.type_.as_ref(), declared_file);
+            let takes_value = self.takes_value(declared, declared_file);
             let bound = self.call_arg(arg, scope, at, &format!("{path}/args/{position}"), takes_value).await?;
             match evaluated.iter_mut().find(|(p, _)| *p == declared.name) {
                 Some(slot) => slot.1 = bound,
@@ -219,7 +219,7 @@ impl Run<'_> {
                 // parameter — and takes whatever the argument evaluates to,
                 // a record included.
                 let untyped = declared.type_.is_none();
-                let takes_value = untyped || self.takes_value(declared.type_.as_ref(), &scope.file_env());
+                let takes_value = untyped || self.takes_value(declared, &scope.file_env());
                 let binding = self.call_arg(arg, scope, at, &format!("{path}/args/{position}"), takes_value).await?;
                 match bound.iter_mut().find(|(p, _)| *p == declared.name) {
                     Some(slot) => slot.1 = binding,
@@ -352,11 +352,16 @@ impl Run<'_> {
             .ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{}' is not a movement this program declares", movement.name))))
     }
 
-    /// `isValueParam`: a parameter typed by a value (`<number[]>`), a field
-    /// type (`<text>`) or a `type` the file declares takes what its argument
-    /// evaluates to; any other takes a position.
-    fn takes_value(&self, type_: Option<&ParamTypeRef>, file: &program::DeclaringFile) -> bool {
-        match type_ {
+    /// `isValueParam`: a parameter the check typed as a value takes what its
+    /// argument evaluates to. A check that hands no type for it (a host's
+    /// own check of an earlier release) leaves the written type to say: a
+    /// value (`<number[]>`), a field type (`<text>`) or a `type` the file
+    /// declares takes a value; any other takes a position.
+    fn takes_value(&self, param: &MovementParam, file: &program::DeclaringFile) -> bool {
+        if self.checked.resolved_type(file, param.span).is_some() {
+            return true;
+        }
+        match param.type_.as_ref() {
             None => false,
             Some(ParamTypeRef::Value(_)) => true,
             Some(ParamTypeRef::Union(_)) => false,

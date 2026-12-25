@@ -558,9 +558,13 @@ pub fn is_condition(node: &Json, path: &str) -> bool {
 }
 
 /// A written type the run reads as the check resolved it: a node's field
-/// (`…/fields/<n>`: a name and a type, no value), or a type argument
-/// (`members(<T>)` as an expression, or as a call's argument).
+/// (`…/fields/<n>`: a name and a type, no value), a type argument
+/// (`members(<T>)` as an expression, or as a call's argument), or a
+/// parameter's type (`…/params/<n>`).
 pub fn is_written_type(node: &Json, path: &str) -> bool {
+    if is_parameter(node, path) {
+        return node.get("type").is_some_and(Json::is_object);
+    }
     let mut tokens = path.rsplit('/');
     let field = tokens.next().is_some_and(|i| i.parse::<usize>().is_ok())
         && tokens.next() == Some("fields")
@@ -571,8 +575,8 @@ pub fn is_written_type(node: &Json, path: &str) -> bool {
 }
 
 /// Where a written type `is_written_type` accepts is written: an
-/// expression's type has a span of its own; a field's or an argument's is
-/// the node's.
+/// expression's type has a span of its own; a field's, an argument's or a
+/// parameter's is the node's.
 pub fn written_type_span(node: &Json) -> Option<&Json> {
     node.get("typeSpan").or_else(|| node.get("span"))
 }

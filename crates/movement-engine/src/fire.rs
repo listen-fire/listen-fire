@@ -305,6 +305,12 @@ impl<'p> DeclaringFile<'p> {
             return Wanted::OrAbsent(Box::new(self.wanted(&present, checked.present())));
         }
         match declared {
+            // A field borrowed from a system holds the value the checker
+            // read its type as, never a record of the system it names.
+            ParamTypeRef::Name(TypeRef { field: Some(field), .. }) => match checked.value() {
+                Some(ty) => Wanted::Value(ValueKind::of_type(&ty.to_schema())),
+                None => Wanted::Unjudged(format!("takes the type of the field `{}`, which the checker could not read", field.name)),
+            },
             ParamTypeRef::Name(type_ref) if type_ref.hops_raw.is_some() => self.wanted_record(&[type_ref], checked.record().as_ref()),
             ParamTypeRef::Name(type_ref) => self.wanted_name(&type_ref.graph, checked),
             ParamTypeRef::Value(value) => self.wanted_value(value, checked.value()),
