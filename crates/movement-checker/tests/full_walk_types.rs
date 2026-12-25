@@ -340,3 +340,21 @@ fn a_one_hop_return_type_naming_no_type_is_refused_as_a_parameter_s_is() {
         assert_eq!(found[0].message, parameter[0].message);
     }
 }
+
+/// A return type naming the adapter, not the connection made from it, is
+/// refused as a parameter's type is, and a read off the call's result is not
+/// a second error: the one refusal says what to write.
+#[test]
+fn a_return_type_naming_an_adapter_is_refused_as_a_parameter_s_is() {
+    let adapter = "<pipeline_module-[:Bases]->>";
+    let parameter = checked(&format!("function take(d: {adapter}) {{\n  return 1\n}}\n"));
+    assert_eq!(codes(&parameter), ["MOV_ADAPTER_NOT_CONSTRUCTED"], "{parameter:#?}");
+    let function = format!("function pick(t: <text>): {adapter} {{\n  return t\n}}\nfunction read() {{\n  return pick(\"a\").Nope\n}}\n");
+    let closure = format!("function read() {{\n  pick = (t: <text>): {adapter} => t\n  return pick(\"a\").Nope\n}}\n");
+    for body in [function, closure] {
+        let found = checked(&body);
+        assert_eq!(codes(&found), codes(&parameter), "{body}: {found:#?}");
+        assert_eq!(found[0].message, parameter[0].message);
+        assert!(starts_inside(&found[0], &body, &adapter[1..adapter.len() - 1]), "{body}: {found:#?}");
+    }
+}
