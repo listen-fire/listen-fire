@@ -34,8 +34,23 @@ enum Sheets {
     Named,
 }
 
+/// How many of the module's types show the name `Deal`.
+#[derive(Clone, Copy)]
+enum Deals {
+    One,
+    /// A second, `tblOldDeal`, listed as `Old Deals`.
+    Two,
+}
+
+/// What the module holds.
+#[derive(Clone, Copy)]
+struct Shape {
+    sheets: Sheets,
+    deals: Deals,
+}
+
 /// The module on a loopback port of its own thread; its port.
-fn serve(sheets: Sheets) -> u16 {
+fn serve(shape: Shape) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -59,7 +74,7 @@ fn serve(sheets: Sheets) -> u16 {
                 continue;
             }
             let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-            let reply = json!({ "ok": true, "result": crm(request["method"].as_str().unwrap_or_default(), &request["params"], sheets) }).to_string();
+            let reply = json!({ "ok": true, "result": crm(request["method"].as_str().unwrap_or_default(), &request["params"], shape) }).to_string();
             let _ = write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}", reply.len());
         }
     });
@@ -93,14 +108,19 @@ fn described(type_id: &str, shown: &str, fields: &[&str], references: Vec<Value>
 
 fn company() -> Value {
     let parties = { let mut parties = reference("Parties", "tblPerson"); parties["targetTypeIds"] = json!(["tblPerson", "tblCo"]); parties };
-    described("tblCo", "Company", &["id", "Name"], vec![polled(reference("Deals", "tblDeal")), polled(parties)])
+    // Ids that sort otherwise than the names they show: `grpTeam` (`Team`)
+    // before `tblPerson` (`Person`).
+    let mut owners = reference("Owners", "tblPerson");
+    owners["targetTypeIds"] = json!(["grpTeam", "tblPerson"]);
+    owners["membersChange"] = json!({ "relistEverySeconds": 3600 });
+    described("tblCo", "Company", &["id", "Name"], vec![polled(reference("Deals", "tblDeal")), polled(parties), owners])
 }
 
 fn sheet() -> Value {
     described("tblSheet", "Spreadsheet", &["Title"], vec![polled(reference("Rows", "tblRow"))])
 }
 
-fn crm(method: &str, params: &Value, sheets: Sheets) -> Value {
+fn crm(method: &str, params: &Value, Shape { sheets, deals }: Shape) -> Value {
     let at = &params["position"];
     let (kind, id) = (at["recordType"].as_str().unwrap_or_default(), at["identity"]["recordId"].as_str().unwrap_or_default());
     let sheet_positions = || json!({
@@ -117,17 +137,28 @@ fn crm(method: &str, params: &Value, sheets: Sheets) -> Value {
             "poll": { "intervalSeconds": 60 },
             "credentials": [],
         }),
-        "listEntryPoints" => json!([
-            polled(json!({ "typeId": "tblDeal", "displayName": "Deal", "collectionName": "Deals", "readable": true, "writable": false })),
-            { "typeId": "tblCo", "displayName": "Company", "collectionName": "Companies", "readable": true, "writable": false },
-            { "typeId": "tblPerson", "displayName": "Person", "collectionName": "People", "readable": true, "writable": false },
-            { "typeId": "tblLead", "displayName": "Lead", "collectionName": "Leads", "readable": true, "writable": false },
-            { "typeId": "tblSheet", "displayName": "Spreadsheet", "collectionName": "Spreadsheets", "readable": true, "writable": false, "membersChange": { "relistEverySeconds": 3600 } },
-        ]),
+        "listEntryPoints" => {
+            let mut entries = vec![
+                polled(json!({ "typeId": "tblDeal", "displayName": "Deal", "collectionName": "Deals", "readable": true, "writable": false })),
+                json!({ "typeId": "tblCo", "displayName": "Company", "collectionName": "Companies", "readable": true, "writable": false, "membersChange": { "relistEverySeconds": 3600 } }),
+                json!({ "typeId": "tblPerson", "displayName": "Person", "collectionName": "People", "readable": true, "writable": false }),
+                json!({ "typeId": "grpTeam", "displayName": "Team", "collectionName": "Teams", "readable": true, "writable": false }),
+                json!({ "typeId": "tblLead", "displayName": "Lead", "collectionName": "Leads", "readable": true, "writable": false }),
+                json!({ "typeId": "tblPitch", "displayName": "Pitch", "collectionName": "Pitches", "readable": true, "writable": false }),
+                json!({ "typeId": "tblSheet", "displayName": "Spreadsheet", "collectionName": "Spreadsheets", "readable": true, "writable": false, "membersChange": { "relistEverySeconds": 3600 } }),
+            ];
+            if let Deals::Two = deals {
+                entries.push(json!({ "typeId": "tblOldDeal", "displayName": "Deal", "collectionName": "Old Deals", "readable": true, "writable": false }));
+            }
+            Value::Array(entries)
+        }
         "describe" => match params["typeId"].as_str().unwrap_or_default() {
             "tblDeal" | "Deal" => described("tblDeal", "Deal", &["id", "Name"], vec![]),
+            "tblOldDeal" => described("tblOldDeal", "Deal", &["id", "Stage"], vec![]),
             "tblCo" | "Company" => company(),
             "tblPerson" | "Person" => described("tblPerson", "Person", &["id", "Name"], vec![polled(reference("Deals", "tblLead"))]),
+            "grpTeam" | "Team" => described("grpTeam", "Team", &["id", "Name"], vec![polled(reference("Deals", "tblPitch"))]),
+            "tblPitch" | "Pitch" => described("tblPitch", "Pitch", &["id", "Name"], vec![]),
             "tblLead" | "Lead" => described("tblLead", "Lead", &["id", "Name"], vec![]),
             "tblSheet" | "Spreadsheet" => sheet(),
             "tblRow" | "Row" => described("tblRow", "Row", &["id", "Name"], vec![]),
@@ -149,6 +180,10 @@ fn crm(method: &str, params: &Value, sheets: Sheets) -> Value {
             let related = |records: Vec<Value>| Value::Array(records.into_iter().map(|record| json!({ "position": record })).collect());
             match (kind, params["fieldId"].as_str().unwrap_or_default()) {
                 ("meta", "Companies") => related(vec![position("tblCo", "c1", json!({ "id": "c1", "Name": "Acme" }))]),
+                (_, "Owners") => related(vec![
+                    position("tblPerson", "p1", json!({ "id": "p1", "Name": "Acme" })),
+                    position("grpTeam", "g1", json!({ "id": "g1", "Name": "Acme" })),
+                ]),
                 ("meta", "Spreadsheets") => related(vec![
                     position("tblSheet", "sh1", json!({ "Title": "Pipeline Sheet" })),
                     position("tblSheet", "sh2", json!({ "Title": "Other Sheet" })),
@@ -220,7 +255,16 @@ fn tool() -> String {
 }
 
 fn kept_under(label: &str, sheets: Option<Sheets>, listen: (&str, &str)) -> Vec<String> {
-    Project::new(label, sheets.map(serve), listen).names()
+    Project::new(label, sheets.map(|sheets| serve(Shape { sheets, deals: Deals::One })), listen).names()
+}
+
+/// The plain listen through `Deals`, in a connection where a second type
+/// shows `Deal` too: the walk as written is the same, so it is the same
+/// listen, named as 0.18.1 named it.
+#[test]
+fn a_lone_listen_through_one_of_two_types_showing_one_name_keeps_the_name_0_18_1_gave_it() {
+    let port = serve(Shape { sheets: Sheets::Labelled, deals: Deals::Two });
+    assert_eq!(Project::new("two-deals", Some(port), ("c-[d:Deals]->", "c-[:Deals]->")).names(), ["listen:m:f:9bf38e1f"]);
 }
 
 #[test]
