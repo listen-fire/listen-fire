@@ -285,7 +285,7 @@ pub fn catalog_text(catalog: &Js) -> String {
     let mut out = vec![
         LEGEND.to_string(),
         "each connection the project holds, as a program reads, writes and listens to it (listen-fire catalog --json: the whole snapshot)".to_string(),
-        "a record type is named one hop off its connection: a parameter holding a Message of connection c is typed <c-[:Message]->>".to_string(),
+        r#"a record type is named one hop off its connection: a parameter holding a Message of connection c is typed <c-[:Message]->>; where two members of c each hold a type of one name, by the walk to the one you mean: <c-[w:Workspaces WHERE w.Name == "Ops"]->-[:Deals]->>"#.to_string(),
         "one place, with each edge leaving it and what lands there: listen-fire catalog '<module>:<credential>-[:<edge>]->' (no credential: '<module>-[:<edge>]->'; single quotes, since in double quotes a shell runs a backticked edge name)".to_string(),
     ];
     let is_unit = |name: &str| movement_parser::version::RUN_HOST_UNITS.contains(&name);
@@ -557,7 +557,7 @@ mod text_tests {
         let expected = [
             LEGEND,
             "each connection the project holds, as a program reads, writes and listens to it (listen-fire catalog --json: the whole snapshot)",
-            "a record type is named one hop off its connection: a parameter holding a Message of connection c is typed <c-[:Message]->>",
+            r#"a record type is named one hop off its connection: a parameter holding a Message of connection c is typed <c-[:Message]->>; where two members of c each hold a type of one name, by the walk to the one you mean: <c-[w:Workspaces WHERE w.Name == "Ops"]->-[:Deals]->>"#,
             "one place, with each edge leaving it and what lands there: listen-fire catalog '<module>:<credential>-[:<edge>]->' (no credential: '<module>-[:<edge>]->'; single quotes, since in double quotes a shell runs a backticked edge name)",
             "",
             "connection crm: `@lf/mcp`",
