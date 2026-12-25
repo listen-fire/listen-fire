@@ -292,11 +292,23 @@ mod tests {
     }
 
     /// `walk_as`, over the boards and notes `(boards, notes)`.
-    fn walk_over((boards, notes): (Vec<Js>, BTreeMap<&'static str, Vec<Js>>), source: &str, hops: Vec<PlanHop>, limit: Option<usize>, paged: bool) -> (Json, Vec<String>) {
+    fn walk_over(world: (Vec<Js>, BTreeMap<&'static str, Vec<Js>>), source: &str, hops: Vec<PlanHop>, limit: Option<usize>, paged: bool) -> (Json, Vec<String>) {
+        walk_in(Over { catalog: CATALOG, world, source }, hops, limit, paged)
+    }
+
+    /// What a walk runs over: the crm's catalog, its records, the program.
+    struct Over<'a> {
+        catalog: &'a str,
+        world: (Vec<Js>, BTreeMap<&'static str, Vec<Js>>),
+        source: &'a str,
+    }
+
+    /// `walk_over`, in a catalog of its own.
+    fn walk_in(Over { catalog, world: (boards, notes), source }: Over<'_>, hops: Vec<PlanHop>, limit: Option<usize>, paged: bool) -> (Json, Vec<String>) {
         let input = json!({
             "entry": "walk", "source": source, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1", "serves": [],
             "now": "2026-10-31T12:00:00.000Z", "event": env::encode_plain(&env::object_of(vec![])),
-            "catalog": serde_json::from_str::<Json>(CATALOG).unwrap(),
+            "catalog": serde_json::from_str::<Json>(catalog).unwrap(),
             "connection": "boards", "hops": hops, "limit": limit,
         });
         let methods = if paged { json!(["getRelated", "getFieldValue", "iterateRelated", "iterateRelatedPage"]) } else { json!(["getRelated", "getFieldValue"]) };
@@ -498,6 +510,55 @@ mod tests {
         // is stamped with the union the collection lands on.
         let (done, _) = walk_over(surfaces(), SOURCE, hops("boards-[b:Surfaces]->", &[]), None, false);
         assert_eq!(landed(&done), ["Panel p1", "Board b1", "Surface u1", "Panel p2", "Board b3"], "{done}");
+    }
+
+    /// The crm keyed by its module's ids, each type showing a name of its
+    /// own unless `panel_shows` says the panel shows another.
+    fn keyed_by_id(panel_shows: &str) -> String {
+        format!(
+            r#"{{"adapters":{{"crm":{{"constructionArgs":[],"schemas":{{"":{{
+            "positions":{{
+                "tblBoard":{{"displayName":"Board","properties":{{"Name":"text"}},"edges":{{}}}},
+                "tblPanel":{{"displayName":"{panel_shows}","properties":{{"Name":"text"}},"edges":{{}}}}
+            }},
+            "unions":{{"Surface":["tblBoard","tblPanel"]}},
+            "collections":{{"Surfaces":{{"target":"Surface"}}}},
+            "writableRoots":{{}}}}}}}}}},"credentials":{{}},"plugins":{{}}}}"#
+        )
+    }
+
+    /// A member's hop keeps a record by what its stamp means (crate::stamp),
+    /// as an arrival is judged: a module not yet released for 0.18.2 stamps
+    /// the name its type shows, which is the member's key no more.
+    #[test]
+    fn a_hop_planned_for_one_member_of_a_union_keeps_its_records_stamped_with_the_name_the_member_shows() {
+        let (_, notes) = world();
+        let surfaces = || (vec![record("Panel", "p1", vec![]), record("Board", "b1", vec![]), record("tblBoard", "b2", vec![])], notes.clone());
+        let member = |to: &str| {
+            let mut plan = hops("boards-[b:Surfaces]->", &[]);
+            plan[0].to = to.to_string();
+            plan[0].member_of = Some("Surface".to_string());
+            plan
+        };
+        let catalog = keyed_by_id("Panel");
+        let (done, _) = walk_in(Over { catalog: &catalog, world: surfaces(), source: SOURCE }, member("tblBoard"), None, false);
+        assert_eq!(landed(&done), ["Board b1", "tblBoard b2"], "{done}");
+        let (done, _) = walk_in(Over { catalog: &catalog, world: surfaces(), source: SOURCE }, member("tblPanel"), None, false);
+        assert_eq!(landed(&done), ["Panel p1"], "{done}");
+    }
+
+    /// A stamp that is the name both members show is neither's: the walk
+    /// stops, naming the stamp and both types, rather than drop the record.
+    #[test]
+    fn a_hop_planned_for_one_member_of_a_union_stops_at_a_stamp_two_members_show() {
+        let (_, notes) = world();
+        let catalog = keyed_by_id("Board");
+        let mut plan = hops("boards-[b:Surfaces]->", &[]);
+        plan[0].to = "tblBoard".to_string();
+        plan[0].member_of = Some("Surface".to_string());
+        let (done, _) = walk_in(Over { catalog: &catalog, world: (vec![record("Board", "b1", vec![])], notes), source: SOURCE }, plan, None, false);
+        let message = done["thrown"]["message"].as_str().unwrap_or_else(|| panic!("the walk stops: {done}"));
+        assert!(message.starts_with("a record's type is 'Board', the name of 2 types its connection holds ('tblBoard' and 'tblPanel')"), "{message}");
     }
 
     /// A connection the program does not make is said by name.
