@@ -2012,11 +2012,27 @@ fn held_record_fits(given: &Rc<HeldRecord>, asked: &Rc<HeldRecord>) -> bool {
     if matches!(source, Ty::HeldRecord(_)) || matches!(target, Ty::HeldRecord(_)) {
         return false;
     }
-    if let Some(pair) = pair.clone() {
-        HELD_PAIRS_OPEN.with(|open| open.borrow_mut().push(pair));
+    let _open = OpenPair::open(pair);
+    field_assignable(&source, &target)
+}
+
+/// A pair of held records `held_record_fits` is comparing, open until it is
+/// dropped, so a comparison that unwinds closes its pair as one that
+/// returns does: a pair left open would later be taken to fit.
+struct OpenPair(Option<(HeldKey, HeldKey)>);
+
+impl OpenPair {
+    fn open(pair: Option<(HeldKey, HeldKey)>) -> OpenPair {
+        if let Some(pair) = pair.clone() {
+            HELD_PAIRS_OPEN.with(|open| open.borrow_mut().push(pair));
+        }
+        OpenPair(pair)
     }
-    let fits = field_assignable(&source, &target);
-    if let Some(pair) = pair {
+}
+
+impl Drop for OpenPair {
+    fn drop(&mut self) {
+        let Some(pair) = self.0.take() else { return };
         HELD_PAIRS_OPEN.with(|open| {
             let mut open = open.borrow_mut();
             if let Some(at) = open.iter().rposition(|p| *p == pair) {
@@ -2024,7 +2040,24 @@ fn held_record_fits(given: &Rc<HeldRecord>, asked: &Rc<HeldRecord>) -> bool {
             }
         });
     }
-    fits
+}
+
+#[cfg(test)]
+mod open_pair_tests {
+    use super::{HELD_PAIRS_OPEN, OpenPair};
+
+    /// A comparison that panics with its pair open leaves no pair open.
+    #[test]
+    fn a_comparison_that_unwinds_closes_its_pair() {
+        let pair = ((1usize, "money".to_string()), (2usize, "money".to_string()));
+        let unwound = std::panic::catch_unwind(|| {
+            let _open = OpenPair::open(Some(pair.clone()));
+            assert!(HELD_PAIRS_OPEN.with(|open| open.borrow().contains(&pair)));
+            panic!("inside the comparison");
+        });
+        assert!(unwound.is_err());
+        assert!(HELD_PAIRS_OPEN.with(|open| open.borrow().is_empty()));
+    }
 }
 
 /// TypeScript's structural fit of an object type, for a record of values
