@@ -539,6 +539,23 @@ pub struct PositionSchema {
     /// reads one (gmail's `Labels`, ids before 0.13 and names since).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_fields: Option<JsMap<ChangedField>>,
+    /// The type is one member of another (the base `Ops` of `Base`), as the
+    /// host filed it: the label is what a hop's WHERE selects it by, so a
+    /// refusal can print the walk to it without reading a key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<MemberOf>,
+}
+
+/// What a member position is one of (`PositionSchema.member`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberOf {
+    /// The key of the type it is a member of.
+    pub of: String,
+    /// The field of that type its label is read from (`Name`).
+    pub field: String,
+    /// The label (`Ops`).
+    pub value: String,
 }
 
 impl PositionSchema {

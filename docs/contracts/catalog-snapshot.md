@@ -181,6 +181,7 @@ interface PositionSchema {
   fieldDocs?: Record<string, string>;             // the adapter's words for each field it described, readable or write-only, by name
   fieldIds?: Record<string, string>;              // the id its module keys each readable field by, by name, only where the two differ: a host reads an arrival's fields by name before judging it
   changedFields?: Record<string, { release: string; note: string; unchangedValues?: string[] }>; // the fields whose meaning their module changed in a release: a check for an upgrade from before it warns (MOV_FIELD_MEANING_CHANGED) where a program reads one, unless it compares the field only with literals among `unchangedValues` (the values that mean what they meant before)
+  member?: { of: string; field: string; value: string }; // the type is one member of the type keyed `of` (the base `Ops` of `Base`), labelled by `value` in its field `field`, as the host filed it; MOV_TYPE_NAME_AMBIGUOUS prints the walk to each type a name could mean from it (`<at-[b:Bases WHERE b.Name == "Ops"]->-[:Deals]->>`). A host that files members itself and leaves it unset gets the refusal naming each type by its edges and fields
 }
 
 interface WritableRootSchema {

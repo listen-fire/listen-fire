@@ -901,6 +901,21 @@ export interface PositionSchema {
    *  `unchangedValues`: the values whose meaning did not change; a comparison
    *  with literals all among them is not warned. */
   changedFields?: Record<string, { release: string; note: string; unchangedValues?: string[] }>;
+  /** The type is one member of another (the base `Ops` of `Base`), as the
+   *  host filed it: the label is what a hop's WHERE selects it by, so a
+   *  refusal can print the walk to it without reading a key. Absent: the
+   *  refusal of a name two types show names each by its edges and fields. */
+  member?: MemberOf;
+}
+
+/** What a member position is one of (`PositionSchema.member`). */
+export interface MemberOf {
+  /** The key of the type it is a member of. */
+  of: string;
+  /** The field of that type its label is read from (`Name`). */
+  field: string;
+  /** The label (`Ops`). */
+  value: string;
 }
 
 
