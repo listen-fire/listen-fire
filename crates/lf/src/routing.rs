@@ -657,20 +657,17 @@ pub(crate) mod tests {
         assert_eq!(deals_listen("Deals").pipeline(), deals_listen("Stages").pipeline());
     }
 
-    /// Two types of one connection show `Deals`, and two listens differ only
-    /// in which of them the hop lands on: their walks as written cannot
-    /// tell them apart, so each name carries its type's key, and neither
-    /// name says a key to anyone.
+    /// Two types of one connection show `Deals`, and two plans, built by
+    /// hand, differ only in which of them the hop lands on: their walks as
+    /// written are one walk, so they have one name, as on 0.18.1. No program
+    /// text plans such a pair: two walks to two tables of one name differ in
+    /// an earlier hop or a WHERE, which the name holds.
     #[test]
-    fn two_listens_that_differ_only_in_which_of_two_types_showing_one_name_they_mean_have_two_names() {
+    fn two_plans_that_differ_only_in_which_of_two_types_showing_one_name_they_mean_have_one_name() {
         let first = deals_listen("Deals");
         let mut second = first.clone();
         second.plan.hops[0].to = "tblB".into();
-        let (one, other) = (first.pipeline(), second.pipeline());
-        assert_ne!(one, other);
-        for name in [&one, &other] {
-            assert!(!name.contains("tblA") && !name.contains("tblB") && name.starts_with("listen:crm:welcome:"), "{name}");
-        }
+        assert_eq!(first.pipeline(), second.pipeline());
     }
 
     /// Where both types show `Deals`, which fields are lists depends on which

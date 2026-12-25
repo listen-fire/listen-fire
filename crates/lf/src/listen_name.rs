@@ -9,10 +9,9 @@
 //! renames a table, the program stops checking and the author edits the
 //! walk, which is a new listen in any case.
 //!
-//! Where two types of one connection show one name, the walk as written
-//! cannot say which of them a hop means, and the name carries that type's
-//! key. On 0.18.1 two such listens shared one name, so there is no state of
-//! theirs to keep.
+//! Nothing else the connection holds reaches the name: a second table that
+//! shows a name the walk lands on (a copied base) leaves every listen's
+//! name, and so its state, as it was.
 
 use std::cmp::Ordering;
 
@@ -29,6 +28,8 @@ use crate::routing::Listen;
 /// label, a union by the names its members show), and a union's members in
 /// the order those names sort in, as 0.18.1 listed them.
 pub fn of(listen: &Listen) -> String {
+    // The check plans a listen against its connection's schema, so a planned
+    // listen always has one; a listen built without one names no type.
     let Some(schema) = listen.schema.as_ref() else { return listen.named_by(&listen.plan) };
     let mut plan = listen.plan.clone();
     for hop in plan.hops.iter_mut().chain(plan.members.iter_mut().flat_map(|member| member.hops.iter_mut())) {
@@ -48,7 +49,5 @@ fn type_written(schema: &InstanceSchema, key: &str) -> String {
     if let Some(members) = schema.unions.as_ref().and_then(|unions| unions.get(key)) {
         return union_key(&members.iter().map(|member| type_written(schema, member)).collect::<Vec<_>>());
     }
-    let shown = shown_name(schema, key);
-    let showing = schema.positions.keys().filter(|other| shown_name(schema, other) == shown).count();
-    if showing > 1 { key.to_string() } else { shown.to_string() }
+    shown_name(schema, key).to_string()
 }
