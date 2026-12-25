@@ -436,11 +436,19 @@ impl<'c> Checker<'c> {
     pub fn check_statement_list(&mut self, statements: &[Statement], scope: ScopeId) {
         self.hoist_declarations(statements, scope);
         self.prescan_pending(statements, scope);
-        let at_file = self.scopes.scope(scope).parent.is_none();
-        for statement in statements {
-            if at_file && checks_a_body(statement) {
-                self.settle_shapes_ahead(statements, scope);
+        if self.scopes.scope(scope).parent.is_some() {
+            for statement in statements {
+                self.check_statement_framed(statement, scope);
             }
+            return;
+        }
+        // A function's body sees the file's declarations wherever it is
+        // written, as TypeScript's does: the file's own statements are
+        // checked in written order, each binding and node settled at its own
+        // statement, and every body after them. A statement that needs a
+        // body's result infers it from the body there (`infer_movement`).
+        let (bodies, own): (Vec<&Statement>, Vec<&Statement>) = statements.iter().partition(|statement| checks_a_body(statement));
+        for statement in own.into_iter().chain(bodies) {
             self.check_statement_framed(statement, scope);
         }
     }
