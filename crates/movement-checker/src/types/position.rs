@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use indexmap::IndexMap;
-use movement_parser::catalog::types::{EdgeSchema, InstanceSchema, JsMap, PositionSchema, WritableRootSchema};
+use movement_parser::catalog::types::{EdgeSchema, InstanceSchema, JsMap, PositionSchema, SchemaFieldType, WritableRootSchema};
 
 use super::field::{Ty, field_type_equals, maybe_absent, strip_absent, is_maybe_absent};
 use crate::families::names::spell_name;
@@ -752,6 +752,14 @@ pub fn type_borrowed_by(schema: &InstanceSchema, name: &str) -> TypeName {
 /// own: its writable root, else its update shape.
 pub fn borrowed_write_shape<'s>(schema: &'s InstanceSchema, key: &str) -> Option<&'s WritableRootSchema> {
     schema.writable_roots.get(key).or_else(|| schema.update_shapes.as_ref().and_then(|shapes| shapes.get(key)))
+}
+
+/// The type a borrowed type reads off the field `field` of the record type
+/// keyed `key`: the write shape's field where it has one, else the read
+/// type's. The check and the run read a borrowed field by this one rule.
+pub fn borrowed_field_in<'s>(schema: &'s InstanceSchema, key: &str, field: &str) -> Option<&'s SchemaFieldType> {
+    let written = borrowed_write_shape(schema, key).and_then(|shape| shape.fields.get(field));
+    written.or_else(|| schema.positions.get(key).and_then(|position| position.properties.get(field)))
 }
 
 /// The record a borrowed type's one plain hop named `name` names

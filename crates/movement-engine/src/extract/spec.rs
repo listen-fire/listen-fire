@@ -11,7 +11,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use movement_checker::types::position::{TypeName, borrowed_write_shape, type_borrowed_by};
+use movement_checker::types::position::{TypeName, borrowed_field_in, type_borrowed_by};
 use movement_parser::ast::{self, ExprSlot};
 use movement_parser::catalog::types::{Composite, FieldType, InstanceSchema, Scalar};
 use movement_parser::lowering::expression::{Expression, StaticValue};
@@ -317,9 +317,7 @@ pub fn borrowable_field(schema: &InstanceSchema, root: &str, field: &str) -> Opt
     // The check refuses a root that stands for no one type; a run handed one
     // anyway finds no field.
     let TypeName::Stands(key) = type_borrowed_by(schema, root) else { return None };
-    let writable = borrowed_write_shape(schema, &key).and_then(|r| r.fields.get(field));
-    let readable = schema.positions.get(&key).and_then(|p| p.properties.get(field));
-    writable.or(readable).cloned()
+    borrowed_field_in(schema, &key, field).cloned()
 }
 
 #[cfg(test)]

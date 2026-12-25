@@ -176,7 +176,7 @@ fn borrowed_field_of(landed: &Position, field: &str) -> Result<NamedType, Vec<St
     let holder = schema.positions.get(key);
     let read = holder.into_iter().flat_map(|position| position.properties.iter());
     let written = crate::types::position::borrowed_write_shape(schema, key).map(|shape| &shape.fields);
-    let Some(declared) = written.and_then(|fields| fields.get(field)).or_else(|| holder.and_then(|position| position.properties.get(field))) else {
+    let Some(declared) = crate::types::position::borrowed_field_in(schema, key, field) else {
         let mut has: Vec<String> = read.map(|(name, _)| name.clone()).collect();
         for name in written.into_iter().flat_map(|fields| fields.keys()) {
             if !has.contains(name) {
