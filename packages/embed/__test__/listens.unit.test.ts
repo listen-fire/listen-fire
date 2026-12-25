@@ -18,8 +18,9 @@ import { createEmbeddedHost, memoryEmbeddedHostStore, type SavedProgram } from '
  *  people, listenable too, an arrival on them carrying their company when
  *  `carried`; when not, its companies are cheap to list, so a listen may
  *  filter them by listing them. Every company it is asked to create is
- *  written down. When `keyed`, it keys a company's `Name` as `name`. */
-function crmModule(written: string[], options: { carried: boolean; keyed?: boolean; tagged?: boolean }) {
+ *  written down. When `keyed`, it keys a company's `Name` as `name`; when
+ *  `staged`, a company has a `Stage`, a choice of "Won" or "Lost". */
+function crmModule(written: string[], options: { carried: boolean; keyed?: boolean; tagged?: boolean; staged?: boolean }) {
   const nameId = options.keyed === true ? 'name' : 'Name';
   const create = (ctx: ModuleContext): Adapter => ({
     adapterType: 'crm',
@@ -45,7 +46,11 @@ function crmModule(written: string[], options: { carried: boolean; keyed?: boole
       return {
         typeId,
         displayName: 'Company',
-        fields: [{ ...field('Name'), fieldId: nameId }, ...(options.tagged === true ? [{ ...field('Tags'), cardinality: 'many' as const }] : [])],
+        fields: [
+          { ...field('Name'), fieldId: nameId },
+          ...(options.tagged === true ? [{ ...field('Tags'), cardinality: 'many' as const }] : []),
+          ...(options.staged === true ? [{ ...field('Stage'), kind: 'enum' as const, enumValues: ['Won', 'Lost'] }] : []),
+        ],
         references: [
           {
             fieldId: 'People',
@@ -360,6 +365,54 @@ listen to stripe-[:Requests]-><Refund> fire refunded
     expect(warned).toEqual([
       'hooks:paid: the arrival evt_2 on Requests is not a Payment (`amount` is text, not a number): it runs nothing',
       'hooks:refunded: the arrival evt_2 on Requests is not a Refund (`reason` is missing (text)): it runs nothing',
+    ]);
+  });
+
+  it("keeps the check's types of a program it saves, and reads a landing's field typed by a borrowed choice as that choice", async () => {
+    const written: string[] = [];
+    const warned: string[] = [];
+    const crm = crmModule(written, { carried: true, staged: true });
+    const hook = hookModule();
+    const store = memoryEmbeddedHostStore();
+    const host = createEmbeddedHost({ modules: [crm, hook], store, log: { warn: (message) => void warned.push(message) }, moduleHost: () => ({ validateResults: true }) });
+    await host.connect('acme', { name: 'north', module: crm, credential: { space: 'north' } });
+    await host.connect('acme', { name: 'door', module: hook, credential: { secret: 's' } });
+    const source = `import { crm, hook } from adapters
+import { north, door } from credentials
+
+app = connect crm using north
+stripe = connect hook using door
+
+type S = <app-[:Companies]->.Stage>
+
+node Found {
+  Stage: <S>
+}
+
+function found(f: <Found>) {
+  write app-[:Companies]-> { Name: "Found" }
+}
+
+listen to stripe-[:Requests]-><Found> fire found
+`;
+    expect(await host.save('acme', { name: 'found', source })).toEqual({ saved: true, listens: 1 });
+    const [saved] = await store.programs.list('acme');
+    if (saved === undefined) throw new Error('the host saved nothing');
+    expect(saved.landingTypes).toEqual([expect.objectContaining({ resolvedType: { kind: 'enum', options: ['Won', 'Lost'] } })]);
+    const request = (identity: string, fields: Record<string, unknown>): Arrival => ({ edge: 'Requests', identity, landing: { recordType: 'Request', fields } });
+
+    expect((await host.dispatch('acme', { adapterType: 'hook', connection: 'door', arrivals: [request('evt_1', { Stage: 'Pending' })] })).runs).toEqual([]);
+    expect(warned).toEqual(['found:found: the arrival evt_1 on Requests is not a Found (`Stage` is text, not one of "Won", "Lost"): it runs nothing']);
+    const fired = (await host.dispatch('acme', { adapterType: 'hook', connection: 'door', arrivals: [request('evt_2', { Stage: 'Won' })] })).runs;
+    expect(fired.map(({ movement, outcome }) => ({ movement, ok: outcome.ok }))).toEqual([{ movement: 'found', ok: true }]);
+
+    // Saved before this release, without the check's types: the landing is
+    // not read from the text alone, and the listen runs nothing until saved again.
+    await store.programs.put('acme', { name: 'older', source: saved.source, languageVersion: saved.languageVersion, listens: saved.listens });
+    warned.length = 0;
+    expect((await host.dispatch('acme', { adapterType: 'hook', connection: 'door', arrivals: [request('evt_3', { Stage: 'Won' })] })).runs.map(({ program }) => program)).toEqual(['found']);
+    expect(warned).toEqual([
+      expect.stringMatching(/^older:found: an arrival on Requests cannot be checked against the node its listen states \(.*the field 'Stage' of 'Found' has a type only the check resolves.*save it again under this release so its types are kept.*\): it runs nothing$/),
     ]);
   });
 

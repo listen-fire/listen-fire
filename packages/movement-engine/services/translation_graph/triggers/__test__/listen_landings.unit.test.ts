@@ -9,7 +9,9 @@ import { join } from 'node:path';
 
 import { z } from 'zod';
 
-import { landingMisfits, landingNode } from '../listen_plans';
+import { landingMisfits, landingNode, landingTypesOf } from '../listen_plans';
+
+import type { CheckAnswer, SchemaFieldType } from 'movement-lang';
 
 // Test data, not a published export: read where the repository keeps it.
 const table = z
@@ -34,5 +36,22 @@ describe('whether what landed fits the node a listen states it is', () => {
   it('refuses a source that declares no such node', () => {
     expect(() => landingMisfits({ source: 'node Charge {\n  id: <text>\n}\n', node: 'Payment', landing: {} })).toThrow(/the source declares no node Payment/);
     expect(() => landingNode({ source: 'node Charge {\n  id: <text>\n}\n', node: 'Payment' })).toThrow(/the source declares no node Payment/);
+  });
+
+  it("keeps of a check's answer the type of each field of its own file, and nothing else", () => {
+    const choice: SchemaFieldType = { kind: 'enum', options: ['Won', 'Lost'] };
+    const answer: CheckAnswer = {
+      diagnostics: [],
+      stamps: [
+        { path: '/statements/3/root/fields/0', resolvedType: choice },
+        { path: '/statements/3/root/fields/1', resolvedType: null },
+        { path: '/statements/1/root/fields/0', file: 'lib', resolvedType: 'text' },
+        { path: '/statements/4/body/0', reference: true },
+      ],
+    };
+    expect(landingTypesOf(answer)).toEqual([
+      { path: '/statements/3/root/fields/0', resolvedType: choice },
+      { path: '/statements/3/root/fields/1', resolvedType: null },
+    ]);
   });
 });

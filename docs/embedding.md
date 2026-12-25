@@ -385,7 +385,7 @@ If `createEmbeddedHost` doesn't fit your product, build your host from the parts
 | `public/embed` | `inProcessHost`, `introspectAdapter`, `pricedModels`, `MovementEngineError` |
 | `public/catalog` | `buildCatalogSnapshot`: the catalog a customer's programs are checked and run against |
 | `public/movement-engine` | `runMovement`, `resumeMovement`, `checkPinnedInRust`, `checkAnswerInRust`, `functionWalksOf`, `parsePinned` |
-| `public/inbound` | `listenPlansOf`, `plannedListensOf`, `listenFires`, `listenPipeline`, `arrivalReceiptKey`, `triggerAwaitsOf`, `landingNode`, `landingMisfits`, `arrivalTriggerOf`: from what arrived to a run |
+| `public/inbound` | `listenPlansOf`, `plannedListensOf`, `listenFires`, `listenPipeline`, `arrivalReceiptKey`, `triggerAwaitsOf`, `landingTypesOf`, `landingNode`, `landingMisfits`, `arrivalTriggerOf`: from what arrived to a run |
 | `public/secrets` | the secrets interfaces, and an in-memory vault to start from |
 | `public/adapter` | the module interface, `Adapter` |
 | `public/models` | the model list, a run's spend and its cost cap |

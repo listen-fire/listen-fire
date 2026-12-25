@@ -50,6 +50,7 @@ import {
   arrivalTriggerOf,
   landingMisfits,
   landingNode,
+  landingTypesOf,
   listenConstructionsOf,
   listenFires,
   listenPlansOf,
@@ -58,6 +59,7 @@ import {
   readStamp,
   triggerAwaitsOf,
   type DeclaredNode,
+  type LandingTypes,
   type PlannedListen,
 } from 'movement-engine/public/inbound';
 import type { Adapter } from 'movement-engine/public/adapter';
@@ -189,12 +191,17 @@ export { loadRoleBytes, type RoleComponent, type RoleLoading } from 'module-kit/
 export { MODELS_ROLE_EMPTY, fileStoreOverRole, hostModelsOverRole, judgeOverRole, modelsOverRole, ocrOverRole, packagedRole, type PackagedRole } from './roles';
 
 /** A program a tenant saved: its source, the release it was checked under,
- *  and the check's plan of each of its listens, read once on save. */
+ *  and the check's plan of each of its listens, read once on save; from
+ *  0.18.2 also the check's type of each node's field, which a listen's
+ *  stated landing is read by. One saved before has none: a landing whose
+ *  field borrows a type from a system cannot be read until it is saved
+ *  again. */
 export interface SavedProgram {
   name: string;
   source: string;
   languageVersion: NonNullable<RunInput['languageVersion']>;
   listens: ListenPlan[];
+  landingTypes?: LandingTypes;
 }
 
 /** A tenant's connection as stored: the name a movement imports it by, the
@@ -1676,7 +1683,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       const listens = listenPlansOf(answer);
       const problems = listens.flatMap(unfiredHere);
       if (problems.length > 0) return { saved: false, problems };
-      await store.programs.put(tenant, { name, source, languageVersion: ENGINE_VERSION, listens });
+      await store.programs.put(tenant, { name, source, languageVersion: ENGINE_VERSION, listens, landingTypes: landingTypesOf(answer) });
       return { saved: true, listens: listens.length };
     },
 
@@ -1752,7 +1759,7 @@ const READINGS_KEPT = 1000;
  *  its source, its pin and its plans. */
 function contentKeyOf(saved: SavedProgram): string {
   return createHash('sha256')
-    .update(JSON.stringify([saved.name, saved.source, saved.languageVersion, saved.listens ?? null]))
+    .update(JSON.stringify([saved.name, saved.source, saved.languageVersion, saved.listens ?? null, saved.landingTypes ?? null]))
     .digest('hex');
 }
 
@@ -1771,7 +1778,7 @@ function readProgram(saved: SavedProgram): ReadProgram {
       return {
         ...listen,
         ...(refused.length > 0 ? { refused: refused.join('; ') } : {}),
-        ...(landing !== undefined ? { landing: declaredLanding(saved.source, landing) } : {}),
+        ...(landing !== undefined ? { landing: declaredLanding(saved, landing) } : {}),
       };
     });
     return { readable: true, program, listens, settings: settingsListensOf(program) };
@@ -1780,12 +1787,13 @@ function readProgram(saved: SavedProgram): ReadProgram {
   }
 }
 
-/** The node a listen states its landing is, read once; or why it cannot be
- *  read (a node the program imports from another file, which this host
- *  never keeps), which skips that listen alone. */
-function declaredLanding(source: string, node: string): DeclaredNode | { unread: string } {
+/** The node a listen states its landing is, read once by the types its
+ *  save kept; or why it cannot be read (a node the program imports from
+ *  another file, which this host never keeps, or a field only the check
+ *  types in a program saved without them), which skips that listen alone. */
+function declaredLanding(saved: SavedProgram, node: string): DeclaredNode | { unread: string } {
   try {
-    return landingNode({ source, node });
+    return landingNode({ source: saved.source, node, ...(saved.landingTypes !== undefined ? { types: saved.landingTypes } : {}) });
   } catch (error) {
     return { unread: messageOf(error) };
   }

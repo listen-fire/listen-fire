@@ -15,7 +15,7 @@ import { RUN_HOST_UNITS, neverAsAny, callExplainArrival, callJudgeArrival, callL
 import { z } from 'zod';
 
 import type { ArrivedRecord, Arrival, AwaitLanding, Explanation, Judgement, ListenPlan, PlanArrival, PluginAnswers, TriggerEvent } from 'engine-contracts';
-import type { AdapterSnapshot, CheckAnswer, ImportStatement, InstanceSchema, Program, SchemaFieldType } from 'movement-lang';
+import type { AdapterSnapshot, CheckAnswer, ImportStatement, InstanceSchema, Program, SchemaFieldType, Stamp } from 'movement-lang';
 
 import { listenHearsCredential } from './listen_config';
 
@@ -118,11 +118,25 @@ export interface DeclaredNode {
   readonly declared: unknown;
 }
 
+/** The check's type of each node's field a program declares, as its answer
+ *  stamps them (`resolvedType`): what `landingNode` reads a stated node's
+ *  fields by. A host keeps them beside the program it checked. */
+export type LandingTypes = ReadonlyArray<Extract<Stamp, { resolvedType: unknown }>>;
+
+/** The `resolvedType` stamps of `answer`, the check of one file. */
+export function landingTypesOf(answer: CheckAnswer): LandingTypes {
+  return answer.stamps.flatMap((stamp) => ('resolvedType' in stamp && stamp.file === undefined ? [stamp] : []));
+}
+
 /** `node`, the node a listen states its landing is (`-[:Requests]-><Payment>`),
  *  as the single file `source` declares it, read once: `landingMisfits`
- *  checks each arrival against it without reading the program again. Throws
- *  for a source that does not parse or declares no such node. */
-export function landingNode(input: { source: string; node: string }): DeclaredNode {
+ *  checks each arrival against it without reading the program again. With
+ *  `types` (`landingTypesOf` the check of `source`), each field is the type
+ *  the check resolved; without, the source alone answers, and a field only
+ *  a catalog types (a borrowed field, in place or by a `type`) throws,
+ *  saying to save the program again. Throws for a source that does not
+ *  parse or declares no such node. */
+export function landingNode(input: { source: string; node: string; types?: LandingTypes }): DeclaredNode {
   const reply = callLandingNode(JSON.stringify(input));
   if (!reply.ok) throw new Error(`the landing check refused its input: ${JSON.stringify(reply.json)}`);
   return z.object({ declared: z.unknown() }).strict().parse(reply.json);
@@ -133,7 +147,7 @@ export function landingNode(input: { source: string; node: string }): DeclaredNo
  *  the single file `source` declares it, or as `landingNode` read it: the
  *  node's name as the lines name it, and one line per misfit, none when it
  *  fits. An arrival that misfits runs nothing, as listen-fire has it. */
-export function landingMisfits(input: ({ source: string; node: string } | DeclaredNode) & { landing: unknown }): z.infer<typeof landingMisfitsSchema> {
+export function landingMisfits(input: ({ source: string; node: string; types?: LandingTypes } | DeclaredNode) & { landing: unknown }): z.infer<typeof landingMisfitsSchema> {
   const reply = callLandingMisfits(JSON.stringify(input));
   if (!reply.ok) throw new Error(`the landing check refused its input: ${JSON.stringify(reply.json)}`);
   return landingMisfitsSchema.parse(reply.json);
