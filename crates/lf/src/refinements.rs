@@ -1976,6 +1976,29 @@ mod tests {
         }
     }
 
+    /// A body walk off a parameter typed by a walk starts from that type's
+    /// whole chain, so the edge it takes is looked up on the sheet the WHERE
+    /// selects. The parameter's type is sent too, as every written walk is.
+    #[test]
+    fn a_body_walk_off_a_parameter_typed_by_a_walk_starts_at_the_type_s_chain() {
+        let source = format!("{HEADER}function read(d: <{OTHER_TYPE}>) {{\n  return d-[n:`Deal Note`]-> {{ return n.Body }}\n}}\n");
+        let steps: Vec<(Vec<String>, Option<String>)> = chains(&source)
+            .into_iter()
+            .map(|chain| {
+                let steps = chain.steps.iter().map(|step| match step {
+                    TraversalStep::Edge(edge) => format!("{}{}", edge.edge_type_id, if edge.expression_filter.is_some() { "?" } else { "" }),
+                    _ => "·".into(),
+                });
+                (steps.collect(), chain.start_position)
+            })
+            .collect();
+        let chain = |steps: &[&str]| (steps.iter().map(|step| step.to_string()).collect::<Vec<_>>(), None);
+        assert_eq!(steps, [chain(&["Spreadsheet?", "Deals"]), chain(&["Spreadsheet?", "Deals", "Deal Note"])]);
+        let (schema, asked) = refined_clashing(&[&source]);
+        assert_eq!(asked, ["meta:", "Spreadsheet:sh2", "Table:tblD", "Note:nD"]);
+        assert_eq!(checked(&schema, &source), Vec::<(String, String)>::new());
+    }
+
     /// A type's walk, a body's walk and the search for a name only the
     /// pipeline sheet holds (`Log`) reach one sheet: whichever file comes
     /// first, the selection is filed under one key, the sheet is one
