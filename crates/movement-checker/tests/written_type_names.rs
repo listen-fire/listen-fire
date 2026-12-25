@@ -329,9 +329,9 @@ fn what_the_checker_offers_to_write_names_a_type_by_the_name_it_shows() {
 }
 
 /// A type only written to has no position, and its catalog entry carries no
-/// name it shows, so its key is what it shows. A borrowed type names it as
-/// it names any other: through the one function, among every type of the
-/// connection, so a name it and another type both show is refused.
+/// name it shows, so its key is what it shows. A borrowed type names it only
+/// where the record type's own reading of the name names nothing, so a name
+/// it and a read type both show is the read type's, as the record type's.
 #[test]
 fn a_type_only_written_to_is_named_by_what_it_shows_among_every_type() {
     let root = |field: &str| format!(r#"{{"fields":{{"{field}":"text"}},"requiredFields":[],"resultShape":{{"externalId":"text"}}}}"#);
@@ -349,7 +349,7 @@ fn a_type_only_written_to_is_named_by_what_it_shows_among_every_type() {
     let shown_twice = r#"
       "tblA":{"properties":{"Amount":"text"},"edges":{},"displayName":"Wins"}"#;
     let both = borrowed(shown_twice, &format!(r#""Wins":{}"#, root("Amount")), "Wins");
-    assert_eq!(codes(&both), ["MOV_TYPE_NAME_AMBIGUOUS"], "{both:#?}");
+    assert_eq!(codes(&both), CLEAN, "{both:#?}");
 }
 
 /// An `IS` on a name no type shows is refused once: the text names nothing
