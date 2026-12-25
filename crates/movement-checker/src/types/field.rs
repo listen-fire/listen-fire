@@ -1970,6 +1970,13 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
             _ => matches!(source, Ty::Text),
         };
     }
+    // A closed choice fits another when every value it can be is one the
+    // other takes, in any order (`"EUR" | "USD"` into `"USD" | "EUR"`, and
+    // `"EUR"` into either), as TypeScript relates two unions of literals and
+    // as `option_misfit` holds a value to a place's choices.
+    if let (Ty::Enum { options: given, open: None }, Ty::Enum { options: asked, .. }) = (source, target) {
+        return given.iter().all(|option| asked.contains(option));
+    }
     if is_enum(Some(target)) {
         return false;
     }
