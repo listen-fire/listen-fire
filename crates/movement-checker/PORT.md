@@ -211,7 +211,6 @@ The family is also the Rust module (`src/families/<family>.rs`).
 | MOV_STDLIB_ARG_INVALID | typing.ts:checkStdlibLiteralArgs | 16 |
 | MOV_STDLIB_ARG_NOT_LITERAL | typing.ts:checkStdlibLiteralArgs | 12 |
 | MOV_TYPE_TOO_LARGE | check.ts:withinTypeLimit (checkAssign, checkClosure, checkMovement) | 0 |
-| MOV_TYPE_WHERE_NOT_LITERAL | none: added in 0.18.2 in this crate only (`type_where_foreign`) | 0 |
 
 ### closures
 
@@ -301,6 +300,7 @@ The family is also the Rust module (`src/families/<family>.rs`).
 | MOV_TRANSFORM_HOP_RETIRED | check.ts:checkWalkKeepsWhatIsWritten | 4 |
 | MOV_TRAVERSE_UNKNOWN_EDGE | typing.ts:stepEdge ×6 | 81 |
 | MOV_TYPE_NAME_AMBIGUOUS | none: added in 0.18.2 in this crate only (`type_name_among`) | 0 |
+| MOV_TYPE_WHERE_NOT_LITERAL | none: added in 0.18.2 in this crate only (`type_where_foreign`, raised by `report_written_walk`) | 0 |
 | MOV_UNDESCRIBED_POSITION | catalog.ts:describeMember ×2, check.ts:positionFromAddress, typing.ts:reportUndescribed | 6 |
 | MOV_UNKNOWN_POSITION | check.ts:reportUnknownPosition | 42 |
 | MOV_UNKNOWN_PROPERTY | typing.ts:readProperty ×6 | 211 |
