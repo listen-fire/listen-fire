@@ -2301,6 +2301,35 @@ fn one_hop(hops: &str) -> Option<EdgeStep> {
 }
 
 impl crate::checker::Checker<'_> {
+    /// A test whose written type is a union holds of a record of any member
+    /// of it. No record's type is a union's key, so 0.13.0 to 0.18.1 held it
+    /// of none. Kept for 0.18.2 beside `IS_WHERE_MATCHES` and retired with it
+    /// under the next compatibility key.
+    fn warn_union_matches(&mut self, instance: &crate::types::position::InstanceRef, type_: &movement_parser::lowering::condition::IsType, span: movement_parser::ast::Span) {
+        let written = match &type_.hops_raw {
+            Some(hops) => landed_as_type(instance, &type_.graph, hops).and_then(|landed| landed.position),
+            None => type_.position.clone(),
+        };
+        let schema = &instance.schema;
+        let Some((union, members)) = written.as_deref().and_then(|key| schema.unions.as_ref()?.get_key_value(key)) else { return };
+        let shown = |key: &str| {
+            let union_shown = schema.union_display_names.as_ref().and_then(|names| names.get(key));
+            union_shown.map_or_else(|| crate::types::position::shown_name(schema, key), String::as_str).to_string()
+        };
+        let listed: Vec<String> = members.iter().map(|member| shown(member)).collect();
+        let mut warning = Diagnostic::error(
+            codes::IS_UNION_MATCHES,
+            format!(
+                "Since 0.18.2 this test holds at run of a record of any member of {} ({}); from 0.13.0 to 0.18.1 it held of none, so its arm never ran",
+                shown(union),
+                listed.join(" | ")
+            ),
+            span,
+        );
+        warning.severity = Some(Severity::Warning);
+        self.push(warning);
+    }
+
     /// A type written as a walk, where it is written: what the walk says where
     /// it is refused, once, and the record it lands on. A walk that lands on
     /// no record and says nothing is refused here, never left untyped.
@@ -2495,6 +2524,9 @@ impl crate::checker::Checker<'_> {
         let type_ = &keyed;
         if let Some(hops) = &type_.hops_raw {
             self.check_action_pins(&type_.graph, hops, span, scope);
+        }
+        if let Some(instance) = &instance {
+            self.warn_union_matches(instance, type_, span);
         }
         if let (true, Some(instance), Some(position), None) = (bare, &instance, &type_.position, &type_.hops_raw)
             && let Some(value) = self.never_is(subject, scope, instance, position)
