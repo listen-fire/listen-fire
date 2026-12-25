@@ -253,25 +253,29 @@ fn sharing_tbl_a(targets: &[(&str, &str)]) -> CatalogSnapshot {
 
 const TRACKER_ROWS: &str = "pipeline-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->-[d:Deals]->";
 
-/// Two bases whose `Deals` tables the module gives one id: a record of
-/// either is stamped with it, so the key cannot say which base a test picks.
-/// With an id each, the same test is exact.
-#[test]
-fn an_earlier_hop_s_selection_whose_type_another_member_shares_is_refused_naming_both() {
-    let shared = sharing_tbl_a(&[("Base \"Ops\"", "Deals")]);
-    let (refused, lines) = refused_test_against(&shared, TRACKER_ROWS, OPS);
-    assert_eq!(refused.len(), 1, "{refused:#?}");
-    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED "), "{refused:#?}");
-    for named in ["Base \"Ops\"", "Base \"Pipeline Tracker\"", "'Bases'", "`d is <T> && d.Field == value`"] {
-        assert!(refused[0].contains(named), "the message names {named}: {refused:#?}");
-    }
-    assert_eq!(lines.len(), 1, "{lines:?}");
+/// The check's errors of the one test of `walk` in an arm off `subject`, and
+/// the keys it hands the run.
+fn keys_of_test_against(catalog: &CatalogSnapshot, subject: &str, walk: &str) -> (Vec<String>, Vec<Json>) {
+    let body = format!("function go() {{\n  {subject} {{\n    if (d is <{walk}>) {{\n      x = 1\n    }}\n  }}\n}}\n");
+    let (found, keyed) = checked_against(catalog, &body);
+    let keys = keyed.iter().flat_map(|(_, entries)| entries.as_array().into_iter().flatten().map(|entry| entry["keys"].clone())).collect();
+    (errors(&found), keys)
+}
 
-    let body = format!("function go() {{\n  {OPS_ROWS} {{\n    if (d is <{OPS}>) {{\n      x = 1\n    }}\n  }}\n}}\n");
-    let (found, keyed) = checked(&body);
-    assert_eq!(errors(&found), Vec::<String>::new());
-    let entries: Vec<&Json> = keyed.iter().map(|(_, entries)| entries).collect();
-    assert_eq!(entries, [&json!([{ "type": walked(OPS.strip_prefix("pipeline").unwrap()), "keys": ["tblB"] }])], "keyed by the Ops base's own table");
+/// A type test tells types apart, not where a record came from. Two bases
+/// whose `Deals` tables the module gives one id are one type: the test checks
+/// clean and is keyed by that id, and holds of a record of either base. With
+/// an id each, the same test is exact, with no change to the program.
+#[test]
+fn an_earlier_hop_s_selection_is_accepted_whether_another_member_shares_the_type_or_not() {
+    let shared = sharing_tbl_a(&[("Base \"Ops\"", "Deals")]);
+    let (errored, keys) = keys_of_test_against(&shared, TRACKER_ROWS, OPS);
+    assert_eq!(errored, Vec::<String>::new());
+    assert_eq!(keys, [json!(["tblA"])], "keyed by the id both bases' tables share");
+
+    let (errored, keys) = keys_of_test_against(&catalog(), OPS_ROWS, OPS);
+    assert_eq!(errored, Vec::<String>::new());
+    assert_eq!(keys, [json!(["tblB"])], "keyed by the Ops base's own table");
 }
 
 /// A host that files its selections and names no part as deciding: a WHERE
@@ -289,15 +293,17 @@ fn with_no_parts_filed_a_where_of_one_part_selects_and_one_of_several_is_refused
     assert_eq!(accepted, Vec::<String>::new());
 }
 
-/// Every list's entries reaching one type: the pin of `listName` picks a
-/// list, and the key cannot say which.
+/// Every list's entries reaching one type: the pin of `listName` only
+/// selects a list, so the test is of the type and checks clean.
 #[test]
-fn an_earlier_hop_s_pin_whose_type_another_value_shares_is_refused_naming_both() {
+fn an_earlier_hop_s_pin_is_accepted_whether_another_value_shares_the_type_or_not() {
+    let walk = "pipeline-[:Workspaces]->-[e:Entries WHERE e.listName == \"A\"]->-[:Items]->";
     let shared = sharing_tbl_a(&[("Entry B", "Items")]);
-    let (refused, _) = refused_test_against(&shared, TRACKER_ROWS, "pipeline-[:Workspaces]->-[e:Entries WHERE e.listName == \"A\"]->-[:Items]->");
-    assert_eq!(refused.len(), 1, "{refused:#?}");
-    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED "), "{refused:#?}");
-    for named in ["Entry A", "Entry B", "'Entries'"] {
-        assert!(refused[0].contains(named), "the message names {named}: {refused:#?}");
-    }
+    let (errored, keys) = keys_of_test_against(&shared, TRACKER_ROWS, walk);
+    assert_eq!(errored, Vec::<String>::new());
+    assert_eq!(keys, [json!(["tblA"])]);
+
+    let (errored, keys) = keys_of_test_against(&catalog(), TRACKER_ROWS, &walk.replace("\"A\"", "\"B\""));
+    assert_eq!(errored, Vec::<String>::new());
+    assert_eq!(keys, [json!(["tblB"])], "keyed by the pinned entry's own table");
 }

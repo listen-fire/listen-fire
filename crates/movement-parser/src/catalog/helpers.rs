@@ -112,14 +112,6 @@ pub fn refinement_key(type_: &str, filter: &Value) -> String {
     serde_json::to_string(&(type_, canonicalize(&field_reads_unmarked(filter)))).expect("strings always serialise")
 }
 
-/// The type a key of `refinement_key` refines, read back by the encoding
-/// written just above, so the two cannot drift; `None` for any other text.
-/// The catalog files a selection under its key alone, so this is how the
-/// selections of one type are told from another type's.
-pub fn refinement_key_type(key: &str) -> Option<String> {
-    serde_json::from_str::<(String, Value)>(key).ok().map(|(type_, _)| type_)
-}
-
 /// catalog.ts's `fieldReadsUnmarked`: the mark says how a read was spelled
 /// (through the hop's alias bare before), and both spellings
 /// name the same field, so a host's registered narrowing matches either.

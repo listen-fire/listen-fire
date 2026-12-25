@@ -140,7 +140,12 @@ impl Adapter for Crm {
 
     async fn get_related(&self, _: &Ctx, request: GetRelated) -> Answer<Vec<Related>> {
         let rows = match (request.field_id.as_str(), request.position.record_id()) {
-            ("Bases", _) => vec![row("Base", "b1", obj! { "Name" => Js::str("Pipeline Tracker") }), row("Base", "b2", obj! { "Name" => Js::str("Ops") })],
+            ("Deals", Some("b1")) if self.one_table_id => vec![row("tblD", "d1", obj! { "Name" => Js::str("Kestrel"), "Amount" => Js::str("9") })],
+            ("Deals", Some("b2")) if self.one_table_id => vec![
+                row("tblD", "d2", obj! { "Name" => Js::str("Osprey"), "Amount" => Js::str("5") }),
+                row("tblD", "d3", obj! { "Name" => Js::str("Heron"), "Amount" => Js::str("7") }),
+            ],
+            ("Bases", _) =>vec![row("Base", "b1", obj! { "Name" => Js::str("Pipeline Tracker") }), row("Base", "b2", obj! { "Name" => Js::str("Ops") })],
             ("Deals", Some("b2")) => vec![
                 row("tblO", "o1", obj! { "Name" => Js::str("Osprey"), "Amount" => Js::str("5") }),
                 row("tblO", "o2", obj! { "Name" => Js::str("Heron"), "Amount" => Js::str("7") }),
@@ -193,12 +198,20 @@ const OPS: &str = "at-[o:Bases WHERE o.Name == \"Ops\"]->-[:Deals]->";
 /// target walks one edge), and a walk to the tracker's `Deals` whose rows
 /// the same test must refuse: a true test there writes to the tracker.
 fn movement() -> String {
+    movement_testing("d is <{OPS}>", "k is <{OPS}>")
+}
+
+/// `movement` with the condition each walk's `if` holds: `ops` for a Deal of
+/// the Ops base (bound as `d`), `tracker` for one of the tracker base's
+/// (bound as `k`). `{OPS}` in either stands for the walk's text.
+fn movement_testing(ops: &str, tracker: &str) -> String {
+    let (ops, tracker) = (ops.replace("{OPS}", OPS), tracker.replace("{OPS}", OPS));
     format!(
         "import {{ crm }} from adapters\n\nat = connect crm\n\n\
          function opsAmount(d: <{OPS}>) {{\n  return d.Amount\n}}\n\n\
          function each(go: <manual-[:Invocations]->>) {{\n\
          \x20 at-[b:Bases WHERE b.Name == \"Ops\"]->-[d:Deals]-> {{\n\
-         \x20   if (d is <{OPS}>) {{\n\
+         \x20   if ({ops}) {{\n\
          \x20     write b-[:Deals]-> {{\n\
          \x20       unique by (`Name`)\n\
          \x20       Name: d.Name\n\
@@ -207,7 +220,7 @@ fn movement() -> String {
          \x20   }}\n\
          \x20 }}\n\
          \x20 at-[t:Bases WHERE t.Name == \"Pipeline Tracker\"]->-[k:Deals]-> {{\n\
-         \x20   if (k is <{OPS}>) {{\n\
+         \x20   if ({tracker}) {{\n\
          \x20     write t-[:Deals]-> {{\n\
          \x20       unique by (`Name`)\n\
          \x20       Name: \"a tracker row\"\n\
@@ -269,10 +282,10 @@ fn a_type_test_written_by_a_walk_holds_of_the_rows_of_the_table_it_lands_on() {
     assert!(shown.contains("create crm tblO new-Osprey") && shown.contains("create crm tblO new-Heron") && !shown.contains("tblP"), "{shown}");
 }
 
-/// Whether the test names one base's table is the module's to say, by the
-/// ids it gives the tables: with an id each the test holds of the Ops rows
-/// only; with one id for both, a record of either is stamped with it, so the
-/// check refuses the test and names both bases.
+/// A type test tells types apart, not where a record came from. With an id
+/// each for the two bases' tables the test holds of the Ops rows only; where
+/// the module gives both one id they are one type, so it holds of a row of
+/// either base, and a field compared beside the test tells them apart.
 #[test]
 fn a_type_test_picking_a_base_holds_of_its_rows_only_where_its_table_has_an_id_of_its_own() {
     let crm = Crm::default();
@@ -286,10 +299,19 @@ fn a_type_test_picking_a_base_holds_of_its_rows_only_where_its_table_has_an_id_o
     let shared = Crm { one_table_id: true, ..Crm::default() };
     let project = Project::new(serve(shared.clone()), &movement());
     let (code, checked) = project.lf(&["check"]);
-    assert_ne!(code, 0, "{checked}");
-    assert!(checked.contains("MOV_IS_WALK_WHERE_UNDECIDED"), "{checked}");
-    assert!(checked.contains("Ops") && checked.contains("Pipeline Tracker") && checked.contains("`d is <T> && d.Field == value`"), "{checked}");
-    assert!(shared.written.lock().unwrap().is_empty());
+    assert_eq!(code, 0, "{checked}");
+    let (code, ran) = project.lf(&["run", "each"]);
+    assert_eq!(code, 0, "{ran}");
+    assert_eq!(shared.written.lock().unwrap().clone(), ["tblD:Osprey", "tblD:Heron", "tblD:a tracker row"], "a row of either base holds the one type: {ran}");
+
+    let by_field = Crm { one_table_id: true, ..Crm::default() };
+    let movement = movement_testing("d is <{OPS}> && d.Amount == \"5\"", "k is <{OPS}> && k.Amount == \"5\"");
+    let project = Project::new(serve(by_field.clone()), &movement);
+    let (code, checked) = project.lf(&["check"]);
+    assert_eq!(code, 0, "{checked}");
+    let (code, ran) = project.lf(&["run", "each"]);
+    assert_eq!(code, 0, "{ran}");
+    assert_eq!(by_field.written.lock().unwrap().clone(), ["tblD:Osprey"], "the field tells the bases' rows apart: {ran}");
 }
 
 /// A function testing each Deal of every company against `walk`; what the

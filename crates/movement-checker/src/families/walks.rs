@@ -2592,11 +2592,11 @@ impl crate::checker::Checker<'_> {
     /// The one question asked of each earlier hop's WHERE of a type test's
     /// walk: does a record it leaves out reach the type the test lands on by
     /// the rest of the walk? The run compares a record with that type's key
-    /// alone, so it would hold of such a record. A WHERE is a way of naming
-    /// a type, and it names one only where every member it could have
-    /// picked instead lands elsewhere. Another route to the same type does
-    /// not count: it is the same type. The last hop's own WHERE is the
-    /// record's to decide.
+    /// alone, so it would hold of such a record. A WHERE that only selects a
+    /// member is a way of naming a type, and is accepted: a type test tells
+    /// types apart, and another member that reaches the same type by id is
+    /// the same type. A WHERE that filters records is refused, since the run
+    /// cannot apply it. The last hop's own WHERE is the record's to decide.
     fn earlier_where_the_key_does_not_carry(&self, walk: &crate::binding_types::WrittenWalk<'_>, landed: &Position, scope: ScopeId) -> Option<SharedKey> {
         let instance = self.graph_instance(walk.graph, scope)?;
         let schema = &instance.schema;
@@ -2615,36 +2615,24 @@ impl crate::checker::Checker<'_> {
             let shared = |left_out: LeftOut, picked: Option<String>| {
                 Some(SharedKey { edge: edge.edge_type_id.clone(), picked, left_out, landing: keys.iter().map(|key| shown(key)).collect::<Vec<_>>().join(" | ") })
             };
-            let (picked, members) = match &declared {
-                Position::Position(declared) => {
-                    let picked = crate::types::pinned_member::selected_by(schema, &declared.position, filter);
-                    if let Some((selected, deciding)) = &picked
-                        && picked_by_some_parts(schema, &declared.position, filter, deciding.len())
-                    {
-                        return shared(LeftOut::OtherParts, Some(shown(&selected.reads_as)));
-                    }
-                    let picked = picked.map(|(selected, _)| selected.reads_as);
-                    let members = crate::types::pinned_member::members_filed(schema, &declared.position);
-                    (picked, members)
-                }
-                Position::Union(union) => (None, union.variants.clone()),
-                _ => (None, Vec::new()),
+            let picked = match &declared {
+                Position::Position(declared) => crate::types::pinned_member::selected_by(schema, &declared.position, filter).map(|picked| (declared.position.clone(), picked)),
+                _ => None,
             };
+            if let Some((declared, (selected, deciding))) = &picked
+                && picked_by_some_parts(schema, declared, filter, deciding.len())
+            {
+                return shared(LeftOut::OtherParts, Some(shown(&selected.reads_as)));
+            }
+            let reached = self.walked_type_by(walk, &whereless, scope).landed.and_then(|reached| landed_keys(schema, &reached))?;
+            if reached != keys {
+                return None;
+            }
             let declared_shown = match &declared {
                 Position::Position(declared) => shown(&declared.position),
                 other => describe_position(other),
             };
-            let unpicked = (LeftOut::Unpicked(declared_shown), declared.clone());
-            let others = members.into_iter().filter(|member| Some(member) != picked.as_ref()).filter_map(|member| {
-                let position = crate::types::position::position_ref_in(&instance, &member)?;
-                Some((LeftOut::Member(shown(&member)), position))
-            });
-            let mut left_out = std::iter::once(unpicked).chain(others);
-            let reaching = left_out.find(|(_, member)| {
-                let detour = crate::binding_types::Detour { steps: &whereless, at, member: member.clone() };
-                self.walked_by_detour(walk, detour, scope).and_then(|reached| landed_keys(schema, &reached)).is_some_and(|reached| reached == keys)
-            })?;
-            shared(reaching.0, picked.map(|picked| shown(&picked)))
+            shared(LeftOut::Unpicked(declared_shown), picked.map(|(_, (selected, _))| shown(&selected.reads_as)))
         })
     }
 }
@@ -2683,8 +2671,6 @@ enum LeftOut {
     OtherParts,
     /// The type the hop's edge lands on, picked by no WHERE.
     Unpicked(String),
-    /// Another member of that type.
-    Member(String),
 }
 
 impl SharedKey {
@@ -2699,11 +2685,10 @@ impl SharedKey {
         let other = match left_out {
             LeftOut::OtherParts => format!("the records of {} its other parts leave out reach", picked.unwrap_or("it")),
             LeftOut::Unpicked(declared) => format!("every {declared} that no WHERE picks reaches"),
-            LeftOut::Member(member) => format!("{member} reaches"),
         };
         let remedy = match left_out {
             LeftOut::OtherParts => "Write only the parts that pick it there, or test the type, and compare a field of the record beside it",
-            LeftOut::Unpicked(_) | LeftOut::Member(_) => "Test the type, and compare a field of the record beside it",
+            LeftOut::Unpicked(_) =>"Test the type, and compare a field of the record beside it",
         };
         format!(
             "this test's walk {how}, and {other} the same type {landing} by the rest of the walk, so the key the run compares cannot tell their records apart. {remedy} (beside a test: `d is <T> && d.Field == value`)"
