@@ -394,6 +394,52 @@ fn a_fire_hands_a_deal_to_a_node_whose_field_borrows_its_record_field_and_the_ru
     assert_eq!(written, [serde_json::json!({ "Name": "fired", "Flag": true })], "{runs:#?}");
 }
 
+/// A node an extraction is shaped by, whose `Value` borrows a deal's `Value`,
+/// run with the models role the tool's stand-in replying `replied` as the
+/// `Value` each time it is asked: what the check says, how many calls the
+/// stand-in was sent, what the run says, and each deal the run wrote.
+fn extracted(replied: Value) -> (Vec<(String, String)>, usize, String, Vec<Value>) {
+    let deals = Deals::default();
+    let project = Project::new(serve(deals.clone()));
+    let tool = env!("CARGO_BIN_EXE_listen-fire");
+    std::fs::create_dir_all(project.0.join("externals/kit_models_stand_in")).unwrap();
+    let command = [tool, "--kit-models-stand-in", "--dir", &project.0.display().to_string()].iter().map(|word| serde_json::json!(word).to_string()).collect::<Vec<_>>().join(", ");
+    std::fs::write(project.0.join("externals/kit_models_stand_in/lf-external.yaml"), format!("name: kit_models_stand_in\nkind: core\nslot: models\ncommand: [{command}]\n")).unwrap();
+    std::fs::create_dir_all(project.0.join(".lf")).unwrap();
+    std::fs::write(project.0.join(".lf/kit-models-calls.jsonl"), "").unwrap();
+    let record = serde_json::json!({ "records": [{ "Value": { "value": replied, "evidence": { "item": 0, "quote": "a" } } }] });
+    std::fs::write(project.0.join(".lf/kit-models.json"), serde_json::json!({ "answers": [{ "text": record.to_string() }] }).to_string()).unwrap();
+    let config = std::fs::read_to_string(project.0.join("lf.yaml")).unwrap();
+    std::fs::write(project.0.join("lf.yaml"), format!("{config}\ncore:\n  models: \"kit_models_stand_in\"\n")).unwrap();
+    let movement = "import { deals } from adapters\nc = connect deals\n\nnode N: \"a deal's value\" {\n  Value: <c-[:Deal]->.Value> \"its value\"\n}\n\n\
+        function g(run: <manual-[:Invocations]->>) {\n  c-[deal:Deal]-> {\n    r = only(extract([deal.Name], N))\n    v = r?.Value\n    write c-[:Deal]-> { Name: \"extracted\", Value: v ?? deal.Value }\n  }\n}\n\n\
+        listen to manual-[:Invocations]-> fire g\n";
+    let checked = project.said_of(movement);
+    let out = Command::new(tool).args(["run", "g"]).current_dir(&project.0).output().unwrap();
+    let ran = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let asks = std::fs::read_to_string(project.0.join(".lf/kit-models-calls.jsonl")).unwrap().lines().filter(|line| !line.trim().is_empty()).count();
+    let written = deals.written.lock().unwrap().iter().map(|fields| serde_json::from_str(fields).unwrap()).collect();
+    (checked, asks, ran, written)
+}
+
+/// The fourth round's I1 through the tool: the check types the extracted
+/// `Value` as the deal's `money`, and the run holds the model's reply to it.
+/// A text is asked again, then fails the run, and nothing is written; a
+/// money is written as answered.
+#[test]
+fn an_extracted_record_field_the_model_answers_as_text_is_never_written() {
+    let (checked, asks, ran, written) = extracted(Value::String("5 EUR".into()));
+    assert_eq!(checked, Vec::<(String, String)>::new());
+    assert_eq!(written, Vec::<Value>::new(), "{ran}");
+    assert_eq!(asks, 2, "asked once, then once again: {ran}");
+    assert!(ran.contains("does not describe, twice"), "{ran}");
+
+    let money = serde_json::json!({ "amount": 7, "currency": "USD" });
+    let (_, asks, ran, written) = extracted(money.clone());
+    assert_eq!(written, [serde_json::json!({ "Name": "extracted", "Value": money })], "{ran}");
+    assert_eq!(asks, 1, "{ran}");
+}
+
 /// Each program of this piece the check accepts, run: the check is clean,
 /// every run it starts completes, and each writes the deal its row names
 /// with `Flag` true, so each read through the record field read 5 EUR. The
