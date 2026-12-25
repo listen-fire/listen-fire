@@ -43,11 +43,24 @@ enum Deals {
     Two,
 }
 
+/// How the module stamps the records `Owners` lands on.
+#[derive(Clone, Copy)]
+enum Stamps {
+    /// By the type's id, as a module released for 0.18.2 does.
+    Ids,
+    /// By the name the type shows, as a module not yet released again does.
+    Names,
+    /// `grpTeam` shows `Person` too, and both are stamped `Person`: a name
+    /// neither member's alone.
+    OneName,
+}
+
 /// What the module holds.
 #[derive(Clone, Copy)]
 struct Shape {
     sheets: Sheets,
     deals: Deals,
+    stamps: Stamps,
 }
 
 /// The module on a loopback port of its own thread; its port.
@@ -121,7 +134,12 @@ fn sheet() -> Value {
     described("tblSheet", "Spreadsheet", &["Title"], vec![polled(reference("Rows", "tblRow"))])
 }
 
-fn crm(method: &str, params: &Value, Shape { sheets, deals }: Shape) -> Value {
+fn crm(method: &str, params: &Value, Shape { sheets, deals, stamps }: Shape) -> Value {
+    let (team_shows, person_stamp, team_stamp) = match stamps {
+        Stamps::Ids => ("Team", "tblPerson", "grpTeam"),
+        Stamps::Names => ("Team", "Person", "Team"),
+        Stamps::OneName => ("Person", "Person", "Person"),
+    };
     let at = &params["position"];
     let (kind, id) = (at["recordType"].as_str().unwrap_or_default(), at["identity"]["recordId"].as_str().unwrap_or_default());
     let sheet_positions = || json!({
@@ -143,7 +161,7 @@ fn crm(method: &str, params: &Value, Shape { sheets, deals }: Shape) -> Value {
                 polled(json!({ "typeId": "tblDeal", "displayName": "Deal", "collectionName": "Deals", "readable": true, "writable": false })),
                 json!({ "typeId": "tblCo", "displayName": "Company", "collectionName": "Companies", "readable": true, "writable": false, "membersChange": { "relistEverySeconds": 3600 } }),
                 json!({ "typeId": "tblPerson", "displayName": "Person", "collectionName": "People", "readable": true, "writable": false }),
-                json!({ "typeId": "grpTeam", "displayName": "Team", "collectionName": "Teams", "readable": true, "writable": false }),
+                json!({ "typeId": "grpTeam", "displayName": team_shows, "collectionName": "Teams", "readable": true, "writable": false }),
                 json!({ "typeId": "tblLead", "displayName": "Lead", "collectionName": "Leads", "readable": true, "writable": false }),
                 json!({ "typeId": "tblPitch", "displayName": "Pitch", "collectionName": "Pitches", "readable": true, "writable": false }),
                 json!({ "typeId": "tblSheet", "displayName": "Spreadsheet", "collectionName": "Spreadsheets", "readable": true, "writable": false, "membersChange": { "relistEverySeconds": 3600 } }),
@@ -158,7 +176,7 @@ fn crm(method: &str, params: &Value, Shape { sheets, deals }: Shape) -> Value {
             "tblOldDeal" => described("tblOldDeal", "Deal", &["id", "Stage"], vec![]),
             "tblCo" | "Company" => company(),
             "tblPerson" | "Person" => described("tblPerson", "Person", &["id", "Name"], vec![polled(reference("Deals", "tblLead"))]),
-            "grpTeam" | "Team" => described("grpTeam", "Team", &["id", "Name"], vec![polled(reference("Deals", "tblPitch"))]),
+            "grpTeam" | "Team" => described("grpTeam", team_shows, &["id", "Name"], vec![polled(reference("Deals", "tblPitch"))]),
             "tblPitch" | "Pitch" => described("tblPitch", "Pitch", &["id", "Name"], vec![]),
             "tblLead" | "Lead" => described("tblLead", "Lead", &["id", "Name"], vec![]),
             "tblSheet" | "Spreadsheet" => sheet(),
@@ -182,8 +200,8 @@ fn crm(method: &str, params: &Value, Shape { sheets, deals }: Shape) -> Value {
             match (kind, params["fieldId"].as_str().unwrap_or_default()) {
                 ("meta", "Companies") => related(vec![position("tblCo", "c1", json!({ "id": "c1", "Name": "Acme" }))]),
                 (_, "Owners") => related(vec![
-                    position("tblPerson", "p1", json!({ "id": "p1", "Name": "Acme" })),
-                    position("grpTeam", "g1", json!({ "id": "g1", "Name": "Acme" })),
+                    position(person_stamp, "p1", json!({ "id": "p1", "Name": "Acme" })),
+                    position(team_stamp, "g1", json!({ "id": "g1", "Name": "Acme" })),
                 ]),
                 ("meta", "Spreadsheets") => related(vec![
                     position("tblSheet", "sh1", json!({ "Title": "Pipeline Sheet" })),
@@ -250,6 +268,12 @@ impl Project {
         let db = rusqlite::Connection::open(self.0.join(".lf/state.db")).unwrap();
         db.prepare("select json_extract(state, '$.members') from listen_state").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
     }
+
+    /// Each listen's state, whole.
+    fn states(&self) -> Vec<String> {
+        let db = rusqlite::Connection::open(self.0.join(".lf/state.db")).unwrap();
+        db.prepare("select state from listen_state").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
 }
 
 impl Drop for Project {
@@ -263,7 +287,7 @@ fn tool() -> String {
 }
 
 fn kept_under(label: &str, sheets: Option<Sheets>, listen: (&str, &str)) -> Vec<String> {
-    Project::new(label, sheets.map(|sheets| serve(Shape { sheets, deals: Deals::One })), listen).names()
+    Project::new(label, sheets.map(|sheets| serve(Shape { sheets, deals: Deals::One, stamps: Stamps::Ids })), listen).names()
 }
 
 /// The plain listen through `Deals`, in a connection where a second type
@@ -271,7 +295,7 @@ fn kept_under(label: &str, sheets: Option<Sheets>, listen: (&str, &str)) -> Vec<
 /// listen, named as 0.18.1 named it.
 #[test]
 fn a_lone_listen_through_one_of_two_types_showing_one_name_keeps_the_name_0_18_1_gave_it() {
-    let port = serve(Shape { sheets: Sheets::Labelled, deals: Deals::Two });
+    let port = serve(Shape { sheets: Sheets::Labelled, deals: Deals::Two, stamps: Stamps::Ids });
     assert_eq!(Project::new("two-deals", Some(port), ("c-[d:Deals]->", "c-[:Deals]->")).names(), ["listen:m:f:9bf38e1f"]);
 }
 
@@ -295,9 +319,34 @@ fn a_listen_over_a_union_whose_ids_sort_otherwise_than_its_names_keeps_the_name_
 #[test]
 fn a_listen_over_a_union_whose_ids_sort_otherwise_keeps_each_members_heads_in_0_18_1_s_place() {
     assert!(std::env::var("LF_BIN").is_err(), "0.18.1 matches no record this module stamps by id to a member");
-    let project = Project::new("owners-order", Some(serve(Shape { sheets: Sheets::Labelled, deals: Deals::One })), OWNERS);
+    let project = Project::new("owners-order", Some(serve(Shape { sheets: Sheets::Labelled, deals: Deals::One, stamps: Stamps::Ids })), OWNERS);
     project.names();
     assert_eq!(project.members(), [r#"[{"heads":["p1"]},{"heads":["g1"]}]"#]);
+}
+
+/// The same listen, the module stamping each record by the name its type
+/// shows, as one not yet released for 0.18.2 does: each member's record is
+/// read as that member's by what its stamp means, as an arrival is, so both
+/// members watch their heads, in the places 0.18.1 kept them (this test
+/// passes with `LF_BIN` set to the 0.18.1 tool too).
+#[test]
+fn a_listen_over_a_union_whose_records_are_stamped_with_the_names_they_show_watches_each_members_heads() {
+    let project = Project::new("owners-names", Some(serve(Shape { sheets: Sheets::Labelled, deals: Deals::One, stamps: Stamps::Names })), OWNERS);
+    project.names();
+    assert_eq!(project.members(), [r#"[{"heads":["p1"]},{"heads":["g1"]}]"#]);
+}
+
+/// A record stamped with a name both members show is neither member's: the
+/// listen's resolution fails, naming the stamp and both types, and keeps no
+/// heads in place of saying so.
+#[test]
+fn a_listen_over_a_union_whose_record_is_stamped_with_a_name_both_members_show_fails_naming_it() {
+    assert!(std::env::var("LF_BIN").is_err(), "0.18.1 took the two members showing one name for one type");
+    let project = Project::new("owners-one-name", Some(serve(Shape { sheets: Sheets::Labelled, deals: Deals::One, stamps: Stamps::OneName })), OWNERS);
+    project.names();
+    let states = project.states();
+    let said = "could not list the Person or Person records it watches: MOVENG_RUNTIME: a record's type is 'Person', the name of 2 types its connection holds ('tblPerson' and 'grpTeam')";
+    assert!(states.iter().any(|state| state.contains(said) && state.contains(r#""heads":[]"#)), "{states:?}");
 }
 
 #[test]
