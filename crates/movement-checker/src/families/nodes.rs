@@ -609,19 +609,12 @@ impl Checker<'_> {
                 }
             }
             ValueType::Closure { params, returns, .. } => {
-                // `closureParamShape`: each member is a written type in its own right.
-                let report_plane = |this: &mut Self, type_: &ParamTypeRef| -> bool {
-                    this.report_written_type(type_, scope);
-                    let plane = this.plane_type_of(type_, scope);
-                    plane.field.is_some() || plane.pos.is_some()
-                };
-                for param in params {
-                    let Some(type_) = &param.type_ else { return };
-                    if !report_plane(self, type_) {
-                        return;
-                    }
+                // Each member is a written type in its own right, checked
+                // whatever an earlier one could be typed as.
+                for type_ in params.iter().filter_map(|param| param.type_.as_ref()) {
+                    self.report_written_type(type_, scope);
                 }
-                report_plane(self, returns);
+                self.report_written_type(returns, scope);
             }
         }
     }
