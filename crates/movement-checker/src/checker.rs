@@ -470,29 +470,12 @@ impl<'c> Checker<'c> {
             }
         }
         self.bind_node_aliases(&aliases, scope);
-        for written in aliases.iter().filter_map(|alias| alias.type_.as_ref()) {
-            self.report_absent_over_aliases(written, scope);
-        }
         let mut visited = Vec::new();
         for statement in statements {
             if let Statement::Shape(shape) = statement {
                 self.inherit_at_hoist(shape, scope, &mut visited);
             }
         }
-    }
-
-    /// An alias is its target written where it is used, so a target that
-    /// would be refused written in place is refused once, here, as it is
-    /// there (`type R = <Nope>` as `r: <Nope>`). Uses then say nothing more.
-    fn check_alias_target(&mut self, written: &ParamTypeRef, scope: ScopeId) {
-        if let ParamTypeRef::Value(value) = written {
-            self.report_value_type(value, scope);
-        }
-        let graph = self.check_param_type(written, scope);
-        if let (ParamTypeRef::Name(reference), false) = (written, crate::families::systems::is_value_param_type(self, written, scope)) {
-            self.check_param_source(reference, graph);
-        }
-        self.report_param_position(written, scope);
     }
 
     /// The engine refuses a `type` statement inside a function (the statement
@@ -566,8 +549,12 @@ impl<'c> Checker<'c> {
                 self.narrow_after_value(&assign.value, scope);
             }
             Statement::Type(declaration) => {
+                // An alias is its target written where it is used, so a target
+                // that would be refused written in place is refused once, here,
+                // as it is there (`type R = <Nope>` as `r: <Nope>`). Uses then
+                // say nothing more.
                 if let Some(written) = &declaration.type_ {
-                    self.check_alias_target(written, scope);
+                    self.report_written_type(written, scope);
                 }
             }
             Statement::Shape(shape) => {
