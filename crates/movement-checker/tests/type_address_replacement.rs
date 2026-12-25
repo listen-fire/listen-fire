@@ -112,3 +112,17 @@ fn a_position_missing_among_several_names_them_and_nothing_to_write() {
     assert_eq!(found[0].message, "'chat' has no position type 'Mesage' — it has: Channel, Message, File");
     assert!(found[0].fix.is_none());
 }
+
+/// A narrow break of 0.18.2: a return type of more than one hop was untyped
+/// up to 0.18.1, so this function checked clean though it returns a Channel
+/// where it declares a Message, and a caller's read of a Channel's field
+/// went unchecked. It is typed now, so both are refused.
+#[test]
+fn a_return_type_of_more_than_one_hop_holds_the_return_to_its_landing() {
+    let last = "function last(c: <chat-[:Channel]->>): <chat-[:Channels]->-[:Messages]->> {\n  return c\n}\n";
+    let found = refused(last);
+    let codes: Vec<&str> = found.iter().map(|(code, _)| code.as_str()).collect();
+    assert_eq!(codes, ["MOV_RETURN_TYPE"], "{found:#?}");
+    let read = refused(&format!("{last}function name(c: <chat-[:Channel]->>) {{\n  return last(c).Name\n}}\n"));
+    assert!(read.iter().any(|(code, message)| code == "MOV_UNKNOWN_PROPERTY" && message.starts_with("Message has no field 'Name'")), "{read:#?}");
+}
