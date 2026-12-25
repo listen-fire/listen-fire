@@ -7,7 +7,6 @@
 use std::rc::Rc;
 
 use movement_parser::ast::ExprSlot;
-use movement_parser::catalog::types::InstanceSchema;
 use serde_json::Value as Json;
 
 use crate::bindings::{Binding, Scope};
@@ -192,39 +191,20 @@ impl PluginResult {
 
 /// The firing a spec is resolved in (crate::extract::spec `Firing`): the
 /// body's scope for the extraction's own words, the file's for a root
-/// declaration's; the live schemas of the instances the body sees.
+/// declaration's.
 pub(crate) struct FiringScope<'r, 'h> {
     run: &'r Run<'h>,
     scope: &'r Rc<Scope>,
-    /// Each name the scope chain binds to an instance, innermost first.
-    instances: Vec<(String, Rc<crate::bindings::InstanceBinding>)>,
 }
 
 impl<'r, 'h> FiringScope<'r, 'h> {
     pub(crate) fn new(run: &'r Run<'h>, scope: &'r Rc<Scope>) -> Self {
-        let mut seen: Vec<String> = Vec::new();
-        let mut instances = Vec::new();
-        for at in scope.chain_from_root().iter().rev() {
-            for (name, binding) in at.own_bindings() {
-                if seen.contains(&name) {
-                    continue;
-                }
-                seen.push(name.clone());
-                if let Binding::Instance(instance) = binding {
-                    instances.push((name, instance));
-                }
-            }
-        }
-        FiringScope { run, scope, instances }
+        FiringScope { run, scope }
     }
 }
 
 impl Firing for FiringScope<'_, '_> {
     type Error = Stop;
-
-    fn instance_schema(&self, name: &str) -> Option<&InstanceSchema> {
-        self.instances.iter().find(|(n, _)| n == name)?.1.schema.as_ref()
-    }
 
     fn base(&self, of: &spec::ShapeLink, name: &str, declarations: &crate::program::Declarations) -> Option<spec::ShapeLink> {
         match &of.words {

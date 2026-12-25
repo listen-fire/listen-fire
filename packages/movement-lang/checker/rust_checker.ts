@@ -102,7 +102,9 @@ export function checkSourceInRust(source: string, snapshot: CatalogSnapshot, opt
  *  engine's), that a plain `await` reads its edge's listing first, or the
  *  fields of a node a write field names as an answer's shape (sent as the
  *  field's value), or on an `if` condition the keys each of its type tests
- *  resolved to. */
+ *  resolved to, or on a node's field or a type argument the type the
+ *  written type resolved to (null: the check typed it as nothing), which
+ *  the run reads rather than resolving the text again. */
 export type Stamp = { file?: string; path: string } & (
   | { spreadFields: readonly string[] }
   | { copy: unknown }
@@ -113,6 +115,7 @@ export type Stamp = { file?: string; path: string } & (
   | { listsFirst: true }
   | { nodeSchema: Readonly<Record<string, unknown>> }
   | { isKeys: readonly IsKeysEntry[] }
+  | { resolvedType: SchemaFieldType | null }
 );
 
 /** One `IS` test of an `if` condition: the type as written there (the
@@ -367,7 +370,7 @@ function callOptions(options: RustCheckOptions): CheckCallOptions {
 
 /** Every fact a stamp may carry; a stamp carries exactly one, as the
  *  engine's `join_check` holds it to. */
-export const STAMP_FACTS = ['spreadFields', 'copy', 'reference', 'writtenType', 'opensWaits', 'carriedAwaits', 'listsFirst', 'nodeSchema', 'isKeys'] as const;
+export const STAMP_FACTS = ['spreadFields', 'copy', 'reference', 'writtenType', 'opensWaits', 'carriedAwaits', 'listsFirst', 'nodeSchema', 'isKeys', 'resolvedType'] as const;
 
 /** One stamp as the Rust checker answers it: a path, and exactly one fact. */
 export function stampOf(value: unknown): Stamp {
@@ -394,7 +397,15 @@ export function stampOf(value: unknown): Stamp {
   if (isRecord(value.nodeSchema)) return { ...at, nodeSchema: value.nodeSchema };
   const isKeys = isKeysOf(value.isKeys);
   if (isKeys !== undefined) return { ...at, isKeys };
+  const resolvedType = value.resolvedType;
+  if (resolvedType === null || isFieldType(resolvedType)) return { ...at, resolvedType };
   throw new Error(`the Rust checker answered a stamp that stamps nothing: ${JSON.stringify(value)}`);
+}
+
+/** A field type as a catalog writes it: a scalar's name, or a composite
+ *  (`{ kind, … }`), carried to the engine as the checker wrote it. */
+function isFieldType(value: unknown): value is SchemaFieldType {
+  return typeof value === 'string' || (isRecord(value) && typeof value.kind === 'string');
 }
 
 /** The tests of one condition, or undefined when `value` is not that. */

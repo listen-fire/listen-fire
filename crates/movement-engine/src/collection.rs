@@ -852,31 +852,23 @@ impl Run<'_> {
         Err(Stop::Thrown(Failure::CallDepth { limit, chain: stack.iter().cloned().chain(std::iter::once(name.to_string())).collect() }))
     }
 
-    /// `interpretMembers`: a closed type's values in declaration order — a
-    /// type the file declares, or another field's option set, read off its
-    /// graph's live schema.
+    /// `interpretMembers`: a closed type's values in declaration order, as
+    /// the check resolved the type (the `resolvedType` stamp on it).
     pub(crate) fn members(&self, expr: &MembersExpression, binding_name: Option<&str>, scope: &Scope) -> Result<(), Stop> {
-        let options = match movement_parser::catalog::helpers::borrowed_type_segments(Some(&expr.type_)) {
-            Some(segments) if segments.len() == 3 => match scope.resolve(&segments[0]) {
-                Some(Binding::Instance(instance)) => instance
-                    .schema
-                    .as_ref()
-                    .and_then(|schema| crate::extract::spec::borrowable_field(schema, &segments[1], &segments[2]))
-                    .and_then(|field| match field {
-                        movement_parser::catalog::types::FieldType::Composite(movement_parser::catalog::types::Composite::Enum { options, .. }) => Some(options),
-                        _ => None,
-                    }),
+        use movement_parser::catalog::types::{Composite, FieldType};
+        fn choices_of(resolved: FieldType) -> Option<Vec<String>> {
+            match resolved {
+                FieldType::Composite(Composite::Enum { options, .. }) => Some(options),
+                FieldType::Composite(Composite::MaybeAbsent { of }) => choices_of(*of),
                 _ => None,
-            },
-            Some(_) => None,
-            None => self.checked.declarations.of_file(&scope.file_env()).and_then(|d| d.types.get(&expr.type_)).cloned(),
-        };
-        let Some(options) = options else {
-            return Err(Stop::Thrown(Failure::engine(
-                "MOVENG_RUNTIME",
-                format!("'MEMBERS(<{}>)' names no closed set of values — the checker should have caught this", expr.type_),
-            )));
-        };
+            }
+        }
+        let stopped = |why: &str| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'MEMBERS(<{}>)' {why}", expr.type_)));
+        let resolved = self
+            .checked
+            .resolved_type(&scope.file_env(), expr.type_span)
+            .ok_or_else(|| stopped("has no type from the check, which alone resolves it — check the program again with this release"))?;
+        let options = resolved.and_then(choices_of).ok_or_else(|| stopped("names no closed set of values — the checker should have caught this"))?;
         if let Some(name) = binding_name {
             let value = Js::array(options.into_iter().map(Js::str).collect());
             scope.declare(name, Binding::Value(ValueBinding { value, trail: Some(Trail::default()), many: false }));

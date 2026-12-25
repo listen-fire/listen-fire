@@ -427,7 +427,7 @@ impl Run<'_> {
         // reached it.
         let declared_name = shape.declaration.name.clone();
         let firing = FiringScope::new(self, scope);
-        let spec = spec::build_declaration_spec(&declared_name, &shape, &self.checked.declarations, &firing).await.map_err(|error| match error {
+        let spec = spec::build_declaration_spec(&declared_name, &shape, &self.checked, &firing).await.map_err(|error| match error {
             SpecError::Runtime(message) => runtime(message),
             SpecError::Firing(stop) => stop,
         })?;

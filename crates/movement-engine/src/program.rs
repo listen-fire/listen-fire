@@ -101,6 +101,12 @@ pub enum Stamp {
     /// (`IsType` as JSON), with the keys the check resolved it to. A type
     /// written as a walk is typed through selections only the check has.
     IsKeys(Vec<(Json, Vec<String>)>),
+    /// A node's field or a type argument: the type the check resolved the
+    /// type written there to (none: the check typed it as nothing, as for a
+    /// connection whose schema it does not know). The run never resolves a
+    /// written type itself: an alias of a borrowed field, or a walk, is
+    /// typed through what only the check has.
+    ResolvedType(Option<movement_parser::catalog::types::FieldType>),
 }
 
 /// One parsed file: its typed AST, the same tree as JSON (what AST paths
@@ -140,6 +146,17 @@ pub struct Checked {
     /// for it (none: it wrote none); `None` when the answer lists no
     /// bindings (a host's check, which is not asked for them).
     pub bindings: Option<BTreeMap<DeclarationKey, Option<Json>>>,
+    /// Each `resolvedType` stamp, by the file and the span of the type it
+    /// was written for: what the run reads a node's field or a type
+    /// argument as, found from the declaration it reads.
+    resolved_types: BTreeMap<(DeclaringFile, SpanKey), Option<movement_parser::catalog::types::FieldType>>,
+}
+
+/// A span as a key: its start's line and column, then its end's.
+type SpanKey = (usize, usize, usize, usize);
+
+fn span_key(span: ast::Span) -> SpanKey {
+    (span.start.line, span.start.col, span.end.line, span.end.col)
 }
 
 /// A declaration as the checker's answer keys it: the library it is in
@@ -184,6 +201,13 @@ impl Checked {
     /// lists its declarations at all: then no program code binds `name`.
     pub fn declares_no(&self, name: &str) -> bool {
         self.bindings.as_ref().is_some_and(|bindings| bindings.keys().all(|(_, _, declared)| declared != name))
+    }
+
+    /// The type the check resolved the type written at `span` in `file` to:
+    /// a node's field, or a type argument. `None` when the check handed
+    /// none: a host's own check of an earlier release.
+    pub fn resolved_type(&self, file: &DeclaringFile, span: ast::Span) -> Option<Option<movement_parser::catalog::types::FieldType>> {
+        self.resolved_types.get(&(file.clone(), span_key(span))).cloned()
     }
 
     /// The stamp at an engine AST path.
@@ -428,7 +452,7 @@ pub fn join_check(root: File, answer: &Json) -> Result<Checked, String> {
     // A `bindings` member that does not read is read as none: the run goes
     // on, and its parks say nothing of held types.
     let bindings = answer.get("bindings").and_then(bindings_of);
-    let mut checked = Checked { root, imports: Vec::new(), files: BTreeMap::new(), diagnostics, declarations: Declarations::default(), bindings };
+    let mut checked = Checked { root, imports: Vec::new(), files: BTreeMap::new(), diagnostics, declarations: Declarations::default(), bindings, resolved_types: BTreeMap::new() };
     if let Some(link) = answer.get("link") {
         checked.imports = imports_of(link.get("imports"))?;
         for file in link.get("files").and_then(Json::as_array).ok_or("the link has no files")? {
@@ -440,17 +464,22 @@ pub fn join_check(root: File, answer: &Json) -> Result<Checked, String> {
     }
     for stamp in answer.get("stamps").and_then(Json::as_array).ok_or("the check answer has no stamps")? {
         let path = text(stamp, "path")?;
-        let file = match stamp.get("file") {
-            None => &mut checked.root,
-            Some(Json::String(name)) => {
-                &mut checked.files.get_mut(name).ok_or_else(|| format!("a stamp names the unlinked file \"{name}\""))?.0
-            }
+        let (declaring, file) = match stamp.get("file") {
+            None => (DeclaringFile::Root, &mut checked.root),
+            Some(Json::String(name)) => (
+                DeclaringFile::Library(name.clone()),
+                &mut checked.files.get_mut(name).ok_or_else(|| format!("a stamp names the unlinked file \"{name}\""))?.0,
+            ),
             Some(other) => return Err(format!("a stamp's file is a path, not {other}")),
         };
         let node = node_at(file, &path).ok_or_else(|| format!("no node at {path}"))?;
-        if let Some(stamped) = stamp_of(&path, &node, stamp)? {
-            file.stamps.insert(path, stamped);
+        let Some(stamped) = stamp_of(&path, &node, stamp)? else { continue };
+        if let Stamp::ResolvedType(resolved) = &stamped {
+            let written = movement_checker::answer::written_type_span(&node).and_then(|span| serde_json::from_value::<ast::Span>(span.clone()).ok());
+            let span = written.ok_or_else(|| format!("the type stamped at {path} is written nowhere"))?;
+            checked.resolved_types.insert((declaring, span_key(span)), resolved.clone());
         }
+        file.stamps.insert(path, stamped);
     }
     checked.declarations = Declarations::of(&checked.root.program, &checked.imports, &checked.files)?;
     Ok(checked)
@@ -464,8 +493,9 @@ pub fn join_check(root: File, answer: &Json) -> Result<Checked, String> {
 fn stamp_of(path: &str, node: &Json, stamp: &Json) -> Result<Option<Stamp>, String> {
     use movement_checker::answer::{
         is_awaited_traversal, is_condition, is_linked_target, is_map_spread, is_parameter, is_record_entry, is_value_entry, is_write_field_value, is_write_spread,
+        is_written_type,
     };
-    const FACTS: [&str; 9] = ["spreadFields", "copy", "reference", "writtenType", "opensWaits", "carriedAwaits", "listsFirst", "nodeSchema", "isKeys"];
+    const FACTS: [&str; 10] = ["spreadFields", "copy", "reference", "writtenType", "opensWaits", "carriedAwaits", "listsFirst", "nodeSchema", "isKeys", "resolvedType"];
     #[derive(serde::Deserialize)]
     struct Tested {
         #[serde(rename = "type")]
@@ -489,6 +519,9 @@ fn stamp_of(path: &str, node: &Json, stamp: &Json) -> Result<Option<Stamp>, Stri
         (Some(("isKeys", entries)), None) if is_condition(node, path) => {
             let entries: Vec<Tested> = serde_json::from_value(entries.clone()).map_err(|e| format!("the type tests stamped at {path}: {e}"))?;
             Some(Stamp::IsKeys(entries.into_iter().map(|entry| (entry.tested, entry.keys)).collect()))
+        }
+        (Some(("resolvedType", resolved)), None) if is_written_type(node, path) => {
+            Some(Stamp::ResolvedType(serde_json::from_value(resolved.clone()).map_err(|e| format!("the type stamped at {path}: {e}"))?))
         }
         _ => None,
     };

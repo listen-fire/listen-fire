@@ -619,13 +619,14 @@ fn staged_titles(source: &str, model: &mut Model) -> (Vec<String>, String) {
 
 /// A node's field typed by a `type` whose type is a borrowed field is the
 /// choice the check typed it as at run too: the model is offered the
-/// choices, and a reply outside them is not taken, whether the `type`
-/// borrows through one hop or names its record by a walk.
+/// choices, and a reply outside them is taken as no value, whether the
+/// `type` borrows through one hop or names its record by a walk.
 #[test]
 fn an_extraction_offers_and_holds_the_choice_the_check_typed_a_field_by_an_alias_as() {
     for alias in ["S", "A"] {
         let source = staged(&format!("node Found {{\n  Stage: <{alias}>\n}}\n"), "  stage = extractOne([monster.Name], Found)?.Stage\n  write game-[:notes]-> { Title ?: stage }\n");
-        for (replied, written) in [("Won", vec!["Won".to_string()]), ("Pending", vec![])] {
+        for (replied, written) in [("Won", "Won"), ("Pending", "")] {
+            let written = vec![written.to_string()];
             let reply = json!({ "record": { "Stage": { "value": replied, "evidence": { "item": 0, "quote": "Dragon" } } } });
             let mut model = Model { reply: Data::from(reply), calls: Vec::new() };
             let (titles, outcome) = staged_titles(&source, &mut model);

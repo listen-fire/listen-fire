@@ -8,7 +8,7 @@
 
 use movement_checker::CheckOptions;
 use movement_parser::ast::ExprSlot;
-use movement_parser::catalog::types::{CatalogSnapshot, Composite, FieldType, InstanceSchema, Scalar};
+use movement_parser::catalog::types::{CatalogSnapshot, Composite, FieldType, Scalar};
 use serde_json::{Value as Json, json};
 
 use crate::extract::spec::{self, FieldSpec, Firing, ShapeLink, WordsScope};
@@ -96,16 +96,10 @@ pub(crate) fn checked(source: &str) -> Option<crate::program::Checked> {
     Some(crate::program::join_check(file, &answer.to_json()).unwrap())
 }
 
-/// The live schema a run of `pipeline` has, which the run read a borrowed
-/// field off before the check handed it the type.
-struct Live(InstanceSchema);
+struct Words;
 
-impl Firing for Live {
+impl Firing for Words {
     type Error = ();
-
-    fn instance_schema(&self, name: &str) -> Option<&InstanceSchema> {
-        (name == "pipeline").then_some(&self.0)
-    }
 
     async fn describe(&self, _slot: &ExprSlot, _scope: &WordsScope) -> Result<String, ()> {
         Ok(String::new())
@@ -113,20 +107,34 @@ impl Firing for Live {
 }
 
 /// The one field of `node Found { Stage: <written> }`, as the run builds it
-/// into the extraction's shape.
-fn extracted(written: &str) -> Option<Result<FieldSpec, String>> {
+/// into the extraction's shape, and the type the check handed for it.
+fn extracted(written: &str) -> Option<(Result<FieldSpec, String>, Option<Option<FieldType>>)> {
     let checked = checked(&format!("{PRELUDE}node Found {{\n  Stage: <{written}>\n}}\n"))?;
     let shape = checked.declarations.root.shapes.get("Found").unwrap();
-    let live = Live(serde_json::from_value(schema()).unwrap());
-    let built = crate::executor::ready(spec::build_declaration_spec("Found", &ShapeLink::declared(shape), &checked.declarations, &live));
-    Some(built.map(|spec| spec.stages[0].fields[0].clone()).map_err(|e| format!("{e:?}")))
+    let handed = checked.resolved_type(&crate::program::DeclaringFile::Root, shape.declaration.root.fields[0].span);
+    let built = crate::executor::ready(spec::build_declaration_spec("Found", &ShapeLink::declared(shape), &checked, &Words));
+    Some((built.map(|spec| spec.stages[0].fields[0].clone()).map_err(|e| format!("{e:?}")), handed))
+}
+
+/// What the check handed, as `Said` reads it.
+fn said_by(handed: Option<FieldType>) -> Option<Said> {
+    Some(match handed? {
+        FieldType::Composite(Composite::MaybeAbsent { of }) => Said::Typed(*of, true),
+        other => Said::Typed(other, false),
+    })
 }
 
 #[test]
 fn a_node_s_field_is_typed_for_an_extraction_as_the_check_typed_it_whatever_its_form() {
     let mut differ = Vec::new();
     for (written, said) in forms() {
-        let ran = match extracted(&written) {
+        let extracted = extracted(written);
+        if let Some((_, handed)) = &extracted
+            && handed.clone().and_then(said_by).as_ref() != Some(&said)
+        {
+            differ.push(format!("<{written}>: the table says {said:?}, the check handed {handed:?}"));
+        }
+        let ran = match extracted.map(|(field, _)| field) {
             None => Said::Refused,
             Some(Ok(field)) => match field.type_ {
                 Some(type_) => Said::Typed(type_, field.nullable),

@@ -30,6 +30,13 @@ describe('a stamp from the Rust checker', () => {
     );
   });
 
+  it('reads the type a node field or a type argument resolved to', () => {
+    const resolvedType = { kind: 'enum', options: ['Won', 'Lost'] };
+    expect(stampOf({ path: '/statements/3/root/fields/0', resolvedType })).toEqual({ path: '/statements/3/root/fields/0', resolvedType });
+    expect(stampOf({ path: '/statements/3/root/fields/1', resolvedType: null })).toEqual({ path: '/statements/3/root/fields/1', resolvedType: null });
+    expect(() => stampOf({ path: '/statements/3/root/fields/0', resolvedType: 3 })).toThrow('the Rust checker answered a stamp that stamps nothing');
+  });
+
   it('accepts exactly the facts the Rust checker writes', () => {
     const source = fs.readFileSync(path.resolve(__dirname, '../../../../crates/movement-checker/src/answer.rs'), 'utf8');
     const body = /fn stamp_json\([\s\S]*?\n}\n/.exec(source)?.[0];

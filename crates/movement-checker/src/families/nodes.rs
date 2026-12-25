@@ -88,6 +88,15 @@ impl NodeState {
     }
 }
 
+/// What reading a node's field types finds: each field's resolved type by
+/// where the field is written (none: the check types it as nothing), which
+/// the run reads as it is, and each field whose type names nothing.
+#[derive(Default)]
+struct FieldReadings {
+    typed: Vec<(Span, Option<SchemaFieldType>)>,
+    refusals: Vec<(TypeNameRefusal, Span, String)>,
+}
+
 /// Why an annotation names no type: a report, or a name that did not resolve.
 pub enum TypeNameRefusal {
     Report(&'static str, String),
@@ -441,9 +450,12 @@ impl Checker<'_> {
     /// `resolveShapeFieldTypes`: each field's annotation resolved where the
     /// declaration is written, patching the schema.
     fn resolve_shape_field_types(&mut self, node: &ShapeNode, key: &str, settled: &mut DeclaredSchema, scope: ScopeId) {
-        let mut refusals = Vec::new();
-        self.apply_shape_field_types(node, key, settled, scope, &mut refusals);
-        for (refusal, span, written) in refusals {
+        let mut readings = FieldReadings::default();
+        self.apply_shape_field_types(node, key, settled, scope, &mut readings);
+        for (span, resolved) in readings.typed {
+            self.stamp(span, crate::answer::StampKind::ResolvedType(resolved));
+        }
+        for (refusal, span, written) in readings.refusals {
             match refusal {
                 TypeNameRefusal::Report(code, message) => self.report(code, message, span),
                 TypeNameRefusal::Resolution(failure) => {
@@ -455,15 +467,18 @@ impl Checker<'_> {
     }
 
     /// `resolveShapeFieldTypes`' reading: each field's annotation resolved
-    /// into the schema, where each record it holds is read beside it, and the
-    /// ones that name no type collected in order.
-    fn apply_shape_field_types(&self, node: &ShapeNode, key: &str, settled: &mut DeclaredSchema, scope: ScopeId, refusals: &mut Vec<(TypeNameRefusal, Span, String)>) {
+    /// into the schema, where each record it holds is read beside it, and
+    /// what each field resolved to, or why it names no type, collected in order.
+    fn apply_shape_field_types(&self, node: &ShapeNode, key: &str, settled: &mut DeclaredSchema, scope: ScopeId, readings: &mut FieldReadings) {
         for field in &node.fields {
             let NamedType { schema: resolved, held_in, .. } = match self.named_type(&field.type_, scope) {
                 Ok(Some(resolved)) => resolved,
-                Ok(None) => continue,
+                Ok(None) => {
+                    readings.typed.push((field.span, None));
+                    continue;
+                }
                 Err(refusal) => {
-                    refusals.push((refusal, field.span, field.type_.clone()));
+                    readings.refusals.push((refusal, field.span, field.type_.clone()));
                     continue;
                 }
             };
@@ -472,9 +487,10 @@ impl Checker<'_> {
                 Some(origin) => settled.held_from.insert(at, origin),
                 None => settled.held_from.remove(&at),
             };
+            let resolved = if field.nullable == Some(true) { schema_maybe_absent(resolved) } else { resolved };
+            readings.typed.push((field.span, Some(resolved.clone())));
             let schema = &mut settled.schema;
             if let Some(position) = schema.positions.get_mut(key) {
-                let resolved = if field.nullable == Some(true) { schema_maybe_absent(resolved) } else { resolved };
                 position.properties.insert(field.name.clone(), resolved.clone());
                 if let Some(root) = schema.writable_roots.get_mut(key) {
                     root.fields.insert(field.name.clone(), resolved.clone());
@@ -483,7 +499,7 @@ impl Checker<'_> {
             }
         }
         for child in &node.children {
-            self.apply_shape_field_types(child, &format!("{key}.{}", child.name), settled, scope, refusals);
+            self.apply_shape_field_types(child, &format!("{key}.{}", child.name), settled, scope, readings);
         }
     }
 
@@ -491,7 +507,7 @@ impl Checker<'_> {
     /// its statement would settle it, for typing alone.
     pub fn settled_schema_of(&self, shape: &ShapeDeclaration, scope: ScopeId) -> DeclaredSchema {
         let mut settled = self.schema_of_shape(shape, scope).into();
-        self.apply_shape_field_types(&shape.root, &shape.name, &mut settled, scope, &mut Vec::new());
+        self.apply_shape_field_types(&shape.root, &shape.name, &mut settled, scope, &mut FieldReadings::default());
         settled
     }
 
@@ -660,8 +676,8 @@ impl Checker<'_> {
     /// `checkMembers`: `MEMBERS(<T>)` lists a closed set's values, in the
     /// order declared.
     pub fn check_members(&mut self, expr: &movement_parser::ast::MembersExpression, scope: ScopeId) -> Option<crate::types::Ty> {
-        let named = self.resolve_named_type(&expr.type_, expr.type_span, scope)?.ty();
-        let named = crate::types::field::strip_absent(&named).clone();
+        let resolved = self.resolve_named_type(&expr.type_, expr.type_span, scope)?;
+        let named = crate::types::field::strip_absent(&resolved.ty()).clone();
         let crate::types::Ty::Enum { open, .. } = &named else {
             self.report(
                 codes::MEMBERS_NOT_CLOSED,
@@ -685,6 +701,7 @@ impl Checker<'_> {
             );
             return None;
         }
+        self.stamp(expr.type_span, crate::answer::StampKind::ResolvedType(Some(resolved.schema)));
         Some(crate::types::Ty::list(named))
     }
 

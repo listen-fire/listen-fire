@@ -23,7 +23,9 @@
 //!   off the written record, the node's fields (`nodeSchema`);
 //! - on an `if` condition, the keys each `IS` test's type resolved to
 //!   (`isKeys`): a type written as a walk is typed through selections only
-//!   the check has.
+//!   the check has;
+//! - on a node's field and a type argument (`members(<T>)`), the type the
+//!   written type resolved to (`resolvedType`), for the same reason.
 //!
 //! The engine re-parses the source, so these cross as STAMPS keyed by the
 //! node's place in the program's JSON (a JSON Pointer; through a nested
@@ -68,6 +70,11 @@ pub enum StampKind {
     /// with the keys it resolved to. The run has no selections, so it
     /// cannot walk a type itself.
     IsKeys(Vec<(movement_parser::lowering::condition::IsType, Vec<String>)>),
+    /// On a node's field or a type argument: the type the check resolved
+    /// the type written there to (none: it typed it as nothing). The run
+    /// reads it rather than resolving the text again: it has no selections,
+    /// and no rule of its own for an alias.
+    ResolvedType(Option<movement_parser::catalog::types::SchemaFieldType>),
 }
 
 impl StampKind {
@@ -333,6 +340,7 @@ fn stamp_json(recorded: &Recorded, path: String) -> Json {
         StampKind::ListsFirst => stamp["listsFirst"] = json!(true),
         StampKind::NodeSchema(schema) => stamp["nodeSchema"] = schema.clone(),
         StampKind::IsKeys(entries) => stamp["isKeys"] = entries.iter().map(|(tested, keys)| json!({ "type": tested, "keys": keys })).collect(),
+        StampKind::ResolvedType(resolved) => stamp["resolvedType"] = json!(resolved),
     }
     stamp
 }
@@ -351,7 +359,11 @@ fn place(tree: &Json, nested: &[(Span, At)], span: &Span, kind: &StampKind) -> O
     }
     let span = serde_json::to_value(span).expect("a span is JSON");
     let fits = |node: &Json, path: &str| {
-        node.get("span") == Some(&span)
+        let at = match kind {
+            StampKind::ResolvedType(_) => written_type_span(node),
+            _ => node.get("span"),
+        };
+        at == Some(&span)
             && match kind {
                 StampKind::SpreadFields(_) => is_write_spread(node, path),
                 StampKind::Copy(_) => is_map_spread(node),
@@ -362,6 +374,7 @@ fn place(tree: &Json, nested: &[(Span, At)], span: &Span, kind: &StampKind) -> O
                 StampKind::ListsFirst => is_awaited_traversal(node, path),
                 StampKind::NodeSchema(_) => is_write_field_value(node, path),
                 StampKind::IsKeys(_) => is_condition(node, path),
+                StampKind::ResolvedType(_) => is_written_type(node, path),
             }
     };
     let (path, _) = find(&read, "", &fits)?;
@@ -422,6 +435,26 @@ pub fn is_write_field_value(node: &Json, path: &str) -> bool {
 pub fn is_condition(node: &Json, path: &str) -> bool {
     let mut tokens = path.rsplit('/');
     tokens.next() == Some("condition") && tokens.next().is_some_and(|i| i.parse::<usize>().is_ok()) && tokens.next() == Some("arms") && is_slot(node)
+}
+
+/// A written type the run reads as the check resolved it: a node's field
+/// (`…/fields/<n>`: a name and a type, no value), or a type argument
+/// (`members(<T>)` as an expression, or as a call's argument).
+pub fn is_written_type(node: &Json, path: &str) -> bool {
+    let mut tokens = path.rsplit('/');
+    let field = tokens.next().is_some_and(|i| i.parse::<usize>().is_ok())
+        && tokens.next() == Some("fields")
+        && node.get("name").is_some_and(Json::is_string)
+        && node.get("value").is_none();
+    let argument = node.get("typeSpan").is_some_and(Json::is_object) || node.get("kind").and_then(Json::as_str) == Some("type");
+    node.get("type").is_some_and(Json::is_string) && (field || argument)
+}
+
+/// Where a written type `is_written_type` accepts is written: an
+/// expression's type has a span of its own; a field's or an argument's is
+/// the node's.
+pub fn written_type_span(node: &Json) -> Option<&Json> {
+    node.get("typeSpan").or_else(|| node.get("span"))
 }
 
 /// An expression slot as the parser writes one.

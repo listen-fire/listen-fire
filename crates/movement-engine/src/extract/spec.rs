@@ -1,23 +1,21 @@
 //! A node declaration's extraction spec, as extraction.ts
 //! `buildDeclarationSpec` builds it per firing for the extraction call.
 //!
-//! A spec is RESOLVED: every field is typed (a primitive, a declared `type`,
-//! a type borrowed from a live instance schema, or untyped), every
-//! description is text, and `extends` is folded in. Each description is
+//! A spec is RESOLVED: every field is typed as the check typed it (the
+//! `resolvedType` stamp on the field, read by the file that declares it),
+//! every description is text, and `extends` is folded in. Each description is
 //! evaluated in the scope that wrote it (the declaring file, or the body that
-//! declared the shape), and each declared field reads its own file's
-//! `type`s. Nothing downstream reads the program's AST again.
+//! declared the shape). Nothing downstream reads the program's AST again.
 
 use std::future::Future;
 use std::pin::Pin;
 
-use movement_checker::types::position::{TypeName, borrowed_field_in, type_borrowed_by};
 use movement_parser::ast::{self, ExprSlot};
-use movement_parser::catalog::types::{Composite, FieldType, InstanceSchema, Scalar};
+use movement_parser::catalog::types::{Composite, FieldType, Scalar};
 use movement_parser::lowering::expression::{Expression, StaticValue};
 
 use crate::executor::join_all;
-use crate::program::{DeclaredShape, Declarations, DeclaringFile, FileDeclarations};
+use crate::program::{Checked, DeclaredShape, Declarations, DeclaringFile};
 
 /// The root node's name and words (extraction.ts `ROOT_EXTRACT_DESCRIPTION`).
 pub const ROOT_NAME: &str = "extract result";
@@ -76,14 +74,10 @@ impl ShapeLink {
     }
 }
 
-/// What only the firing knows: the live schemas a borrowed type resolves
-/// against, and what a description that interpolates evaluates to.
+/// What only the firing knows: what a description that interpolates
+/// evaluates to, and where a base is declared.
 pub trait Firing {
     type Error;
-
-    /// The live schema of the instance `name` binds in the firing scope
-    /// (run.ts `graphSchemaOf`): none for any other binding.
-    fn instance_schema(&self, name: &str) -> Option<&InstanceSchema>;
 
     /// A description that is not a plain literal, as text (run.ts
     /// `describeIn`: a value that is not a string is `String(value ?? '')`).
@@ -106,13 +100,8 @@ pub enum SpecError<E> {
 
 /// `buildDeclarationSpec`: a declaration as the single-stage spec its inline
 /// spelling builds, under the name `name` (the extraction call's form).
-pub async fn build_declaration_spec<F: Firing>(
-    name: &str,
-    shape: &ShapeLink,
-    declarations: &Declarations,
-    firing: &F,
-) -> Result<NodeSpec, SpecError<F::Error>> {
-    let builder = Builder { declarations, firing };
+pub async fn build_declaration_spec<F: Firing>(name: &str, shape: &ShapeLink, checked: &Checked, firing: &F) -> Result<NodeSpec, SpecError<F::Error>> {
+    let builder = Builder { checked, firing };
     let chain = builder.chain(shape.clone())?;
     Ok(builder.declaration(name, &chain).await?.into_spec())
 }
@@ -133,15 +122,16 @@ impl DeclaredNode {
     }
 }
 
-/// The scope one part of the tree reads: its words, and its `type`s.
+/// The scope one part of the tree reads: its words, and the file that
+/// wrote it, by which its fields' types were checked.
 #[derive(Clone)]
 struct Reading<'a> {
     words: WordsScope,
-    types: &'a FileDeclarations,
+    file: &'a DeclaringFile,
 }
 
 struct Builder<'a, F: Firing> {
-    declarations: &'a Declarations,
+    checked: &'a Checked,
     firing: &'a F,
 }
 
@@ -161,7 +151,7 @@ impl<'a, F: Firing> Builder<'a, F> {
                 chain.push(at);
                 return Ok(chain);
             };
-            let found = self.firing.base(&at, &base.name, self.declarations);
+            let found = self.firing.base(&at, &base.name, &self.checked.declarations);
             let next = found.ok_or_else(|| {
                 SpecError::Runtime(format!(
                     "'{}' extends '{}', which is not a node declaration in scope — the checker should have caught this",
@@ -182,14 +172,7 @@ impl<'a, F: Firing> Builder<'a, F> {
     {
         Box::pin(async move {
             let link = &chain[0];
-            let types = self.declarations.of_file(&link.file).ok_or_else(|| {
-                let path = match &link.file {
-                    DeclaringFile::Root => "the root file",
-                    DeclaringFile::Library(path) => path,
-                };
-                SpecError::Runtime(format!("the file \"{path}\" that declares '{}' is not linked", link.declaration.name))
-            })?;
-            let reading = Reading { words: link.words.clone(), types };
+            let reading = Reading { words: link.words.clone(), file: &link.file };
             let own = self.shape_node(name.to_string(), &link.declaration.root, reading).await?;
             let Some(rest) = chain.get(1..).filter(|rest| !rest.is_empty()) else { return Ok(own) };
             let base = self.declaration(name, rest).await?;
@@ -218,13 +201,10 @@ impl<'a, F: Firing> Builder<'a, F> {
                     .iter()
                     .map(|field| {
                         let reading = reading.clone();
+                        let node = &name;
                         async move {
-                            Ok(FieldSpec {
-                                name: field.name.clone(),
-                                type_: self.field_type(Some(&field.type_), &reading),
-                                description: self.describe_optional(field.description.as_ref(), &reading).await?,
-                                nullable: field.nullable == Some(true) || crate::listen_landing::through_aliases(&field.type_, |name| reading.types.aliases.get(name)).1,
-                            })
+                            let (type_, nullable) = self.field_type(node, field, &reading)?;
+                            Ok(FieldSpec { name: field.name.clone(), type_, description: self.describe_optional(field.description.as_ref(), &reading).await?, nullable })
                         }
                     })
                     .collect(),
@@ -268,21 +248,25 @@ impl<'a, F: Firing> Builder<'a, F> {
         }
     }
 
-    /// `resolveFieldType`: explicit annotations only — a primitive name, a
-    /// `type` the reading file declares, or `<instance>.<root>.<field>`
-    /// borrowed from the instance's live schema.
-    fn field_type(&self, written: Option<&str>, reading: &Reading<'_>) -> Option<FieldType> {
-        let written = written?;
-        if !written.contains('.') {
-            let options = |options: Vec<String>| FieldType::Composite(Composite::Enum { options, open: None });
-            return match crate::listen_landing::through_aliases(written, |name| reading.types.aliases.get(name)).0 {
-                Ok(named) => primitive(&named).or_else(|| reading.types.types.get(&named).cloned().map(options)),
-                Err(written) => Some(options(written)),
-            };
-        }
-        let segments: Vec<&str> = written.split('.').collect();
-        let [instance, root, field] = segments.as_slice() else { return None };
-        borrowable_field(self.firing.instance_schema(instance)?, root, field)
+    /// A field's type as the check resolved it, and whether it may be
+    /// absent. A check that hands none (a host's own check of an earlier
+    /// release) leaves a primitive its own name; any other type only the
+    /// check can resolve, so the extraction stops rather than run untyped.
+    fn field_type(&self, node: &str, field: &ast::ShapeField, reading: &Reading<'_>) -> Result<(Option<FieldType>, bool), SpecError<F::Error>> {
+        let resolved = match self.checked.resolved_type(reading.file, field.span) {
+            Some(resolved) => resolved,
+            None => Some(primitive(field.type_.trim()).ok_or_else(|| {
+                SpecError::Runtime(format!(
+                    "the field '{}' of '{node}' is typed <{}>, which only the check resolves, and the check handed the run no type for it — check the program again with this release",
+                    field.name,
+                    field.type_.trim()
+                ))
+            })?),
+        };
+        Ok(match resolved {
+            Some(FieldType::Composite(Composite::MaybeAbsent { of })) => (Some(*of), true),
+            resolved => (resolved, field.nullable == Some(true)),
+        })
     }
 }
 
@@ -307,19 +291,6 @@ fn primitive(name: &str) -> Option<FieldType> {
     Some(FieldType::Scalar(scalar))
 }
 
-/// `resolveBorrowedField`: the root's writable field, else the position's
-/// property of that name (writable wins: select options live there), an
-/// update's write shape counting as the root's. The written root is program
-/// text, read by the rule the check reads a borrowed type's hop by
-/// (`type_borrowed_by`): the name a type shows, else a root collection's
-/// name for the record it holds, else a type only written to.
-pub fn borrowable_field(schema: &InstanceSchema, root: &str, field: &str) -> Option<FieldType> {
-    // The check refuses a root that stands for no one type; a run handed one
-    // anyway finds no field.
-    let TypeName::Stands(key) = type_borrowed_by(schema, root) else { return None };
-    borrowed_field_in(schema, &key, field).cloned()
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -332,10 +303,6 @@ mod tests {
     impl Firing for NoFiring {
         type Error = ();
 
-        fn instance_schema(&self, _name: &str) -> Option<&InstanceSchema> {
-            None
-        }
-
         async fn describe(&self, _slot: &ExprSlot, _scope: &WordsScope) -> Result<String, ()> {
             Ok(String::new())
         }
@@ -343,11 +310,15 @@ mod tests {
 
     const SOURCE: &str = "type Nails = <\"6\\\" nails\" | \"B\">\nnode Pick: \"a pick\" {\n  Kind: <Nails> \"which\"\n}\n";
 
+    fn spec_of(checked: &Checked, name: &str) -> Result<NodeSpec, SpecError<()>> {
+        let shape = checked.declarations.root.shapes.get(name).unwrap();
+        crate::executor::ready(build_declaration_spec(name, &ShapeLink::declared(shape), checked, &NoFiring))
+    }
+
     #[test]
     fn a_choice_holding_a_quote_is_offered_and_matched_as_the_value() {
-        let checked = crate::program::join_check(crate::program::parse(SOURCE).unwrap(), &json!({ "diagnostics": [], "stamps": [] })).unwrap();
-        let shape = checked.declarations.root.shapes.get("Pick").unwrap();
-        let spec = crate::executor::ready(build_declaration_spec("Pick", &ShapeLink::declared(shape), &checked.declarations, &NoFiring)).unwrap();
+        let checked = crate::written_types_tests::checked(SOURCE).unwrap();
+        let spec = spec_of(&checked, "Pick").unwrap();
         let Some(FieldType::Composite(Composite::Enum { options, .. })) = &spec.stages[0].fields[0].type_ else { panic!("{spec:?}") };
         assert_eq!(options, &["6\" nails".to_string(), "B".to_string()]);
         // The model answers with the choice it was offered.
@@ -359,42 +330,21 @@ mod tests {
         assert!(format!("{:?}", read.value).contains("6\\\" nails"), "{:?}", read.value);
     }
 
-    /// The run reads a borrowed type's hop as the check does: a type's
-    /// shown name, a type only written to, or a root collection's name for
-    /// the record it holds; the write shape's field winning.
-    /// The rows are the checker's (`a_borrowed_field_has_the_type_the_run_reads_it_as`),
-    /// each a hop's name, a field and what the field is, text or a choice of
-    /// the options listed; a field of a union, which no check lends, is none.
+    /// A check that hands the run no type (a host's own check of an earlier
+    /// release): a primitive is its own name, and any other type, which only
+    /// the check resolves, stops the extraction naming the field rather than
+    /// run it untyped.
     #[test]
-    fn a_borrowed_field_is_read_off_the_type_its_hop_names_as_the_check_reads_it() {
-        let root = |fields: serde_json::Value| json!({ "fields": fields, "requiredFields": [], "resultShape": { "externalId": "text" } });
-        let schema: InstanceSchema = serde_json::from_value(json!({
-            "positions": {
-                "Base": { "properties": { "Name": "text" }, "edges": {} },
-                "tblB": {
-                    "properties": { "Stage": { "kind": "enum", "options": ["Won", "Lost"] }, "Tier": { "kind": "enum", "options": ["A", "B"] } },
-                    "edges": {},
-                    "displayName": "Deals"
-                }
-            },
-            "collections": { "Bases": { "target": "Base" } },
-            "unions": { "Party": ["Base", "tblB"] },
-            "writableRoots": { "tblB": root(json!({ "Stage": "text", "Note": "text" })), "Ops": root(json!({ "Note": "text" })) }
-        }))
-        .unwrap();
-        let text = Some(FieldType::Scalar(Scalar::Text));
-        let choice = |options: [&str; 2]| Some(FieldType::Composite(Composite::Enum { options: options.map(String::from).to_vec(), open: None }));
-        let rows = [
-            ("Bases", "Name", text.clone()),
-            ("Deals", "Stage", text.clone()),
-            ("Deals", "Tier", choice(["A", "B"])),
-            ("Deals", "Note", text.clone()),
-            ("Ops", "Note", text),
-            ("Bases", "Nope", None),
-            ("Party", "Name", None),
-        ];
-        for (hop, field, expected) in rows {
-            assert_eq!(borrowable_field(&schema, hop, field), expected, "{hop}.{field}");
-        }
+    fn with_no_type_from_the_check_a_primitive_is_read_by_its_name_and_any_other_stops_naming_the_field() {
+        let unchecked = |source: &str| crate::program::join_check(crate::program::parse(source).unwrap(), &json!({ "diagnostics": [], "stamps": [] })).unwrap();
+        let spec = spec_of(&unchecked("node Pick {\n  Note: <text | null>\n}\n"), "Pick").unwrap();
+        assert_eq!((spec.stages[0].fields[0].type_.clone(), spec.stages[0].fields[0].nullable), (Some(FieldType::Scalar(Scalar::Text)), true));
+        let stopped = spec_of(&unchecked(SOURCE), "Pick").unwrap_err();
+        assert_eq!(
+            stopped,
+            SpecError::Runtime(
+                "the field 'Kind' of 'Pick' is typed <Nails>, which only the check resolves, and the check handed the run no type for it — check the program again with this release".into()
+            )
+        );
     }
 }

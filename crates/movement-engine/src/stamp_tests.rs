@@ -359,14 +359,27 @@ fn a_collection_names_its_target_before_a_type_that_shows_its_name() {
     assert_eq!(created, [&json!("tblB"), &json!("note")], "{}", ran.done);
 }
 
+/// The real checker's stamps on `source` against `catalog`, handed to a run
+/// as its host's check.
+pub(super) fn checked_stamps(catalog: &Json, source: &str) -> Vec<Json> {
+    let program = crate::program::parse(source).unwrap().program;
+    let snapshot = serde_json::from_value(catalog.clone()).unwrap();
+    let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
+    movement_checker::answer::check_answer(&program, &snapshot, options).stamps
+}
+
 /// A field's type borrowed by its path names the type by the name it shows,
 /// as the check reads it: `<crm0-[:Deals]->.Stage>` is `tblA`'s `Stage`,
-/// since `tblA` shows `Deals`, and its members are found at run.
+/// since `tblA` shows `Deals`, and the run lists the members the check
+/// typed it with.
 #[test]
 fn a_field_type_borrowed_by_path_is_found_by_the_name_its_type_shows() {
     let (key, mut position) = deals("tblA", Some("Deals"));
     position["properties"]["Stage"] = json!({ "kind": "enum", "options": ["Seed", "Series A"] });
-    let ran = run(&catalog(&[(key, position)], "tblA"), "tblA", "  stages = members(<crm0-[:Deals]->.Stage>)\n  write c-[:Notes]-> { Text: Text.join(stages, \", \") }\n", None);
+    let catalog = catalog(&[(key, position)], "tblA");
+    let body = "  stages = members(<crm0-[:Deals]->.Stage>)\n  write c-[:Notes]-> { Text: Text.join(stages, \", \") }\n";
+    let stamps = checked_stamps(&catalog, &program_source("", body));
+    let ran = run_given(&catalog, "tblA", body, Given { stamps, ..Given::default() });
     assert!(ran.completed(), "{}", ran.done);
     assert_eq!(ran.sent("createRecord")[0]["fields"]["Text"], json!("Seed, Series A"), "{}", ran.done);
 }
