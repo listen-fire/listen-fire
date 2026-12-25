@@ -8,8 +8,10 @@
 //! same stage: a check of one arrival's record at the moment it lands, not a
 //! static check of the program. The checker has typed the movement against
 //! the same node, so a landing that fits is what the movement reads; one that
-//! does not runs nothing. It reads only the program's node, enum and import
-//! statements.
+//! does not runs nothing. It reads the program's node, enum and import
+//! statements, and each field by the type the check resolved for it where
+//! the check is handed (PayloadScope); handed none, a field only a catalog
+//! types stops the read.
 
 use std::collections::HashMap;
 
@@ -132,10 +134,52 @@ impl Owner<'_, '_> {
             let (typed, absent) = checked.field_type(&self.file, self.node, field)?;
             return Ok((typed.as_ref().map_or(ValueKind::Any, ValueKind::of_type), absent));
         }
-        let (named, absent) = through_aliases(&field.type_, |name| self.scope.alias(name));
-        let kind = named.map_or_else(ValueKind::OneOf, |name| ValueKind::of(&name, &self.scope.enums));
+        let Some((kind, absent)) = source_kind(&field.type_, self.scope) else {
+            return Err(format!(
+                "the field '{}' of '{}' has a type only the check resolves, and the program was read without the check's types — save it again under this release so its types are kept",
+                field.name, self.node
+            ));
+        };
         Ok((kind, absent || field.nullable == Some(true)))
     }
+}
+
+/// What JSON a node field's written type takes as the source alone decides
+/// it, its `type`s followed, and whether one of them says the value may be
+/// absent (`type Score = <number | null>`). None where only a catalog
+/// decides it: a borrowed field, in place or by a `type`, or a system's
+/// record.
+fn source_kind(written: &str, scope: &FileScope<'_>) -> Option<(ValueKind, bool)> {
+    fn value(written: &ValueType, absent: bool, scope: &FileScope<'_>, depth: usize) -> Option<(ValueKind, bool)> {
+        match written {
+            ValueType::Name { name, .. } => named(name, absent, scope, depth),
+            ValueType::Nullable { of, .. } => value(of, true, scope, depth),
+            ValueType::Choices { options, .. } => Some((ValueKind::OneOf(options.clone()), absent)),
+            // A list, a record, a closure or a brand: no field takes one (the checker refuses it).
+            ValueType::List { .. } | ValueType::Record { .. } | ValueType::Closure { .. } | ValueType::Branded { .. } => Some((ValueKind::Any, absent)),
+            ValueType::RecordOf { .. } => None,
+        }
+    }
+    fn named(name: &str, absent: bool, scope: &FileScope<'_>, depth: usize) -> Option<(ValueKind, bool)> {
+        let name = name.trim().trim_matches('`');
+        if movement_checker::families::nodes::is_borrowed_type(name) {
+            return None;
+        }
+        match scope.alias(name).filter(|_| depth < ALIAS_CHAIN_LIMIT) {
+            Some(ParamTypeRef::Name(reference)) if reference.hops_raw.is_none() && reference.field.is_none() && reference.position.is_none() => {
+                named(&reference.graph, absent || reference.nullable == Some(true), scope, depth + 1)
+            }
+            Some(ParamTypeRef::Value(written)) => value(written, absent, scope, depth + 1),
+            // A union of names the file declares: any value, as before.
+            Some(ParamTypeRef::Union(union)) if union.members.iter().all(|member| member.hops_raw.is_none() && member.field.is_none() && member.position.is_none()) => {
+                Some((ValueKind::Any, absent))
+            }
+            // A walk, an address, a borrowed field, a union with a system's record.
+            Some(ParamTypeRef::Name(_) | ParamTypeRef::Union(_)) => None,
+            None => Some((ValueKind::of(name, &scope.enums), absent)),
+        }
+    }
+    named(written, false, scope, 0)
 }
 
 impl PayloadNode {
@@ -176,31 +220,6 @@ impl PayloadNode {
             }
         }
     }
-}
-
-/// What a node field's type names once its aliases are followed: a name (a
-/// primitive's or an option set's) or the options an alias writes, and
-/// whether an alias says the value may be absent (`type Score = <number | null>`).
-pub(crate) fn through_aliases<'p>(written: &str, alias: impl Fn(&str) -> Option<&'p ParamTypeRef>) -> (Result<String, Vec<String>>, bool) {
-    fn value<'p>(written: &ValueType, absent: bool, alias: &dyn Fn(&str) -> Option<&'p ParamTypeRef>, depth: usize) -> (Result<String, Vec<String>>, bool) {
-        match written {
-            ValueType::Name { name, .. } => named(name, absent, alias, depth),
-            ValueType::Nullable { of, .. } => value(of, true, alias, depth),
-            ValueType::Choices { options, .. } => (Err(options.clone()), absent),
-            // A list, a record, a closure or a brand: no field takes one (the checker refuses it).
-            ValueType::List { .. } | ValueType::Record { .. } | ValueType::Closure { .. } | ValueType::Branded { .. } | ValueType::RecordOf { .. } => (Ok(String::new()), absent),
-        }
-    }
-    fn named<'p>(name: &str, absent: bool, alias: &dyn Fn(&str) -> Option<&'p ParamTypeRef>, depth: usize) -> (Result<String, Vec<String>>, bool) {
-        let name = name.trim().trim_matches('`');
-        match alias(name).filter(|_| depth < ALIAS_CHAIN_LIMIT) {
-            Some(ParamTypeRef::Name(reference)) if reference.hops_raw.is_none() && reference.field.is_none() => named(&reference.graph, absent || reference.nullable == Some(true), alias, depth + 1),
-            Some(ParamTypeRef::Value(written)) => value(written, absent, alias, depth + 1),
-            Some(_) => (Ok(String::new()), absent),
-            None => (Ok(name.to_string()), absent),
-        }
-    }
-    named(written, false, &alias, 0)
 }
 
 /// What one file declares for reading a stated node: its nodes, its enums,
@@ -316,19 +335,36 @@ impl DeclaredPayload {
     }
 }
 
-/// `node` as the single file `source` declares it (an embedded host's
-/// program imports from no other file). Err for a source that does not
-/// parse or declares no such node.
-pub fn landing_node(source: &str, node: &str) -> Result<DeclaredPayload, String> {
-    let program = movement_parser::stmt::parse_program(source, false).map_err(|e| format!("the source does not parse: {}", e.message))?;
-    let reading = PayloadScope { scope: &FileScope::of(&program), scopes: &HashMap::new(), types: None };
-    DeclaredPayload::of(node, &reading)?.ok_or_else(|| format!("the source declares no node {node}"))
+/// A node a listen states, as a host that keeps no catalog asks for it: the
+/// single file that declares it (an embedded host's program imports from no
+/// other file), and the check's `resolvedType` stamps of that file as its
+/// answer gave them, which the host kept when it saved the program; none for
+/// a program saved without them.
+pub struct Stated<'s> {
+    pub source: &'s str,
+    pub node: &'s str,
+    pub types: Option<&'s Json>,
 }
 
-/// `node` as the single file `source` declares it (`landing_node`), and what
-/// of `landing` does not fit it.
-pub fn landing_misfits(source: &str, node: &str, landing: &Json) -> Result<(DeclaredPayload, Vec<String>), String> {
-    let declared = landing_node(source, node)?;
+/// The node `stated` names, each field typed by the types handed with it,
+/// else as the source alone decides it. Err for a source that does not
+/// parse, types that do not fit it, no such node, or, handed no types, a
+/// field only the check types.
+pub fn landing_node(stated: &Stated<'_>) -> Result<DeclaredPayload, String> {
+    let program = movement_parser::stmt::parse_program(stated.source, false).map_err(|e| format!("the source does not parse: {}", e.message))?;
+    let file = crate::program::File::of_parse(stated.source, program);
+    let checked = match stated.types {
+        Some(types) => Some(crate::program::join_check(file.clone(), &serde_json::json!({ "diagnostics": [], "stamps": types })).map_err(|e| format!("the types handed with the source do not fit it: {e}"))?),
+        None => None,
+    };
+    let reading = PayloadScope { scope: &FileScope::of(&file.program), scopes: &HashMap::new(), types: checked.as_ref() };
+    DeclaredPayload::of(stated.node, &reading)?.ok_or_else(|| format!("the source declares no node {}", stated.node))
+}
+
+/// The node `stated` names (`landing_node`), and what of `landing` does not
+/// fit it.
+pub fn landing_misfits(stated: &Stated<'_>, landing: &Json) -> Result<(DeclaredPayload, Vec<String>), String> {
+    let declared = landing_node(stated)?;
     let misfits = declared.misfits(landing);
     Ok((declared, misfits))
 }
@@ -342,6 +378,11 @@ mod tests {
     /// The cases both hosts' checks are held to.
     const CASES: &str = include_str!("../../../packages/engine-contracts/conformance/listen-landings.json");
 
+    /// `node` as `source` declares it, handed no check's types.
+    fn untyped<'s>(source: &'s str, node: &'s str) -> Stated<'s> {
+        Stated { source, node, types: None }
+    }
+
     #[test]
     fn landing_misfits_matches_the_shared_table_of_cases() {
         let table: Json = serde_json::from_str(CASES).unwrap();
@@ -350,7 +391,7 @@ mod tests {
         for case in cases {
             let name = case["case"].as_str().unwrap();
             let source = table["sources"][case["source"].as_str().unwrap()].as_str().unwrap_or_else(|| panic!("{name}: no such source"));
-            let (declared, misfits) = landing_misfits(source, case["node"].as_str().unwrap(), &case["landing"]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let (declared, misfits) = landing_misfits(&untyped(source, case["node"].as_str().unwrap()), &case["landing"]).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert_eq!(json!({ "node": declared.name, "misfits": misfits }), json!({ "node": case["named"], "misfits": case["misfits"] }), "{name}");
         }
     }
@@ -385,28 +426,24 @@ mod tests {
         let prelude = "type Kind = <\"A\" | \"B\">\ntype T = <text>\ntype S = <pipeline-[:Deals]->.Stage>\n\
             type A = <pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->.Stage>\ntype SS = <S>\ntype K2 = <Kind>\n\
             type N = <pipeline-[:Deals]->.Stage | null>\nnode Note {\n  Text: <text>\n}\n";
-        let stops = |written: &str| {
-            Err(format!(
-                "the field 'Stage' of 'Found' is typed <{written}>, which only the check resolves, and the program was read without the check's types — save it again under this release so its types are kept"
-            ))
-        };
+        let stops = || Err("the field 'Stage' of 'Found' has a type only the check resolves, and the program was read without the check's types — save it again under this release so its types are kept".to_string());
         // (form, the landing's kind and whether it may be absent, or why the read stops)
         let rows: [(&str, Result<(&str, bool), String>); 12] = [
             ("text", Ok(("text", false))),
             ("Kind", Ok(("one of \"A\", \"B\"", false))),
             ("Note", Ok(("any value", false))),
-            ("pipeline-[:Deals]->.Stage", stops("pipeline-[:Deals]->.Stage")),
+            ("pipeline-[:Deals]->.Stage", stops()),
             ("T", Ok(("text", false))),
-            ("S", stops("S")),
-            ("A", stops("A")),
-            ("SS", stops("SS")),
+            ("S", stops()),
+            ("A", stops()),
+            ("SS", stops()),
             ("K2", Ok(("one of \"A\", \"B\"", false))),
             ("text | null", Ok(("text", true))),
-            ("S | null", stops("S")),
-            ("N", stops("N")),
+            ("S | null", stops()),
+            ("N", stops()),
         ];
         for (written, read) in rows {
-            let declared = landing_node(&format!("{prelude}node Found {{\n  Stage: <{written}>\n}}\n"), "Found");
+            let declared = landing_node(&untyped(&format!("{prelude}node Found {{\n  Stage: <{written}>\n}}\n"), "Found"));
             let landed = declared.map(|declared| (declared.node.fields[0].kind.describe(), declared.node.fields[0].nullable));
             assert_eq!(landed, read.map(|(kind, absent)| (kind.to_string(), absent)), "<{written}>");
         }
@@ -416,15 +453,15 @@ mod tests {
     #[test]
     fn an_alias_of_a_node_is_the_node_a_landing_is_read_as() {
         let source = "node Deal {\n  name: <text>\n}\ntype Dl = <Deal>\ntype Dl2 = <Dl>\ntype N = <number>\n";
-        let (named, aliased) = (landing_misfits(source, "Deal", &json!({ "name": 1 })).unwrap(), landing_misfits(source, "Dl2", &json!({ "name": 1 })).unwrap());
+        let (named, aliased) = (landing_misfits(&untyped(source, "Deal"), &json!({ "name": 1 })).unwrap(), landing_misfits(&untyped(source, "Dl2"), &json!({ "name": 1 })).unwrap());
         assert_eq!(aliased.1, named.1);
         assert_eq!(aliased.1, ["`name` is a number, not text"]);
-        assert!(landing_misfits(source, "N", &json!({})).unwrap_err().contains("no node"), "an alias of what is no node names none");
+        assert!(landing_misfits(&untyped(source, "N"), &json!({})).unwrap_err().contains("no node"), "an alias of what is no node names none");
     }
 
     #[test]
     fn a_source_that_does_not_parse_or_declares_no_such_node_is_refused() {
-        assert!(landing_misfits("node {", "Payment", &json!({})).unwrap_err().starts_with("the source does not parse: "));
-        assert_eq!(landing_misfits("node Charge {\n  id: <text>\n}\n", "Payment", &json!({})).unwrap_err(), "the source declares no node Payment");
+        assert!(landing_misfits(&untyped("node {", "Payment"), &json!({})).unwrap_err().starts_with("the source does not parse: "));
+        assert_eq!(landing_misfits(&untyped("node Charge {\n  id: <text>\n}\n", "Payment"), &json!({})).unwrap_err(), "the source declares no node Payment");
     }
 }

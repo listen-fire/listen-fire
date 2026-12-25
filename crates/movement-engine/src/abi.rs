@@ -394,7 +394,8 @@ fn declared_json(input: &str) -> Result<serde_json::Value, serde_json::Value> {
         node: String,
     }
     let asked: Node = serde_json::from_str(input).map_err(|e| json!({ "message": format!("landing_node's input is not a source and a node: {e}") }))?;
-    let declared = crate::listen_landing::landing_node(&asked.source, &asked.node).map_err(|message| json!({ "message": format!("landing_node: {message}") }))?;
+    let stated = crate::listen_landing::Stated { source: &asked.source, node: &asked.node, types: None };
+    let declared = crate::listen_landing::landing_node(&stated).map_err(|message| json!({ "message": format!("landing_node: {message}") }))?;
     Ok(json!({ "declared": serde_json::to_value(declared).expect("a declared node is always JSON") }))
 }
 
@@ -444,7 +445,8 @@ fn misfits_json(input: &str) -> Result<serde_json::Value, serde_json::Value> {
     let (declared, landing) = match serde_json::from_str(input).map_err(refused)? {
         Landing::Declared(Declared { declared, landing }) => (declared, landing),
         Landing::Written(Written { source, node, landing }) => {
-            (crate::listen_landing::landing_node(&source, &node).map_err(|message| json!({ "message": format!("landing_misfits: {message}") }))?, landing)
+            let stated = crate::listen_landing::Stated { source: &source, node: &node, types: None };
+            (crate::listen_landing::landing_node(&stated).map_err(|message| json!({ "message": format!("landing_misfits: {message}") }))?, landing)
         }
     };
     let misfits = declared.misfits(&landing);
