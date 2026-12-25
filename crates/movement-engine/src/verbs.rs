@@ -477,7 +477,7 @@ impl Run<'_> {
         }
         if let Some(declared) = declared
             && declared.polymorphic != Some(true)
-            && declared.target != crate::stamp::stamp_key(graph.schema.as_ref(), &to.target_type).map_err(thrown)?
+            && !crate::is_test::is_of(graph.schema.as_ref(), &declared.target, &crate::stamp::stamp_key(graph.schema.as_ref(), &to.target_type).map_err(thrown)?)
         {
             return Err(thrown(Failure::engine(
                 "MOVENG_RUNTIME",

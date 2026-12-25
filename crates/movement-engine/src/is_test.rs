@@ -347,8 +347,9 @@ fn written_key(schema: Option<&InstanceSchema>, written: &str, graph: &str, read
 
 /// Is a record of the type keyed `record` one of what `written` names? A
 /// union is every type it lists, a union's union through the closure, since
-/// no record's stamp is a union's key.
-fn is_of(schema: Option<&InstanceSchema>, written: &str, record: &str) -> bool {
+/// no record's stamp is a union's key. A type test and a link both ask it:
+/// the engine holds one answer to "is this record of this type".
+pub(crate) fn is_of(schema: Option<&InstanceSchema>, written: &str, record: &str) -> bool {
     let unions = schema.and_then(|schema| schema.unions.as_ref());
     let mut pending = vec![written];
     let mut seen = std::collections::HashSet::new();
