@@ -1033,11 +1033,14 @@ impl Checker<'_> {
         }
     }
 
-    /// `handleOfVariant`: the handle stands on the variant's own type.
+    /// `handleOfVariant`: the handle stands on the variant's own type, where
+    /// a program may name it (`named_position`): one only a record field
+    /// holds leaves it on the written type, as 0.18.1, which held no such
+    /// type, did.
     fn handle_of_variant(&self, handle: Option<Position>, variant: &WritableRootSchema) -> Option<Position> {
         let Some(Position::Handle(mut handle)) = handle else { return handle };
         if let Some(position) = &variant.position
-            && handle.instance.schema.positions.contains_key(position)
+            && crate::types::position::named_position(&handle.instance.schema, position).is_some()
         {
             handle.position = Some(position.clone());
         }
@@ -1115,8 +1118,9 @@ impl Checker<'_> {
                 continue;
             };
             let key = generic_landing_key(&edge_schema.target, &values);
+            // A landing only a record field holds is no type a program names.
             if let Some(landed) = handle_position.instance.schema.generic_landings.as_ref().and_then(|g| g.get(&key))
-                && handle_position.instance.schema.positions.contains_key(landed)
+                && crate::types::position::named_position(&handle_position.instance.schema, landed).is_some()
             {
                 landings.insert(edge_name.clone(), landed.clone());
             }

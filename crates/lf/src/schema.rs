@@ -13,7 +13,7 @@ use indexmap::{IndexMap, IndexSet};
 use movement_checker::types::position::{TypeName, type_name_among};
 use movement_parser::catalog::helpers::{union_display, union_key};
 use movement_parser::util::js::cmp_utf16;
-use movement_parser::catalog::types::{Composite, FieldType, JsMap, KeyOp, RefusalSchema, Scalar, SettingsBecome};
+use movement_parser::catalog::types::{Composite, FieldType, JsMap, KeyOp, PositionSchema, RefusalSchema, Scalar, SettingsBecome};
 
 use crate::json::{Js, Obj};
 use crate::obj;
@@ -743,7 +743,13 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
                     },
                 };
                 let mut variant = merge_variant_shape(&base, shape_by_name.get(&variant_type_name));
-                if positions.contains_key(&variant_type_name) {
+                // The variant's handle stands on its type only where a program
+                // may name it: a type only a record field holds gives the
+                // write no position, as 0.18.1, which held no such type, gave none.
+                let named = positions
+                    .get(&variant_type_name)
+                    .is_some_and(|position| movement_parser::catalog::types::read_catalog::<PositionSchema>(&position.to_json()).is_ok_and(|p| p.named_by_programs()));
+                if named {
                     variant.insert("position".into(), Js::str(&variant_type_name));
                 }
                 variants.insert(literal.clone(), Js::from(variant));
