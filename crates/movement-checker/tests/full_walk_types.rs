@@ -885,6 +885,11 @@ fn an_is_test_of_an_alias_of_a_borrowed_field_says_one_refusal_whatever_the_reco
     }
     let refused = tested("pipeline-[:Nope]->.Stage");
     assert_eq!(codes(&refused), ["MOV_BORROW_UNKNOWN_ROOT"], "{refused:#?}");
+    // The record types clean and the borrow's field step refuses: still one refusal, at the alias.
+    let no_field = tested("pipeline-[:Deals]->.Nope");
+    assert_eq!(codes(&no_field), ["MOV_BORROW_UNKNOWN_FIELD"], "{no_field:#?}");
+    let several = checked_against(&parties(), CRM_PRELUDE, "type A = <crm-[:Party]->.Tier>\nfunction f(x: <crm-[:Company]->>) {\n  if (x is <A>) {\n    return 1\n  }\n  return 2\n}\n");
+    assert_eq!(codes(&several), ["MOV_BORROW_UNKNOWN_ROOT"], "{several:#?}");
 }
 
 /// A WHERE reads a record, and a type only written to has no field a program
