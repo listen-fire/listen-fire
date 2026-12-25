@@ -36,7 +36,7 @@ pub struct IsType {
     pub hops_raw: Option<String>,
 }
 
-const IS_EXPECTS: &str = "IS expects a position type in angle brackets like <graph> or <graph-[:position]->>";
+const IS_EXPECTS: &str = "IS expects a position type in angle brackets like <graph> or <graph-[:…]->>";
 
 impl IsType {
     /// The test `type Co = <c-[:Companies]->>` stands for in `x IS <Co>`:

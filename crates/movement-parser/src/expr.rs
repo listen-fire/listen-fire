@@ -478,7 +478,7 @@ impl<'a> ExpressionParser<'a> {
         if rhs.first() != Some(&unit('<')) {
             return fail(
                 format!(
-                    "IS expects a position type in angle brackets like <graph> or <graph-[:position]->>, got \"{rhs_text}\""
+                    "IS expects a position type in angle brackets like <graph> or <graph-[:…]->>, got \"{rhs_text}\""
                 ),
                 at,
             );
