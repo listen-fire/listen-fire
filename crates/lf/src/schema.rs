@@ -11,7 +11,8 @@ use std::collections::{HashMap, HashSet};
 
 use indexmap::{IndexMap, IndexSet};
 use movement_checker::types::position::{TypeName, type_name_among};
-use movement_parser::catalog::helpers::{union_display, union_key, union_variants};
+use movement_parser::catalog::helpers::{union_display, union_key};
+use movement_parser::util::js::cmp_utf16;
 use movement_parser::catalog::types::{Composite, FieldType, JsMap, KeyOp, RefusalSchema, Scalar, SettingsBecome};
 
 use crate::json::{Js, Obj};
@@ -80,6 +81,17 @@ pub fn reference_target_type_ids(reference: &Js) -> Vec<String> {
         None => vec![key(reference.get("targetTypeId"))],
         Some(ids) => items(Some(ids)).iter().map(|i| key(Some(i))).collect::<IndexSet<_>>().into_iter().collect(),
     }
+}
+
+/// A union's members in the one order a listen over it plans its members
+/// in, names itself by, and keeps and reads each member's heads by
+/// (crate::resolve): by the names they show, as 0.18.1 placed them. Two
+/// members showing one name were one type on 0.18.1, which so gave them no
+/// order; their keys break the tie.
+fn in_shown_order(type_ids: &[String], shown: impl Fn(&str) -> String) -> Vec<String> {
+    let mut members: Vec<(String, &String)> = type_ids.iter().map(|id| (shown(id), id)).collect();
+    members.sort_by(|(a_shown, a), (b_shown, b)| cmp_utf16(a_shown, b_shown).then_with(|| cmp_utf16(a, b)));
+    members.into_iter().map(|(_, id)| id.clone()).collect()
 }
 
 fn is_artificial_edge(edge: &str) -> bool {
@@ -537,7 +549,7 @@ pub fn instance_schema_from_descriptors(input: &ProjectionInput) -> Projection {
             let polymorphic = target_ids.len() > 1;
             let target = if polymorphic { Some(union_key(&target_ids)) } else { target_ids.first().cloned() };
             if polymorphic && let Some(target) = &target {
-                unions.insert(target.clone(), Js::strings(union_variants(&target_ids)));
+                unions.insert(target.clone(), Js::strings(in_shown_order(&target_ids, |id| display_of(id).unwrap_or_else(|| id.to_string()))));
                 let target_names: Vec<String> = target_ids.iter().map(|id| display_of(id).unwrap_or_else(|| id.clone())).collect();
                 union_display_names.insert(target.clone(), Js::str(union_display(&target_names)));
             }

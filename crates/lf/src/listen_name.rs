@@ -13,20 +13,18 @@
 //! shows a name the walk lands on (a copied base) leaves every listen's
 //! name, and so its state, as it was.
 
-use std::cmp::Ordering;
-
 use movement_checker::types::position::shown_name;
 use movement_parser::catalog::helpers::union_key;
 use movement_parser::catalog::types::InstanceSchema;
 use movement_parser::listen_plan::PlanHop;
-use movement_parser::util::js::cmp_utf16;
 
 use crate::routing::Listen;
 
 /// The name `listen` is known by: its plan with each type written as the
 /// author writes it (a narrowed member by its type's name and the member's
-/// label, a union by the names its members show), and a union's members in
-/// the order those names sort in, as 0.18.1 listed them.
+/// label, a union by the names its members show). A union's members are in
+/// the plan already in the order of the names they show, as 0.18.1 listed
+/// them (crate::schema `in_shown_order`).
 pub fn of(listen: &Listen) -> String {
     // The check plans a listen against its connection's schema, so a planned
     // listen always has one; a listen built without one names no type.
@@ -35,7 +33,6 @@ pub fn of(listen: &Listen) -> String {
     for hop in plan.hops.iter_mut().chain(plan.members.iter_mut().flat_map(|member| member.hops.iter_mut())) {
         written(schema, hop);
     }
-    plan.members.sort_by(|a, b| a.hops.iter().zip(&b.hops).map(|(x, y)| cmp_utf16(&x.to, &y.to)).find(|order| order.is_ne()).unwrap_or(Ordering::Equal));
     listen.named_by(&plan)
 }
 
