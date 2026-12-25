@@ -53,6 +53,19 @@ fn a_borrowed_field_type_takes_a_walk() {
     assert_eq!((pinned["type"]["hopsRaw"].as_str(), pinned["type"]["field"].as_str()), (Some("-[d:Deals WHERE d.Stage == \"Won\"]->"), Some("Amount")), "{pinned}");
 }
 
+/// A borrowed type names one field, written right after its address: no
+/// name after the dot, a space on either side of the dot and a field of a
+/// field are each refused.
+#[test]
+fn a_borrowed_field_type_names_one_field_right_after_its_address() {
+    let refused = |written: &str| movement_parser::stmt::parse_program(&format!("s: <{written}> = \"1\"\n"), false).map(|_| ()).unwrap_err().message;
+    for written in ["pipeline-[:Deals]->.", "pipeline-[:Deals]-> .Amount", "pipeline-[:Deals]->. Amount"] {
+        refused(written);
+    }
+    let nested = refused("pipeline-[:Deals]->.Amount.Sub");
+    assert!(nested.starts_with("Expected '>' to close the type"), "{nested}");
+}
+
 #[test]
 fn a_typed_variable_inside_a_body_and_a_type_with_no_value() {
     let program = movement_parser::stmt::parse_program("function f() {\n  s: <text> = \"a\"\n  return s\n}", false).expect("parses");
