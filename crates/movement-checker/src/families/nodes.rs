@@ -160,16 +160,27 @@ fn written_walk(reference: &TypeRef) -> String {
     format!("{}{}", reference.graph, reference.hops_raw.as_deref().unwrap_or_default())
 }
 
-/// A borrowed type's field, read off the record its address names by one
-/// rule however the address is written: the record's read fields and its
-/// write shape's together, the write shape's winning where both have the
-/// field, so a type only written to lends its write shape's alone. A record
-/// of several types lends a field they all have. `Err` lists the fields
-/// there are.
-fn borrowed_field_of(landed: &Position, field: &str) -> Result<NamedType, Vec<String>> {
-    let Position::Position(record) = landed else {
-        let ty = crate::types::position::lookup_property_type(Some(landed), field).ok_or_else(Vec::new)?;
-        return Ok(NamedType { schema: ty.to_schema(), held_in: held_in(&ty), ty });
+/// A borrowed type's field, read off the one record type its address names
+/// by one rule however the address is written (`borrowed_field_in`): the
+/// write shape's field wins where both have it, so a type only written to
+/// lends its write shape's alone. An address that lands on several types is
+/// refused, as one that lands on none is.
+fn borrowed_field_of(landed: &Position, address: &str, field: &str) -> Result<NamedType, TypeNameRefusal> {
+    let record = match landed {
+        Position::Position(record) => record,
+        Position::MaybeEmpty(of) => return borrowed_field_of(of, address, field),
+        Position::Union(_) | Position::OneOf(_) => {
+            return Err(TypeNameRefusal::Report(
+                codes::BORROW_UNKNOWN_ROOT,
+                format!("'{address}' names several types ({}) — a borrowed type reads a field of one record type: borrow from one of them, naming it", record_types_of(landed).join(", ")),
+            ));
+        }
+        Position::Meta { .. } | Position::Handle(_) | Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => {
+            return Err(TypeNameRefusal::Report(
+                codes::BORROW_UNKNOWN_ROOT,
+                format!("'{address}' lands on {} — a borrowed type reads a field of one record type", crate::types::position::describe_position(landed)),
+            ));
+        }
     };
     let schema = &record.instance.schema;
     let key = record.position.as_str();
@@ -183,12 +194,25 @@ fn borrowed_field_of(landed: &Position, field: &str) -> Result<NamedType, Vec<St
                 has.push(name.clone());
             }
         }
-        return Err(has);
+        return Err(unknown_borrowed_field(address, field, &has));
     };
     let read_only = written.is_none_or(|fields| !fields.contains_key(field));
     let as_read = read_only.then(|| crate::types::position::lookup_property_type(Some(landed), field)).flatten();
     let ty = as_read.unwrap_or_else(|| crate::types::position::field_in(&record.instance, crate::types::position::FieldOf { key: Some(key), holder, name: field, declared }));
     Ok(NamedType { schema: declared.clone(), held_in: held_in(&ty), ty })
+}
+
+/// The shown name of each record type a landing holds, for a message.
+fn record_types_of(landed: &Position) -> Vec<String> {
+    match landed {
+        Position::Position(record) => vec![crate::types::position::shown_name(&record.instance.schema, &record.position).to_string()],
+        Position::Union(union) => union.variants.iter().map(|key| crate::types::position::shown_name(&union.instance.schema, key).to_string()).collect(),
+        Position::OneOf(members) => members.iter().flat_map(record_types_of).collect(),
+        Position::MaybeEmpty(of) => record_types_of(of),
+        Position::Meta { .. } | Position::Handle(_) | Position::Extract { .. } | Position::Closure(_) | Position::Local(_) => {
+            vec![crate::types::position::describe_position(landed)]
+        }
+    }
 }
 
 /// A borrowed type's field that its record lacks.
@@ -597,7 +621,7 @@ impl Checker<'_> {
         let Some(landed) = crate::types::position::borrowed_landing(&instance, root) else {
             return Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_ROOT, crate::types::position::borrow_absence(schema, graph, root)));
         };
-        borrowed_field_of(&landed, field).map(Some).map_err(|has| unknown_borrowed_field(&address, field, &has))
+        borrowed_field_of(&landed, &address, field).map(Some)
     }
 
     /// The type of the field `reference` borrows, read off the record its
@@ -611,7 +635,7 @@ impl Checker<'_> {
             return Ok(None);
         }
         let Some(landed) = self.kept_borrowed_record(&borrowed_record(reference, field), scope).landed else { return Ok(None) };
-        borrowed_field_of(&landed, &field.name).map(|named| Some(named.ty())).map_err(|has| unknown_borrowed_field(&address, &field.name, &has))
+        borrowed_field_of(&landed, &address, &field.name).map(|named| Some(named.ty()))
     }
 
     /// A borrowed type's refusals, where it is written: its record's own,
