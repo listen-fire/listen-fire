@@ -36,6 +36,23 @@ fn a_field_s_type_is_borrowed_by_path() {
     assert_eq!(borrowed["value"]["expr"]["raw"], "flag ? \"Seed\" : \"Series A\"");
 }
 
+/// The record a field's type is borrowed from may be written by its full
+/// walk, read as a record type's walk is: the tree keeps the walk and the
+/// field apart, so nothing splits a spelling to find them.
+#[test]
+fn a_borrowed_field_type_takes_a_walk() {
+    let walk = "-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->";
+    let variable = first(&format!("s: <pipeline{walk}.Amount> = \"1\""));
+    let alias = first(&format!("type Amount = <pipeline{walk}.Amount | null>"));
+    for type_ in [&variable["type"], &alias["type"]] {
+        assert_eq!((type_["graph"].as_str(), type_["hopsRaw"].as_str(), type_["field"].as_str()), (Some("pipeline"), Some(walk), Some("Amount")), "{type_}");
+        assert!(type_.get("position").is_none(), "a walk names no one position: {type_}");
+    }
+    assert_eq!(alias["type"]["nullable"], json!(true), "{alias}");
+    let pinned = first("s: <pipeline-[d:Deals WHERE d.Stage == \"Won\"]->.Amount> = \"1\"");
+    assert_eq!((pinned["type"]["hopsRaw"].as_str(), pinned["type"]["field"].as_str()), (Some("-[d:Deals WHERE d.Stage == \"Won\"]->"), Some("Amount")), "{pinned}");
+}
+
 #[test]
 fn a_typed_variable_inside_a_body_and_a_type_with_no_value() {
     let program = movement_parser::stmt::parse_program("function f() {\n  s: <text> = \"a\"\n  return s\n}", false).expect("parses");
