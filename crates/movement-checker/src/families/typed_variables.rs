@@ -16,7 +16,7 @@ impl Checker<'_> {
     /// `s: <T> = …`: the type's own refusals, the value against it, and the
     /// types the name has. `bound` is what the value was typed as.
     pub(crate) fn check_typed_variable(&mut self, assign: &AssignStatement, written: &ParamTypeRef, bound: Option<&SymbolTypes>, scope: ScopeId) -> Option<SymbolTypes> {
-        self.report_written_type(written, scope);
+        self.report_written_type(written, scope, &crate::families::walks::WalkUse::Type);
         let declared = self.plane_type_of(written, scope);
         let taker = Taker {
             takes: format!("'{}' is declared", assign.name),

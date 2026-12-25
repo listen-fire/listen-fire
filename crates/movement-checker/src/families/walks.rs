@@ -2115,52 +2115,60 @@ impl crate::checker::Checker<'_> {
 impl crate::checker::Checker<'_> {
     /// `positionFromTypeRefStrict`, the reporting half: a written parameter
     /// type naming a position its graph's schema does not have.
-    pub fn report_param_position(&mut self, type_: &movement_parser::ast::ParamTypeRef, scope: ScopeId) {
+    pub(crate) fn report_param_position(&mut self, type_: &movement_parser::ast::ParamTypeRef, scope: ScopeId, used: &WalkUse<'_>) -> WrittenType {
         use movement_parser::ast::ParamTypeRef;
         match type_ {
-            ParamTypeRef::Name(reference) => self.report_param_reference(reference, scope, true),
+            ParamTypeRef::Name(reference) => self.report_param_reference(reference, scope, true, used),
             ParamTypeRef::Union(union) => {
                 for member in &union.members {
-                    self.report_param_reference(member, scope, false);
+                    self.report_param_reference(member, scope, false, used);
                 }
+                WrittenType::default()
             }
-            ParamTypeRef::Value(_) => {}
+            ParamTypeRef::Value(_) => WrittenType::default(),
         }
     }
 
     /// One written address of a parameter type. `bracketed` says its span
     /// holds the type's `<` and `>`: the whole type's does, a union member's
     /// does not (the union's brackets stand around all its members).
-    fn report_param_reference(&mut self, reference: &movement_parser::ast::TypeRef, scope: ScopeId, bracketed: bool) {
+    fn report_param_reference(&mut self, reference: &movement_parser::ast::TypeRef, scope: ScopeId, bracketed: bool, used: &WalkUse<'_>) -> WrittenType {
+        let refusal = WrittenType { refused: true, ..WrittenType::default() };
         if reference.hops_raw.is_none() && reference.position.is_none() {
-            return;
+            return WrittenType::default();
         }
-        let Resolution::Found(id) = self.scopes.resolve(scope, &reference.graph) else { return };
+        let Resolution::Found(id) = self.scopes.resolve(scope, &reference.graph) else { return WrittenType::default() };
         let symbol = self.scopes.symbol(id);
         if symbol.kind == crate::scope::SymbolKind::Adapter {
-            return;
+            return WrittenType::default();
         }
         if symbol.kind == crate::scope::SymbolKind::Shape {
-            if reference.hops_raw.is_some() {
-                let graph = &reference.graph;
-                let name = reference.position.as_deref().unwrap_or("name");
-                self.report(
-                    codes::SHAPE_HOP_RETIRED,
-                    format!(
-                        "'{graph}' is a declared node — the structure a parameter is checked against — and it IS the record it describes, so there is nothing to hop through: write '<{graph}>'. Its nested nodes are edges you traverse off the parameter instead ('d-[x:{name}]->')"
-                    ),
-                    reference.span,
-                );
-            }
-            return;
+            let graph = &reference.graph;
+            let name = reference.position.as_deref().unwrap_or("name");
+            let message = match used {
+                WalkUse::Type => format!(
+                    "'{graph}' is a declared node — the structure a parameter is checked against — and it IS the record it describes, so there is nothing to hop through: write '<{graph}>'. Its nested nodes are edges you traverse off the parameter instead ('d-[x:{name}]->')"
+                ),
+                WalkUse::Test { subject } => format!(
+                    "'{graph}' is a declared node — it IS the record it describes, so there is nothing to hop through: write '{}'. Its nested nodes are edges you traverse off the value instead ('{subject}-[x:{}]->')",
+                    self.code(&format!("{subject} IS <{}>", crate::families::names::spell_name(graph))),
+                    crate::families::names::spell_name(name)
+                ),
+            };
+            self.report(codes::SHAPE_HOP_RETIRED, message, reference.span);
+            return refusal;
         }
         let mut refused = false;
         if let Some(hops) = &reference.hops_raw {
             refused = self.report_meta_hops_in_type_ref(hops, reference.span);
-            refused |= self.check_address_pins(&reference.graph, hops, reference.span, scope);
+            // A test's WHERE is typed as a walk's hop is, after its hop.
+            if let WalkUse::Type = used {
+                refused |= self.check_address_pins(&reference.graph, hops, reference.span, scope);
+            }
         }
         let symbol = self.scopes.symbol(id);
-        let Some(Position::Meta { instance }) = &symbol.types.pos else { return };
+        let Some(Position::Meta { instance }) = &symbol.types.pos else { return WrittenType { refused, ..WrittenType::default() } };
+        let instance = instance.clone();
         let named = reference.hops_raw.as_deref().map_or(reference.position.clone(), crate::types::event_address::single_hop_edge);
         if let Some(name) = &named
             && let crate::types::position::TypeName::Ambiguous(ambiguity) = crate::types::position::type_name_in(&instance.schema, name)
@@ -2168,36 +2176,50 @@ impl crate::checker::Checker<'_> {
             if !refused {
                 self.report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &reference.graph), reference.span);
             }
-            return;
+            return refusal;
         }
         if let Some(hops) = &reference.hops_raw
             && crate::types::event_address::is_longer_walk(hops)
         {
-            if !refused {
-                self.report_written_walk(&crate::binding_types::WrittenWalk::of(reference), scope);
+            if refused {
+                return refusal;
             }
-            return;
+            let walked = self.report_walk(&crate::binding_types::WrittenWalk::of(reference), scope, used);
+            return WrittenType { refused: walked.is_none(), walked, graph: None };
         }
         if let Some(hops) = &reference.hops_raw {
+            if refused {
+                return refusal;
+            }
+            if let WalkUse::Test { .. } = used {
+                if !self.check_is_walk(&instance, hops, reference.span, scope) {
+                    return refusal;
+                }
+                // The test is refused only by its hop; a pin refused here is said, and the test still holds.
+                self.check_action_pins(&reference.graph, hops, reference.span, scope);
+                return WrittenType::default();
+            }
             // A hop or a pin refused above already says why the address lands nowhere.
-            if crate::types::event_address::position_from_address(instance, hops).is_none() && !refused {
-                let absence = crate::types::event_address::address_absence(instance, hops);
+            if crate::types::event_address::position_from_address(&instance, hops).is_none() {
+                let absence = crate::types::event_address::address_absence(&instance, hops);
                 // Offered, never safe: the meaning may change (`address_absence`).
                 let fix = absence.replacement.map(|address| {
                     let text = if bracketed { format!("<{address}>") } else { address };
                     serde_json::json!({ "edits": [{ "span": reference.span, "text": text }] })
                 });
                 self.push(Diagnostic { fix, ..Diagnostic::error(codes::UNKNOWN_POSITION, absence.message, reference.span) });
+                return refusal;
             }
-            return;
+            return WrittenType::default();
         }
-        let Some(position) = &reference.position else { return };
+        let Some(position) = &reference.position else { return WrittenType::default() };
         if crate::types::position::type_name_in(&instance.schema, position).key().is_some() {
-            return;
+            return WrittenType::default();
         }
         let available = crate::types::position::written_type_names(&instance.schema);
         let message = format!("'{}' has no position type '{position}'{}", reference.graph, it_has(&available));
         self.report(codes::UNKNOWN_POSITION, message, reference.span);
+        refusal
     }
 }
 
@@ -2300,11 +2322,26 @@ fn one_hop(hops: &str) -> Option<EdgeStep> {
     }
 }
 
-/// What a type written as a walk is for: a type where it is written, or the
-/// type of a test.
-enum WalkUse {
+/// What a written type is for: a type where it is written, or the type a
+/// test of `subject` asks a record to be. The one method checks both, and a
+/// test's type differs in these steps alone: its name was already resolved
+/// where the condition reads it; a declared node's refusal names the
+/// subject; its one hop is typed as a walk's hop is, the WHERE's choices
+/// with it; and its walk's WHEREs must be ones a run can decide on the
+/// record alone.
+pub(crate) enum WalkUse<'a> {
     Type,
-    Test,
+    Test { subject: &'a str },
+}
+
+/// What the one method found of a written type: what its name resolved
+/// to, whether its address was refused, and, for a type written as a walk
+/// of more than one hop, the record the walk lands on.
+#[derive(Default)]
+pub(crate) struct WrittenType {
+    pub graph: Option<crate::scope::SymbolId>,
+    pub refused: bool,
+    pub walked: Option<Position>,
 }
 
 impl crate::checker::Checker<'_> {
@@ -2339,19 +2376,11 @@ impl crate::checker::Checker<'_> {
 
     /// A type written as a walk, where it is written: what the walk says where
     /// it is refused, once, and the record it lands on. A walk that lands on
-    /// no record and says nothing is refused here, never left untyped.
-    pub(crate) fn report_written_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId) -> Option<Position> {
-        self.report_walk(walk, scope, WalkUse::Type)
-    }
-
-    /// `report_written_walk` for the type of a type test, which a run decides
-    /// on the record alone: the walk's WHEREs must be ones a record and the
-    /// key the check hands it can apply.
-    fn report_tested_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId) -> Option<Position> {
-        self.report_walk(walk, scope, WalkUse::Test)
-    }
-
-    fn report_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId, used: WalkUse) -> Option<Position> {
+    /// no record and says nothing is refused here, never left untyped. The
+    /// type of a test is decided by a run on the record alone: its WHEREs
+    /// must be ones a record and the key the check hands it can apply.
+    fn report_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId, used: &WalkUse<'_>) -> Option<Position> {
+        let tested = matches!(used, WalkUse::Test { .. });
         let edges: Vec<EdgeStep> = walk.steps().unwrap_or_default().into_iter().filter_map(|step| match step {
             TraversalStep::Edge(edge) => Some(edge),
             _ => None,
@@ -2361,7 +2390,7 @@ impl crate::checker::Checker<'_> {
             self.report(codes::TYPE_WHERE_NOT_LITERAL, message, walk.span);
             return None;
         }
-        if let WalkUse::Test = used
+        if tested
             && let Some(earlier) = self.test_where_reads_earlier_hop(&edges, scope)
         {
             let message = format!("this test's last hop WHERE reads '{earlier}', an earlier hop of its walk, which the record the test is of cannot say: a type test's last hop decides on that record's own fields");
@@ -2374,7 +2403,7 @@ impl crate::checker::Checker<'_> {
         if landed.is_none() && !refused {
             self.report(codes::UNKNOWN_POSITION, format!("'<{}{}>' names no position", walk.graph, walk.hops.trim()), walk.span);
         }
-        if let WalkUse::Test = used
+        if tested
             && let Some(landed) = &landed
             && !refused
             && let Some(edge) = self.earlier_where_the_key_does_not_carry(walk, landed, scope)
@@ -2385,7 +2414,7 @@ impl crate::checker::Checker<'_> {
             self.report(codes::IS_WALK_WHERE_UNDECIDED, message, walk.span);
             return None;
         }
-        if let WalkUse::Test = used
+        if tested
             && landed.is_some()
             && !refused
             && let Some(edge) = self.earlier_where_that_says_more_than_it_selects(walk, scope)
@@ -2580,9 +2609,10 @@ impl crate::checker::Checker<'_> {
         self.scopes.declare(into, narrowed);
     }
 
-    /// The `IS` test's walks rules: an unknown position, and the narrowing a
-    /// positive test declares into the arm (`narrow_into`). `type_` is as
-    /// written (`is_type_written_in_place`): its name is read here, once.
+    /// What is an `IS` test's own: the keys it stamps for the run and the
+    /// narrowing a positive test declares into the arm (`narrow_into`). Its
+    /// type's refusals are the one method's, as the type of a test. `type_`
+    /// is as written (`is_type_written_in_place`).
     pub fn check_is_test(
         &mut self,
         subject_raw: &str,
@@ -2593,33 +2623,20 @@ impl crate::checker::Checker<'_> {
     ) {
         let subject = subject_raw.trim();
         let bare = crate::slots::is_bare_ident(subject);
-        let Resolution::Found(graph_id) = self.scopes.resolve(scope, &type_.graph) else { return };
-        if self.scopes.symbol(graph_id).kind == crate::scope::SymbolKind::Adapter {
-            let written = movement_parser::ast::TypeRef {
-                graph: type_.graph.clone(),
-                position: type_.position.clone(),
-                hops_raw: type_.hops_raw.clone(),
-                field: None,
-                nullable: None,
-                span,
-            };
-            return self.check_param_source(&written, Some(graph_id));
+        let written = movement_parser::ast::TypeRef {
+            graph: type_.graph.clone(),
+            position: type_.position.clone(),
+            hops_raw: type_.hops_raw.clone(),
+            field: None,
+            nullable: None,
+            span,
+        };
+        let found = self.report_written_type(&movement_parser::ast::ParamTypeRef::Name(written), scope, &WalkUse::Test { subject });
+        let Some(graph_id) = found.graph else { return };
+        if found.refused || self.scopes.symbol(graph_id).kind == crate::scope::SymbolKind::Adapter {
+            return;
         }
         if self.scopes.symbol(graph_id).kind == crate::scope::SymbolKind::Shape {
-            if type_.position.is_some() || type_.hops_raw.is_some() {
-                let graph = crate::families::names::spell_name(&type_.graph);
-                let name = crate::families::names::spell_name(type_.position.as_deref().unwrap_or("name"));
-                self.report(
-                    codes::SHAPE_HOP_RETIRED,
-                    format!(
-                        "'{}' is a declared node — it IS the record it describes, so there is nothing to hop through: write '{}'. Its nested nodes are edges you traverse off the value instead ('{subject}-[x:{name}]->')",
-                        type_.graph,
-                        self.code(&format!("{subject} IS <{graph}>"))
-                    ),
-                    span,
-                );
-                return;
-            }
             // A structural test: the arm keeps every member that conforms
             // (or that nothing could compare).
             if let Some(into) = narrow_into
@@ -2634,20 +2651,6 @@ impl crate::checker::Checker<'_> {
             return;
         }
         let instance = self.graph_instance(&type_.graph, scope);
-        let named = type_.hops_raw.as_deref().map_or(type_.position.clone(), crate::types::event_address::single_hop_edge);
-        if let (Some(instance), Some(name)) = (&instance, &named)
-            && let crate::types::position::TypeName::Ambiguous(ambiguity) = crate::types::position::type_name_in(&instance.schema, name)
-        {
-            self.report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &type_.graph), span);
-            return;
-        }
-        if let (Some(instance), Some(position)) = (&instance, &type_.position)
-            && crate::types::position::type_name_in(&instance.schema, position) == crate::types::position::TypeName::Unknown
-        {
-            let available = crate::types::position::written_type_names(&instance.schema);
-            let message = format!("'{}' has no position type '{position}'{}", type_.graph, it_has(&available));
-            self.report(codes::UNKNOWN_POSITION, message, span);
-        }
         let keyed = if let (Some(instance), Some(hops)) = (&instance, &type_.hops_raw)
             && crate::types::event_address::is_longer_walk(hops)
         {
@@ -2655,7 +2658,7 @@ impl crate::checker::Checker<'_> {
             // lands on, by its key. A walk landing on one of several types
             // narrows nothing: what only some offer stays refused.
             let walk = crate::binding_types::WrittenWalk { graph: &type_.graph, hops, span };
-            let landed = self.report_tested_walk(&walk, scope);
+            let landed = found.walked;
             let carried = landed.as_ref().and_then(|landed| self.keys_a_tested_walk_s_records_carry(&walk, landed, scope));
             if let Some(keys) = carried {
                 self.stamp_is_keys(span, type_, keys);
@@ -2671,11 +2674,6 @@ impl crate::checker::Checker<'_> {
                 _ => return,
             }
         } else {
-            if let (Some(instance), Some(hops)) = (&instance, &type_.hops_raw)
-                && !self.check_is_walk(instance, hops, span, scope)
-            {
-                return;
-            }
             let Some(keyed) = self.is_type_by_key(type_.clone(), scope) else { return };
             let key = match (&instance, &keyed.hops_raw) {
                 (Some(instance), Some(hops)) => landed_as_type(instance, &keyed.graph, hops).and_then(|landed| landed.position),
@@ -2687,9 +2685,6 @@ impl crate::checker::Checker<'_> {
             keyed
         };
         let type_ = &keyed;
-        if let Some(hops) = &type_.hops_raw {
-            self.check_action_pins(&type_.graph, hops, span, scope);
-        }
         if let Some(instance) = &instance {
             self.warn_union_matches(instance, type_, span);
         }

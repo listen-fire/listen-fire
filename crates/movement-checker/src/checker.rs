@@ -13,6 +13,7 @@ use movement_parser::catalog::types::CatalogSnapshot;
 
 use crate::diagnostic::Diagnostic;
 use crate::families::returns::Body;
+use crate::families::walks::{WalkUse, WrittenType};
 use crate::types::field::{HeldHandle, Ty, mixed_tuple_message};
 use crate::types::{TypeEnv, Typing};
 
@@ -554,7 +555,7 @@ impl<'c> Checker<'c> {
                 // as it is there (`type R = <Nope>` as `r: <Nope>`). Uses then
                 // say nothing more.
                 if let Some(written) = &declaration.type_ {
-                    self.report_written_type(written, scope);
+                    self.report_written_type(written, scope, &WalkUse::Type);
                 }
             }
             Statement::Shape(shape) => {
@@ -1159,7 +1160,7 @@ impl<'c> Checker<'c> {
                 self.note_parameter_entry(&param.name, param.span, body);
                 continue;
             }
-            let graph = self.report_written_type(type_, scope);
+            let graph = self.report_written_type(type_, scope, &WalkUse::Type).graph;
             if let ParamTypeRef::Name(reference) = type_ {
                 self.note_dispatchable(movement, reference, graph, scope);
             }
@@ -1188,7 +1189,7 @@ impl<'c> Checker<'c> {
         let row = self.close_effect_frame();
         self.within_type_limit(&movement.name, &mut returns.value.plane.field, &mut returns.value.may_hold, Some(movement.span));
         if let Some(written) = &movement.return_type {
-            self.report_written_type(written, scope);
+            self.report_written_type(written, scope, &WalkUse::Type);
             self.check_declared_return(written, &what, &returns.returns, scope, movement.span);
         }
         if let Some(id) = self.scopes.scope(scope).symbols.get(&movement.name).copied()
@@ -1203,8 +1204,9 @@ impl<'c> Checker<'c> {
     /// A written type's own refusals, where it is written: the one sequence
     /// every place a type is written calls, so a type refused in one place
     /// is refused in every other, never read as untyped there, and a step
-    /// added here cannot miss a place. What the type's name resolved to.
-    pub(crate) fn report_written_type(&mut self, written: &ParamTypeRef, scope: ScopeId) -> Option<crate::scope::SymbolId> {
+    /// added here cannot miss a place. `used` says whether the type is the
+    /// type of a test, the one difference a place makes (`WalkUse`).
+    pub(crate) fn report_written_type(&mut self, written: &ParamTypeRef, scope: ScopeId, used: &WalkUse<'_>) -> WrittenType {
         let borrowed = match written {
             ParamTypeRef::Name(reference) if reference.field.is_some() => Some(reference),
             ParamTypeRef::Value(value) => {
@@ -1220,14 +1222,21 @@ impl<'c> Checker<'c> {
             if let Some(spelled) = crate::binding_types::borrowed_spelling(reference) {
                 self.resolve_named_type(&spelled, reference.span, scope);
             }
-            return None;
+            return WrittenType::default();
         }
-        let graph = self.check_param_type(written, scope);
+        let graph = match (used, written) {
+            // The condition resolved the name the test is written with, an
+            // alias's included, where it read it.
+            (WalkUse::Test { .. }, ParamTypeRef::Name(reference)) => match self.scopes.resolve(scope, &reference.graph) {
+                Resolution::Found(id) => Some(id),
+                _ => None,
+            },
+            _ => self.check_param_type(written, scope),
+        };
         if let (ParamTypeRef::Name(reference), false) = (written, crate::families::systems::is_value_param_type(self, written, scope)) {
             self.check_param_source(reference, graph);
         }
-        self.report_param_position(written, scope);
-        graph
+        WrittenType { graph, ..self.report_param_position(written, scope, used) }
     }
 
     /// A parameter's type: a graph's name resolves; a value type names nothing.
@@ -1314,7 +1323,7 @@ impl<'c> Checker<'c> {
                 self.report_param_needs_type(&param.name, param.span, label);
             }
             if let Some(type_) = &param.type_ {
-                self.report_written_type(type_, scope);
+                self.report_written_type(type_, scope, &WalkUse::Type);
             }
             let is_closure = param.type_.as_ref().is_some_and(is_closure_type);
             self.declare_param(body, &param.name, param.span, is_closure);
@@ -1333,7 +1342,7 @@ impl<'c> Checker<'c> {
         let row = self.close_effect_frame();
         // Reported once, where it is written: a type-only walk sees the same body.
         if let Some(written) = &closure.return_type {
-            self.report_written_type(written, scope);
+            self.report_written_type(written, scope, &WalkUse::Type);
             self.check_declared_return(written, label, &returns.returns, scope, closure.span);
         }
         if let Some(own) = own {

@@ -21,6 +21,7 @@ use movement_parser::catalog::types::{InstanceSchema, SchemaFieldType};
 
 use crate::checker::Checker;
 use crate::codes;
+use crate::families::walks::WalkUse;
 use crate::scope::{Resolution, ScopeId, SymbolId, SymbolKind};
 use crate::types::declared::{declared_instance, inherit_declaration, inherit_schema, schema_maybe_absent, schema_type_of, shape_to_schema};
 use crate::types::position::InstanceRef;
@@ -575,7 +576,7 @@ impl Checker<'_> {
             ValueType::Branded { of, .. } | ValueType::Nullable { of, .. } => self.report_value_type(of, scope),
             ValueType::Choices { .. } => {}
             ValueType::RecordOf { of: RecordTypeRef::One(reference), .. } => {
-                self.report_written_type(&ParamTypeRef::Name(reference.clone()), scope);
+                self.report_written_type(&ParamTypeRef::Name(reference.clone()), scope, &WalkUse::Type);
             }
             // A union held in a list: a value among its members is refused in
             // the list's words, the rest as a union parameter's members are.
@@ -588,7 +589,7 @@ impl Checker<'_> {
                     }
                     None => true,
                 });
-                self.report_written_type(&ParamTypeRef::Union(records), scope);
+                self.report_written_type(&ParamTypeRef::Union(records), scope, &WalkUse::Type);
             }
             ValueType::List { of, span } => {
                 if matches!(**of, ValueType::Closure { .. }) {
@@ -612,9 +613,9 @@ impl Checker<'_> {
                 // Each member is a written type in its own right, checked
                 // whatever an earlier one could be typed as.
                 for type_ in params.iter().filter_map(|param| param.type_.as_ref()) {
-                    self.report_written_type(type_, scope);
+                    self.report_written_type(type_, scope, &WalkUse::Type);
                 }
-                self.report_written_type(returns, scope);
+                self.report_written_type(returns, scope, &WalkUse::Type);
             }
         }
     }
@@ -902,7 +903,7 @@ impl Checker<'_> {
     /// walked. The address is a written type, refused by the one method;
     /// what it lands on is then read without saying it again.
     fn declared_edge_address(&mut self, type_: &TypeRef, scope: ScopeId) -> Option<Position> {
-        let id = self.report_written_type(&movement_parser::ast::ParamTypeRef::Name(type_.clone()), scope)?;
+        let id = self.report_written_type(&movement_parser::ast::ParamTypeRef::Name(type_.clone()), scope, &WalkUse::Type).graph?;
         if self.scopes.symbol(id).kind == SymbolKind::Adapter {
             return None;
         }
