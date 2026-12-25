@@ -2594,6 +2594,17 @@ impl crate::checker::Checker<'_> {
         let subject = subject_raw.trim();
         let bare = crate::slots::is_bare_ident(subject);
         let Resolution::Found(graph_id) = self.scopes.resolve(scope, &type_.graph) else { return };
+        if self.scopes.symbol(graph_id).kind == crate::scope::SymbolKind::Adapter {
+            let written = movement_parser::ast::TypeRef {
+                graph: type_.graph.clone(),
+                position: type_.position.clone(),
+                hops_raw: type_.hops_raw.clone(),
+                field: None,
+                nullable: None,
+                span,
+            };
+            return self.check_param_source(&written, Some(graph_id));
+        }
         if self.scopes.symbol(graph_id).kind == crate::scope::SymbolKind::Shape {
             if type_.position.is_some() || type_.hops_raw.is_some() {
                 let graph = crate::families::names::spell_name(&type_.graph);
