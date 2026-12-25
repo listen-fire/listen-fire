@@ -744,6 +744,24 @@ pub fn name_written_for<'s>(schema: &'s InstanceSchema, key: &'s str) -> Option<
     (type_name_in(schema, shown) == TypeName::Stands(key.to_string())).then_some(shown)
 }
 
+/// Is a record of the type keyed `record` one of what `written` names? A
+/// union is every type it lists, a union's union through the closure, since
+/// no record's type is a union's key. The one answer the checker and the
+/// engine both give to "is this record of this type".
+pub fn is_of(schema: &InstanceSchema, written: &str, record: &str) -> bool {
+    let mut pending = vec![written];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(key) = pending.pop() {
+        if key == record {
+            return true;
+        }
+        if seen.insert(key) {
+            pending.extend(schema.unions.as_ref().and_then(|unions| unions.get(key)).into_iter().flatten().map(String::as_str));
+        }
+    }
+    false
+}
+
 /// `type_name_among` over the types an edge lands on: its target and, where
 /// the target is a union, each of its variants. The edge already says which
 /// types it can land on, so a name is read there before the whole connection.

@@ -1147,8 +1147,9 @@ impl Checker<'_> {
             Some(Position::Meta { instance }) => Some(instance.schema.clone()),
             _ => None,
         };
-        let is_from = |parent_type: &str, from: &str| {
-            parent_type == from || schema.as_ref().and_then(|s| s.unions.as_ref()).and_then(|u| u.get(from)).is_some_and(|members| members.iter().any(|m| m == parent_type))
+        let is_from = |parent_type: &str, from: &str| match &schema {
+            Some(schema) => crate::types::position::is_of(schema, from, parent_type),
+            None => parent_type == from,
         };
         let from_display = |from: &str| {
             let union_shown = schema.as_ref().and_then(|s| s.union_display_names.as_ref()).and_then(|n| n.get(from).cloned());
