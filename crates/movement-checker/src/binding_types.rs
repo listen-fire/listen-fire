@@ -658,9 +658,11 @@ impl Checker<'_> {
                 return false;
             }
             let Some((ParamTypeRef::Name(next), declared_in)) = self.aliases.get(&id) else { return false };
-            // A borrowed type's address is typed once, as its borrow's record, where the type is written.
+            // A borrowed type's address is typed once, as its borrow's record, where the type is written;
+            // its field step (a record of several types, a field it lacks) is refused there too.
             if let Some(field) = &next.field {
-                return self.kept_borrowed_record(&crate::families::nodes::borrowed_record(next, field), *declared_in).refused;
+                return self.kept_borrowed_record(&crate::families::nodes::borrowed_record(next, field), *declared_in).refused
+                    || self.borrowed_field_type(next, field, *declared_in).is_err();
             }
             if next.hops_raw.is_some() {
                 return self.kept_address(next, *declared_in, true).refused;
