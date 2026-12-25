@@ -104,7 +104,10 @@ Types, fields and edges each have two names, and the two may differ:
 
 - `typeId` (and a field's `fieldId`) is your own id. Listen-Fire hands a
   `typeId` back to `describe` and reads it in a reference's `targetTypeId`.
-  Keep it stable.
+  Keep it stable. It is the type's one identity: two entry points with one
+  `typeId` and any difference between them (a different `displayName`, or one
+  readable and the other listenable) are refused, naming both, and one entry
+  listed twice alike is one type.
 - `displayName` (a reference's `name`, for an edge) is the natural name.
   Automations write it (`crm-[:Company]->`), and every other call names the
   type, field or edge by it: `recordType: "Company"`, the keys of `fields`,
