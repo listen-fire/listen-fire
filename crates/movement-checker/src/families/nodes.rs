@@ -609,16 +609,9 @@ impl Checker<'_> {
                 }
             }
             ValueType::Closure { params, returns, .. } => {
-                // `closureParamShape`: a value type reports as one; a name that
-                // is no value type resolves as a graph's.
+                // `closureParamShape`: each member is a written type in its own right.
                 let report_plane = |this: &mut Self, type_: &ParamTypeRef| -> bool {
-                    match type_ {
-                        ParamTypeRef::Value(value) => this.report_value_type(value, scope),
-                        ParamTypeRef::Name(_) | ParamTypeRef::Union(_) => {
-                            this.check_param_type(type_, scope);
-                            this.report_param_position(type_, scope);
-                        }
-                    }
+                    this.report_written_type(type_, scope);
                     let plane = this.plane_type_of(type_, scope);
                     plane.field.is_some() || plane.pos.is_some()
                 };

@@ -490,7 +490,8 @@ impl Checker<'_> {
     fn report_absent_in_value(&mut self, value: &ValueType, scope: ScopeId) {
         match value {
             // A union's member that may be absent is refused as a union parameter's is (`alias_member_refusal`).
-            ValueType::Name { .. } | ValueType::Choices { .. } | ValueType::RecordOf { .. } => {}
+            // A closure type's parameters and return are each a written type, reported on their own.
+            ValueType::Name { .. } | ValueType::Choices { .. } | ValueType::RecordOf { .. } | ValueType::Closure { .. } => {}
             ValueType::List { of, .. } | ValueType::Branded { of, .. } => self.report_absent_in_value(of, scope),
             ValueType::Nullable { of, .. } => {
                 if let ValueType::Name { name, span } = of.as_ref() {
@@ -507,11 +508,6 @@ impl Checker<'_> {
                         self.report(crate::codes::UNKNOWN_TYPE_NAME, message, key.span);
                     }
                     self.report_absent_in_value(&key.type_, scope);
-                }
-            }
-            ValueType::Closure { params, returns, .. } => {
-                for type_ in params.iter().filter_map(|param| param.type_.as_ref()).chain([&**returns]) {
-                    self.report_absent_over_aliases(type_, scope);
                 }
             }
         }
