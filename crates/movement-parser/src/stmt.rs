@@ -709,6 +709,11 @@ impl Parser {
 
     /// A type slot: types ALWAYS wear angle brackets. A bare spelling errors
     /// with the bracketed fix-it; the dotted form is retired for edges.
+    ///
+    /// Inside the brackets a line break and a `#` comment line may stand
+    /// wherever TypeScript's union takes one (after `<`, around a `|`, before
+    /// `>`), so every skip there is `skip_all_ws`; `try_read_value_type_marker`
+    /// follows the same rule for the types it reads.
     fn read_type_marker(&mut self, context: &str, options: MarkerOptions) -> SResult<Marker> {
         let start = self.pos;
         if !self.is('<') {
@@ -740,7 +745,8 @@ impl Parser {
             return self.fail(format!("Expected a type in angle brackets {context}, found {}", self.describe_here()));
         }
         self.pos += 1;
-        self.skip_inline_ws();
+        self.skip_all_ws();
+        self.skip_leading_bar();
         let root_start = self.pos;
         let root = self.read_name(&format!("a type name inside '<…>' {context}"))?;
         if root == "null" {
@@ -789,20 +795,24 @@ impl Parser {
 
     /// At ` | x` where `x` is not `null`: a union type's next member. `| null`
     /// is left to `read_null_suffix`, which says where it may be written.
-    fn at_union_bar(&self) -> bool {
-        let mut at = self.pos;
-        let units = self.src.units();
-        while at < units.len() && (units[at] == unit(' ') || units[at] == unit('\t')) {
-            at += 1;
+    fn at_union_bar(&mut self) -> bool {
+        let mark = self.pos;
+        self.skip_all_ws();
+        let is_member = self.is('|') && {
+            self.pos += 1;
+            self.skip_all_ws();
+            scan_ident(self.src.units(), self.pos).is_none_or(|(name, _)| !matches!(name.as_str(), "null" | "absent" | "undefined"))
+        };
+        self.pos = mark;
+        is_member
+    }
+
+    /// A union's first member may be led by a `|`, as in TypeScript.
+    fn skip_leading_bar(&mut self) {
+        if self.is('|') {
+            self.pos += 1;
+            self.skip_all_ws();
         }
-        if at >= units.len() || units[at] != unit('|') {
-            return false;
-        }
-        at += 1;
-        while at < units.len() && (units[at] == unit(' ') || units[at] == unit('\t')) {
-            at += 1;
-        }
-        scan_ident(units, at).is_none_or(|(name, _)| !matches!(name.as_str(), "null" | "absent" | "undefined"))
     }
 
     /// `| crm-[:Remark]-> …>` — a union type's members after the first,
@@ -812,16 +822,16 @@ impl Parser {
         let mut rest = Vec::new();
         loop {
             let mark = self.pos;
-            self.skip_inline_ws();
+            self.skip_all_ws();
             if !self.try_consume("|") {
                 self.pos = mark;
                 break;
             }
-            self.skip_inline_ws();
+            self.skip_all_ws();
             let member_start = self.pos;
             if self.at_word("null") {
                 self.pos += "null".len();
-                self.skip_inline_ws();
+                self.skip_all_ws();
                 if self.is('|') {
                     return self.fail("A type takes one '| null' and nothing more: <crm-[:Memo]-> | crm-[:Remark]-> | null>");
                 }
@@ -842,7 +852,7 @@ impl Parser {
             };
             rest.push(Marker { text: root, hops_raw, position, nullable: false, span: self.span_from(member_start), union_rest: Vec::new() });
             let mark = self.pos;
-            self.skip_inline_ws();
+            self.skip_all_ws();
             if self.at_list_brackets() {
                 let members: Vec<String> = [&first].into_iter().chain(&rest).map(|member| format!("{}{}", member.text, member.hops_raw.as_deref().unwrap_or(""))).collect();
                 return self.fail(format!(
@@ -852,23 +862,24 @@ impl Parser {
             }
             self.pos = mark;
         }
-        self.skip_inline_ws();
+        self.skip_all_ws();
         self.expect(">", "to close the union type")?;
         Ok(Marker { union_rest: rest, ..first })
     }
 
     /// `<text | null>` — an extraction field that may be missing. Only a
     /// field's annotation takes it, and only the one spelling.
+    ///
+    /// Leaves the position at the closing `>` (past any line break and
+    /// comment before it), which every caller reads next.
     fn read_null_suffix(&mut self, type_text: &str, allow_null: bool) -> SResult<bool> {
-        let mark = self.pos;
-        self.skip_inline_ws();
+        self.skip_all_ws();
         if !self.is('|') {
-            self.pos = mark;
             return Ok(false);
         }
         let bar_start = self.pos;
         self.pos += 1;
-        self.skip_inline_ws();
+        self.skip_all_ws();
         let member_start = self.pos;
         let member = self.peek_ident();
         if member.as_deref() != Some("null") {
@@ -892,7 +903,7 @@ impl Parser {
             );
         }
         self.pos += "null".len();
-        self.skip_inline_ws();
+        self.skip_all_ws();
         if self.is('|') {
             return self.fail(format!("A field annotation takes one '| null' and nothing more: <{type_text} | null>"));
         }
@@ -4452,9 +4463,10 @@ impl Parser {
             return Ok(None);
         }
         self.pos += 1;
-        self.skip_inline_ws();
-        let choices_next = self.skip_to_choices();
-        if !choices_next && !self.is('{') && !self.is('(') {
+        self.skip_all_ws();
+        self.skip_leading_bar();
+        if !self.is('"') && !self.is('{') && !self.is('(') {
+            let first_member = self.pos;
             let Some((_, end)) = scan_name(self.src.units(), self.pos) else {
                 self.pos = start;
                 return Ok(None);
@@ -4463,8 +4475,7 @@ impl Parser {
             self.skip_inline_ws();
             let is_list = self.at_list_brackets() || self.at_record_list();
             let is_branded = self.at_brand();
-            self.pos = start + 1;
-            self.skip_inline_ws();
+            self.pos = first_member;
             if !is_list && !is_branded {
                 self.pos = start;
                 return Ok(None);
@@ -4473,11 +4484,7 @@ impl Parser {
         let member_start = self.pos;
         let member = self.read_value_type_member(param_name)?;
         let member = self.read_value_null_suffix(member, member_start)?;
-        if holds_choices(&member) {
-            self.skip_all_ws();
-        } else {
-            self.skip_inline_ws();
-        }
+        self.skip_all_ws();
         self.expect(">", &format!("to close the type of the parameter '{param_name}'"))?;
         let span = self.span_from(start);
         Ok(Some(match member {
@@ -4496,24 +4503,20 @@ impl Parser {
     /// never absent, so it takes none.
     fn read_value_null_suffix(&mut self, member: ValueType, start: usize) -> SResult<ValueType> {
         let mark = self.pos;
-        if holds_choices(&member) {
-            self.skip_all_ws();
-        } else {
-            self.skip_inline_ws();
-        }
+        self.skip_all_ws();
         if !self.is('|') {
             self.pos = mark;
             return Ok(member);
         }
         let bar = self.pos;
         self.pos += 1;
-        self.skip_inline_ws();
+        self.skip_all_ws();
         if !self.at_word("null") || matches!(member, ValueType::List { .. } | ValueType::Nullable { .. }) {
             return self.fail_at(value_type_never_null(&member, self.at_word("null")), bar);
         }
         self.pos += "null".len();
         let mark = self.pos;
-        self.skip_inline_ws();
+        self.skip_all_ws();
         if self.is('|') {
             return self.fail("A type takes one '| null' and nothing more: <{ a: number } | null>");
         }
@@ -4608,6 +4611,7 @@ impl Parser {
     }
 
     fn read_value_type_member_here(&mut self, param_name: &str) -> SResult<ValueType> {
+        self.skip_leading_bar();
         let start = self.pos;
         let mut member = if self.is('{') {
             self.read_value_record_type(param_name)?
@@ -4615,7 +4619,7 @@ impl Parser {
             self.read_closure_type(param_name)?
         } else if self.is('(') {
             self.read_value_type_group(param_name)?
-        } else if self.is('"') || self.at_leading_choice_bar() {
+        } else if self.is('"') {
             return self.read_value_type_choices();
         } else if self.is('<') {
             return self.fail(format!(
@@ -4670,12 +4674,12 @@ impl Parser {
         let mut members = vec![first];
         loop {
             let mark = self.pos;
-            self.skip_inline_ws();
+            self.skip_all_ws();
             if !self.try_consume("|") {
                 self.pos = mark;
                 break;
             }
-            self.skip_inline_ws();
+            self.skip_all_ws();
             if self.at_word("null") {
                 self.pos = mark;
                 break;
@@ -4725,17 +4729,7 @@ impl Parser {
 
     /// `"Seed" | "Series A"` — one of the written text choices. A list of
     /// them is written with a grouping, `("Seed" | "Series A")[]`.
-    ///
-    /// The one reader of a list of choices, so a layout TypeScript allows
-    /// for a union is allowed in every place a type is written: a leading
-    /// `|`, and a break (or a `#` comment line) before `|`, after `|` and
-    /// before the closing `>`. `skip_to_choices` and `holds_choices` let the
-    /// callers around it do the same.
     fn read_value_type_choices(&mut self) -> SResult<ValueType> {
-        if self.is('|') {
-            self.pos += 1;
-            self.skip_all_ws();
-        }
         let start = self.pos;
         let mut options = Vec::new();
         loop {
@@ -4759,32 +4753,6 @@ impl Parser {
             return self.fail("A list of text choices is written with a grouping: <(\"Seed\" | \"Series A\")[]>");
         }
         Ok(ValueType::Choices { options, span: self.span_from(start) })
-    }
-
-    /// At a `|` that opens a list of choices (`| "A" | "B"`): the bar
-    /// TypeScript lets a union start with, when text follows it.
-    fn at_leading_choice_bar(&mut self) -> bool {
-        if !self.is('|') {
-            return false;
-        }
-        let mark = self.pos;
-        self.pos += 1;
-        self.skip_all_ws();
-        let opens = self.is('"');
-        self.pos = mark;
-        opens
-    }
-
-    /// After a `<`: when a list of choices starts further on, past line
-    /// breaks and comments, moves to it and says so; otherwise stays put.
-    fn skip_to_choices(&mut self) -> bool {
-        let mark = self.pos;
-        self.skip_all_ws();
-        if self.is('"') || self.at_leading_choice_bar() {
-            return true;
-        }
-        self.pos = mark;
-        false
     }
 
     /// At `&` (and not `&&`) — a brand on the member before it?
@@ -4848,7 +4816,7 @@ impl Parser {
                 ":",
                 &format!("after the key '{name}' (e.g. '{name}: text', or '{name}?: text' for a key that may be left out)"),
             )?;
-            self.skip_inline_ws();
+            self.skip_all_ws();
             let type_ = self.read_value_type_member(param_name)?;
             if matches!(type_, ValueType::Nullable { .. }) {
                 return self.fail_at(
@@ -5433,16 +5401,6 @@ fn written_member(value: &ValueType) -> String {
 
 fn written_address(reference: &TypeRef) -> String {
     format!("{}{}", reference.graph, reference.hops_raw.as_deref().unwrap_or(""))
-}
-
-/// A list of text choices, or one that may also be absent: the members
-/// whose `|`s and closing `>` may sit on a later line.
-fn holds_choices(member: &ValueType) -> bool {
-    match member {
-        ValueType::Choices { .. } => true,
-        ValueType::Nullable { of, .. } => matches!(**of, ValueType::Choices { .. }),
-        _ => false,
-    }
 }
 
 /// A grouping's first member as a union's first record type: a name or an
