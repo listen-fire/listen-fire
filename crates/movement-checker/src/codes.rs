@@ -308,6 +308,11 @@ pub const IS_WHERE_MATCHES: &str = "MOV_IS_WHERE_MATCHES";
 /// from 0.13.0 to 0.18.1 it held of none, as no record's type is a union's
 /// key. Kept for this release, retired with `IS_WHERE_MATCHES`.
 pub const IS_UNION_MATCHES: &str = "MOV_IS_UNION_MATCHES";
+/// 0.18.2: a type test written as a walk whose WHERE a run holding only the
+/// record cannot decide: one on an earlier hop that selects no member (it
+/// filters records, which the key cannot carry), or one on the last hop that
+/// reads an earlier hop. No 0.18.1 run decided a test of a walk.
+pub const IS_WALK_WHERE_UNDECIDED: &str = "MOV_IS_WALK_WHERE_UNDECIDED";
 pub const READ_THROUGH_FIELD: &str = "MOV_READ_THROUGH_FIELD";
 pub const WALK_OFF_HELD_RECORD: &str = "MOV_WALK_OFF_HELD_RECORD";
 pub const WALK_ROOT_NOT_RECORD: &str = "MOV_WALK_ROOT_NOT_RECORD";

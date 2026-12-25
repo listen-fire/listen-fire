@@ -34,10 +34,11 @@ fn catalog() -> CatalogSnapshot {
             "tblA": { "properties": { "Stage": "text" }, "edges": {}, "displayName": "Deals" },
             "tblB": { "properties": { "Amount": "text" }, "edges": { "Owner": { "target": "Party" } }, "displayName": "Deals" },
             "tblP": { "properties": { "Name": "text" }, "edges": {}, "displayName": "Person" },
-            "tblC": { "properties": { "Name": "text" }, "edges": {}, "displayName": "Company" }
+            "tblC": { "properties": { "Name": "text" }, "edges": {}, "displayName": "Company" },
+            "tblCo": { "properties": { "Name": "text", "Tier": "text" }, "edges": { "Deals": { "target": "tblA" } }, "displayName": "Companies" }
         },
         "unions": { "Party": ["tblP", "tblC"] },
-        "collections": { "Bases": { "target": "Base" }, "People": { "target": "tblP" } },
+        "collections": { "Bases": { "target": "Base" }, "People": { "target": "tblP" }, "Companies": { "target": "tblCo" } },
         "refinements": {
             key_of("-[b:Bases WHERE b.Name == \"Ops\"]->"): "Base \"Ops\"",
             key_of("-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->"): "Base \"Pipeline Tracker\""
@@ -107,4 +108,38 @@ fn a_walk_landing_on_an_edge_of_several_types_carries_each_and_is_warned_of_as_o
     let hops = walk.strip_prefix("pipeline").unwrap();
     assert_eq!(keyed.len(), 1, "{keyed:#?}");
     assert_eq!(keyed[0].1, json!([{ "type": walked(hops), "keys": ["Party"] }]));
+}
+
+const OPS_ROWS: &str = "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[d:Deals]->";
+const TRACKER_ROWS_OF_COMPANIES: &str = "pipeline-[c:Companies]->-[d:Deals]->";
+
+/// The one test of `walk` in an arm off the Deals `subject` walks to, and the
+/// check's errors of it with the line each is reported at.
+fn refused_test(subject: &str, walk: &str) -> (Vec<String>, Vec<usize>) {
+    let body = format!("function go() {{\n  {subject} {{\n    if (d is <{walk}>) {{\n      x = 1\n    }}\n  }}\n}}\n");
+    let (found, _) = checked(&body);
+    let lines = found.iter().filter(|d| d.is_error()).map(|d| d.span.start.line).collect();
+    (errors(&found), lines)
+}
+
+#[test]
+fn an_earlier_hop_s_where_that_selects_no_member_is_refused_since_the_run_cannot_apply_it() {
+    let (refused, lines) = refused_test(TRACKER_ROWS_OF_COMPANIES, "pipeline-[c:Companies WHERE c.Tier == \"Gold\"]->-[:Deals]->");
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED "), "{refused:#?}");
+    assert!(refused[0].contains("'Companies'"), "the message names the hop whose WHERE it is: {refused:#?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let (accepted, _) = refused_test(OPS_ROWS, "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->");
+    assert_eq!(accepted, Vec::<String>::new(), "an earlier WHERE that selects a base stays");
+}
+
+#[test]
+fn a_last_hop_s_where_that_reads_an_earlier_hop_is_refused_since_the_record_alone_cannot_say() {
+    let (refused, lines) = refused_test(OPS_ROWS, "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[k:Deals WHERE k.Amount == b.Name]->");
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED "), "{refused:#?}");
+    assert!(refused[0].contains("'b'"), "the message names the earlier hop it reads: {refused:#?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let (accepted, _) = refused_test(OPS_ROWS, "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[k:Deals WHERE k.Amount == \"5\"]->");
+    assert_eq!(accepted, Vec::<String>::new(), "a last hop's WHERE of its own record's fields stays");
 }

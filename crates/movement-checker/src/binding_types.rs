@@ -716,17 +716,24 @@ impl Checker<'_> {
     /// it is refused. Where the type is written that is reported once; every
     /// other reading of the type stays silent.
     pub(crate) fn walked_type(&self, walk: &WrittenWalk<'_>, scope: ScopeId) -> (Option<Position>, Vec<crate::Diagnostic>) {
+        let Some(steps) = walk.steps() else { return (None, Vec::new()) };
+        self.walked_type_by(walk, &steps, scope)
+    }
+
+    /// `walked_type` of `steps`, which a caller may have changed from the
+    /// walk's own.
+    pub(crate) fn walked_type_by(&self, walk: &WrittenWalk<'_>, steps: &[TraversalStep], scope: ScopeId) -> (Option<Position>, Vec<crate::Diagnostic>) {
         let Resolution::Found(id) = self.scopes.resolve(scope, walk.graph) else { return (None, Vec::new()) };
         let symbol = self.scopes.symbol(id);
         let start = symbol.types.pos.clone().or_else(|| match &symbol.types.field {
             Some(Ty::Record(Some(p))) => Some((**p).clone()),
             _ => None,
         });
-        let (Some(start), Some(steps)) = (start, walk.steps()) else { return (None, Vec::new()) };
+        let Some(start) = start else { return (None, Vec::new()) };
         let env = self.typing_env(scope);
         let mut typing = Typing::new(&env, walk.span);
         typing.address = true;
-        let landed = typing.walk_steps(Some(start), &steps, false);
+        let landed = typing.walk_steps(Some(start), steps, false);
         (landed, typing.diagnostics)
     }
 

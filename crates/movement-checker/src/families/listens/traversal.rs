@@ -564,6 +564,19 @@ impl Checker<'_> {
         None
     }
 
+    /// The earlier hop a type test's last hop WHERE reads, if it does: a test
+    /// is decided on the record alone, which cannot say what an earlier hop
+    /// of its walk held. A walk in a body may read it; a type test may not.
+    pub(crate) fn test_where_reads_earlier_hop(&self, steps: &[EdgeStep], scope: ScopeId) -> Option<String> {
+        let (last, earlier) = steps.split_last()?;
+        let filter = last.expression_filter.as_deref()?;
+        let own: Vec<&str> = last.alias.as_deref().into_iter().collect();
+        match self.foreign_read(filter, &own, scope)? {
+            Foreign::Read(name) if earlier.iter().any(|step| step.alias.as_deref() == Some(name.as_str())) => Some(name),
+            Foreign::Read(_) | Foreign::Call { .. } => None,
+        }
+    }
+
     /// A name `filter` reads that is neither one of `aliases` nor a field of
     /// the record its hop lands on, a construct only a run can evaluate, or
     /// a call whose answer could change for the same arguments.

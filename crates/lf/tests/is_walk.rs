@@ -51,11 +51,21 @@ fn edges_from(params: &Value) -> Value {
     let at = &params["position"];
     match (at["recordType"].as_str(), at["identity"]["recordId"].as_str()) {
         (Some("meta"), _) => json!({
-            "descriptor": { "typeId": "meta", "displayName": "meta", "fields": [], "references": [{ "fieldId": "Bases", "name": "Bases", "targetTypeId": "Base", "cardinality": "many", "readable": true, "writable": false }] },
-            "targetPositions": { "b1": wire_position("Base", "b1", json!({ "Name": "Pipeline Tracker" })), "b2": wire_position("Base", "b2", json!({ "Name": "Ops" })) },
+            "descriptor": { "typeId": "meta", "displayName": "meta", "fields": [], "references": [
+                { "fieldId": "Bases", "name": "Bases", "targetTypeId": "Base", "cardinality": "many", "readable": true, "writable": false },
+                { "fieldId": "Companies", "name": "Companies", "targetTypeId": "Company", "cardinality": "many", "readable": true, "writable": false }
+            ] },
+            "targetPositions": {
+                "b1": wire_position("Base", "b1", json!({ "Name": "Pipeline Tracker" })),
+                "b2": wire_position("Base", "b2", json!({ "Name": "Ops" })),
+                "c1": wire_position("Company", "c1", json!({ "Name": "Gannet", "Tier": "Gold" })),
+                "c2": wire_position("Company", "c2", json!({ "Name": "Plover", "Tier": "Silver" })),
+            },
         }),
         (Some("Base"), Some("b1")) => base("Base — Pipeline Tracker", "tblP"),
         (Some("Base"), Some("b2")) => base("Base — Ops", "tblO"),
+        (Some("Company"), Some("c1" | "c2")) => base("Company", "tblQ"),
+        (Some("Table"), Some("tblQ")) => json!({ "descriptor": wire_descriptor(&table("tblQ", "Amount")) }),
         (Some("Table"), Some("tblP")) => json!({ "descriptor": wire_descriptor(&table("tblP", "Stage")) }),
         (Some("Table"), Some("tblO")) => json!({ "descriptor": wire_descriptor(&table("tblO", "Amount")) }),
         _ => Value::Null,
@@ -77,7 +87,15 @@ impl Adapter for Crm {
     }
 
     async fn list_entry_points(&self, _: &Ctx) -> Answer<Vec<EntryPoint>> {
-        Ok(vec![EntryPoint { type_id: "Base".into(), display_name: "Base".into(), writable: false, readable: true, description: None, rest: obj! { "collectionName" => Js::str("Bases") } }])
+        let entry = |type_id: &str, collection: &str| EntryPoint {
+            type_id: type_id.into(),
+            display_name: type_id.into(),
+            writable: false,
+            readable: true,
+            description: None,
+            rest: obj! { "collectionName" => Js::str(collection) },
+        };
+        Ok(vec![entry("Base", "Bases"), entry("Company", "Companies"), entry("tblQ", "Quotes")])
     }
 
     async fn describe(&self, _: &Ctx, request: Describe) -> Answer<Option<TypeDescriptor>> {
@@ -90,8 +108,25 @@ impl Adapter for Crm {
                 deletable: None,
                 rest: Obj::new(),
             }),
+            "Company" => Some(TypeDescriptor {
+                type_id: "Company".into(),
+                display_name: "Company".into(),
+                fields: vec![Field::new("Name", "string", false, false), Field::new("Tier", "string", false, false)],
+                references: vec![Reference {
+                    field_id: "Deals".into(),
+                    name: "Deals".into(),
+                    target_type_id: "tblQ".into(),
+                    cardinality: "many".into(),
+                    direction: "outgoing".into(),
+                    writable: false,
+                    rest: Obj::new(),
+                }],
+                deletable: None,
+                rest: Obj::new(),
+            }),
             "tblP" => Some(table("tblP", "Stage")),
             "tblO" => Some(table("tblO", "Amount")),
+            "tblQ" => Some(table("tblQ", "Amount")),
             _ => None,
         })
     }
@@ -104,6 +139,12 @@ impl Adapter for Crm {
                 row("tblO", "o2", obj! { "Name" => Js::str("Heron"), "Amount" => Js::str("7") }),
             ],
             ("Deals", Some("b1")) => vec![row("tblP", "p1", obj! { "Name" => Js::str("Kestrel"), "Stage" => Js::str("Won") })],
+            ("Companies", _) => vec![
+                row("Company", "c1", obj! { "Name" => Js::str("Gannet"), "Tier" => Js::str("Gold") }),
+                row("Company", "c2", obj! { "Name" => Js::str("Plover"), "Tier" => Js::str("Silver") }),
+            ],
+            ("Deals", Some("c1")) => vec![row("tblQ", "q1", obj! { "Name" => Js::str("Osprey"), "Amount" => Js::str("5") })],
+            ("Deals", Some("c2")) => vec![row("tblQ", "q2", obj! { "Name" => Js::str("Heron"), "Amount" => Js::str("7") })],
             _ => Vec::new(),
         };
         Ok(rows.into_iter().map(Related::new).collect())
@@ -174,14 +215,15 @@ fn movement() -> String {
 struct Project(PathBuf);
 
 impl Project {
-    fn new(port: u16) -> Project {
-        let root = std::env::temp_dir().join(format!("lf-is-walk-{}", std::process::id()));
+    fn new(port: u16, movement: &str) -> Project {
+        static PROJECTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!("lf-is-walk-{}-{}", std::process::id(), PROJECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::remove_dir_all(&root).ok();
         assert!(Command::new(env!("CARGO_BIN_EXE_listen-fire")).arg("init").arg(&root).output().unwrap().status.success());
         std::fs::remove_file(root.join("movements/hello.mvt")).unwrap();
         std::fs::create_dir_all(root.join("externals/crm")).unwrap();
         std::fs::write(root.join("externals/crm/lf-external.yaml"), format!("name: crm\nkind: adapter\nprotocol: 2\nurl: http://127.0.0.1:{port}/crm\n")).unwrap();
-        std::fs::write(root.join("movements/each.mvt"), movement()).unwrap();
+        std::fs::write(root.join("movements/each.mvt"), movement).unwrap();
         Project(root)
     }
 
@@ -200,7 +242,7 @@ impl Drop for Project {
 #[test]
 fn a_type_test_written_by_a_walk_holds_of_the_rows_of_the_table_it_lands_on() {
     let crm = Crm::default();
-    let project = Project::new(serve(crm.clone()));
+    let project = Project::new(serve(crm.clone()), &movement());
 
     let (code, checked) = project.lf(&["check"]);
     assert_eq!(code, 0, "{checked}");
@@ -218,4 +260,40 @@ fn a_type_test_written_by_a_walk_holds_of_the_rows_of_the_table_it_lands_on() {
     let gates: Vec<&str> = shown.lines().map(str::trim).filter(|line| line.starts_with("if: ")).collect();
     assert_eq!(gates, ["if: true", "if: true", "if: false"], "each Ops row's test is true, the tracker row's false: {shown}");
     assert!(shown.contains("create crm tblO new-Osprey") && shown.contains("create crm tblO new-Heron") && !shown.contains("tblP"), "{shown}");
+}
+
+/// A function testing each Deal of every company against `walk`; what the
+/// run cannot decide about `walk` must be refused by `check`, since a run
+/// of it would answer true of every Deal or stop at the first.
+fn testing(walk: &str) -> String {
+    format!(
+        "import {{ crm }} from adapters\n\nat = connect crm\n\n\
+         function each(go: <manual-[:Invocations]->>) {{\n\
+         \x20 at-[c:Companies]->-[d:Deals]-> {{\n\
+         \x20   if (d is <{walk}>) {{\n\
+         \x20     x = d.Name\n\
+         \x20   }}\n\
+         \x20 }}\n\
+         }}\n\n\
+         listen to manual-[:Invocations]-> fire each\n"
+    )
+}
+
+fn refused_by_check(walk: &str) -> String {
+    let project = Project::new(serve(Crm::default()), &testing(walk));
+    let (code, checked) = project.lf(&["check"]);
+    assert_ne!(code, 0, "a test the run cannot decide is refused where it is written: {checked}");
+    checked
+}
+
+#[test]
+fn a_walk_whose_earlier_where_filters_records_is_refused_not_answered_true_of_every_deal() {
+    let checked = refused_by_check("at-[g:Companies WHERE g.Tier == \"Gold\"]->-[:Deals]->");
+    assert!(checked.contains("MOV_IS_WALK_WHERE_UNDECIDED"), "{checked}");
+}
+
+#[test]
+fn a_walk_whose_last_where_reads_an_earlier_hop_is_refused_not_left_to_stop_the_run() {
+    let checked = refused_by_check("at-[g:Companies]->-[k:Deals WHERE k.Name == g.Name]->");
+    assert!(checked.contains("MOV_IS_WALK_WHERE_UNDECIDED"), "{checked}");
 }

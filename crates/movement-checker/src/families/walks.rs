@@ -2300,6 +2300,13 @@ fn one_hop(hops: &str) -> Option<EdgeStep> {
     }
 }
 
+/// What a type written as a walk is for: a type where it is written, or the
+/// type of a test.
+enum WalkUse {
+    Type,
+    Test,
+}
+
 impl crate::checker::Checker<'_> {
     /// A test whose written type is a union holds of a record of any member
     /// of it. No record's type is a union's key, so 0.13.0 to 0.18.1 held it
@@ -2334,6 +2341,17 @@ impl crate::checker::Checker<'_> {
     /// it is refused, once, and the record it lands on. A walk that lands on
     /// no record and says nothing is refused here, never left untyped.
     pub(crate) fn report_written_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId) -> Option<Position> {
+        self.report_walk(walk, scope, WalkUse::Type)
+    }
+
+    /// `report_written_walk` for the type of a type test, which a run decides
+    /// on the record alone: the walk's WHEREs must be ones a record and the
+    /// key the check hands it can apply.
+    fn report_tested_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId) -> Option<Position> {
+        self.report_walk(walk, scope, WalkUse::Test)
+    }
+
+    fn report_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId, used: WalkUse) -> Option<Position> {
         let edges: Vec<EdgeStep> = walk.steps().unwrap_or_default().into_iter().filter_map(|step| match step {
             TraversalStep::Edge(edge) => Some(edge),
             _ => None,
@@ -2343,13 +2361,55 @@ impl crate::checker::Checker<'_> {
             self.report(codes::TYPE_WHERE_NOT_LITERAL, message, walk.span);
             return None;
         }
+        if let WalkUse::Test = used
+            && let Some(earlier) = self.test_where_reads_earlier_hop(&edges, scope)
+        {
+            let message = format!("this test's last hop WHERE reads '{earlier}', an earlier hop of its walk, which the record the test is of cannot say: a type test's last hop decides on that record's own fields");
+            self.report(codes::IS_WALK_WHERE_UNDECIDED, message, walk.span);
+            return None;
+        }
         let (landed, diagnostics) = self.walked_type(walk, scope);
         let refused = diagnostics.iter().any(Diagnostic::is_error);
         self.push_typed(diagnostics);
         if landed.is_none() && !refused {
             self.report(codes::UNKNOWN_POSITION, format!("'<{}{}>' names no position", walk.graph, walk.hops.trim()), walk.span);
         }
+        if let WalkUse::Test = used
+            && let Some(landed) = &landed
+            && !refused
+            && let Some(edge) = self.earlier_where_the_key_does_not_carry(walk, landed, scope)
+        {
+            let message = format!(
+                "this test's walk filters '{edge}' by a WHERE that changes nothing about the type the walk lands on, and a run cannot apply a WHERE to the record the test is of, so the test would hold of every record of that type: choose a base or member there that holds the type, or test the record's own fields in the last hop's WHERE"
+            );
+            self.report(codes::IS_WALK_WHERE_UNDECIDED, message, walk.span);
+            return None;
+        }
         landed
+    }
+
+    /// The first earlier hop of a type test's walk whose WHERE the key the
+    /// check hands the run does not carry: the walk lands on the same type
+    /// without it, so it filters records, which only a walk can do. A WHERE
+    /// the walk cannot do without, or that lands it elsewhere, is a
+    /// selection, and the key carries it. The last hop's own WHERE is the
+    /// record's to decide.
+    fn earlier_where_the_key_does_not_carry(&self, walk: &crate::binding_types::WrittenWalk<'_>, landed: &Position, scope: ScopeId) -> Option<String> {
+        let instance = self.graph_instance(walk.graph, scope)?;
+        let keys = landed_keys(&instance.schema, landed)?;
+        let steps = walk.steps()?;
+        let last = steps.iter().rposition(|step| matches!(step, TraversalStep::Edge(_)))?;
+        steps[..last].iter().enumerate().find_map(|(at, step)| {
+            let TraversalStep::Edge(edge) = step else { return None };
+            edge.expression_filter.as_ref()?;
+            let mut without = steps.clone();
+            if let TraversalStep::Edge(unfiltered) = &mut without[at] {
+                unfiltered.expression_filter = None;
+            }
+            let (landed_without, _) = self.walked_type_by(walk, &without, scope);
+            let same = landed_without.as_ref().and_then(|landed| landed_keys(&instance.schema, landed)).is_some_and(|without| without == keys);
+            same.then(|| edge.edge_type_id.clone())
+        })
     }
 
     /// A type test's hop, read as the same hop off the system is in a type
@@ -2522,7 +2582,7 @@ impl crate::checker::Checker<'_> {
             // lands on, by its key. A walk landing on one of several types
             // narrows nothing: what only some offer stays refused.
             let walk = crate::binding_types::WrittenWalk { graph: &type_.graph, hops, span };
-            let landed = self.report_written_walk(&walk, scope);
+            let landed = self.report_tested_walk(&walk, scope);
             if let Some(keys) = landed.as_ref().and_then(|landed| landed_keys(&instance.schema, landed)) {
                 self.stamp_is_keys(span, type_, keys);
             }
