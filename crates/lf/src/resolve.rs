@@ -771,9 +771,11 @@ mod tests {
     /// A union's members, as the module describes them, whose ids sort the
     /// other way from the names they show: `grpTeam` shows `Team`,
     /// `tblPerson` shows `Person`. 0.18.1 kept each member's heads by the
-    /// member's place, the members placed by the names they show (its tool
-    /// printed this state for the `OWNERS` listen of `tests/listen_names.rs`):
-    /// after an upgrade each member reads the heads 0.18.1 kept for it.
+    /// member's place, the members placed by the names they show: after an
+    /// upgrade each member reads the heads 0.18.1 kept for it. The state is
+    /// the 0.18.1 tool's own, its `listen_state` row for
+    /// `a_listen_over_a_union_whose_records_are_stamped_with_the_names_they_show_watches_each_members_heads`,
+    /// printed by `LF_BIN=<the 0.18.1 tool> cargo test --test listen_names`.
     #[test]
     fn the_heads_0_18_1_kept_for_a_member_of_a_union_are_read_by_that_member() {
         let js = |text: &str| Js::parse(text.as_bytes()).unwrap();
@@ -805,7 +807,7 @@ mod tests {
         let read = crate::routing::listens_across(&crate::sources::Parsed::each(&files, &[]), &catalog);
         assert_eq!(read.unwatched, Vec::<String>::new());
         let listen = &read.listens[0];
-        let kept = ListenState::from_js(&js(r#"{"heads":["p1","g1"],"resolvedAt":"2026-12-25T06:58:24.767Z","failure":null,"members":[{"heads":["p1"]},{"heads":["g1"]}],"paused":null,"held":0}"#)).unwrap();
+        let kept = ListenState::from_js(&js(r#"{"heads":["p1","g1"],"resolvedAt":"2026-12-25T08:13:40.866Z","failure":null,"members":[{"heads":["p1"]},{"heads":["g1"]}],"paused":null,"held":0}"#)).unwrap();
         let read_by: Vec<(String, Vec<String>)> = listen.plan.members.iter().enumerate().map(|(member, plan)| (shown_type(listen, &plan.hops[1].to), kept.resolution.watching(&listen.plan, member).heads)).collect();
         assert_eq!(read_by, [("Person".to_string(), vec!["p1".to_string()]), ("Team".to_string(), vec!["g1".to_string()])]);
     }
