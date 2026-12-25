@@ -401,13 +401,14 @@ fn a_write_s_explicit_type_written_as_a_walk_is_refused_by_the_parser() {
     assert!(refusal.starts_with("A type address ('<pipeline-[:…]->>') doesn't fit here"), "{refusal}");
 }
 
-/// Refused only until stage F2 of the full walk work files the selection a
-/// written type's WHERE needs. Until then a base selected by a WHERE is
-/// known only where the tool filed it for a body's walk; this program walks
-/// none, so the type stays on the base type, which has no `Deals`. F2's
-/// builder: this test turns into one that checks clean.
+/// The checker types a written walk only with the selections its catalog
+/// holds. Given none for this WHERE, the type stays on the base type, which
+/// has no `Deals`. The tool files the selection a written type's WHERE
+/// makes, so through `listen-fire check` the type is the `Ops` base's
+/// `Deals` and this program's `return` of text is refused as no record
+/// (`crates/lf/tests/full_walk_types.rs`).
 #[test]
-fn a_return_type_s_where_no_body_walk_repeats_is_refused_until_its_selection_is_filed() {
+fn a_return_type_s_where_is_refused_by_a_checker_given_no_selection_for_it() {
     let mut catalog = two_bases_catalog();
     catalog["adapters"]["pipeline"]["schemas"][""]["refinements"] = json!({});
     let unfiled = CatalogSnapshot::load(&catalog.to_string()).unwrap();
