@@ -1,7 +1,8 @@
 //! 0.18.2: the check hands the run the type it resolved each written type to
 //! that the run reads, so the run never resolves one by itself: each node's
-//! field, declared or written in place, and each type argument
-//! (`members(<T>)`), as the `resolvedType` stamp on the node the type is
+//! field, declared or written in place, each type argument
+//! (`members(<T>)`) and each parameter typed as a value, as the
+//! `resolvedType` stamp on the node the type is
 //! written in. The run reads the stamp by the written type's span
 //! (movement-engine program.rs).
 
@@ -43,7 +44,8 @@ fn resolved(source: &str) -> Vec<(String, Json)> {
     for stamp in answer.stamps.iter().filter(|s| s.get("resolvedType").is_some()) {
         let path = stamp["path"].as_str().unwrap();
         let node = tree.pointer(path).unwrap_or_else(|| panic!("{path}"));
-        let written = node["type"].as_str().unwrap_or_else(|| panic!("{path} is no written type: {node}")).to_string();
+        // A parameter's type is a tree of its own: its name is the one written.
+        let written = node["type"].as_str().or_else(|| node["type"]["graph"].as_str()).unwrap_or_else(|| panic!("{path} is no written type: {node}")).to_string();
         found.push((written, stamp["resolvedType"].clone()));
     }
     found.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_string().cmp(&b.1.to_string())));
@@ -58,6 +60,8 @@ fn each_node_field_and_type_argument_carries_the_type_the_check_resolved_it_to()
         ("S".to_string(), stage.clone()),
         ("S".to_string(), stage.clone()),
         ("text".to_string(), json!({ "kind": "maybeAbsent", "of": "text" })),
+        // `main`'s parameter, a value: the run binds its argument as one.
+        ("text".to_string(), json!("text")),
     ];
     let found = resolved(SOURCE);
     // The borrowed type argument is written as the parser keeps it.
