@@ -154,6 +154,16 @@ impl Checker<'_> {
         }
     }
 
+    /// The type the check resolved the type written at `span` in `file`
+    /// (none: the program checked) to: the `resolvedType` stamp a run
+    /// reads. None where the check stamped none there.
+    pub(crate) fn resolved_type(&self, file: Option<&str>, span: Span) -> Option<Option<&movement_parser::catalog::types::SchemaFieldType>> {
+        self.stamps.recorded.iter().find_map(|recorded| match &recorded.kind {
+            StampKind::ResolvedType(resolved) if recorded.site == StampSite { file: file.map(str::to_string), nested: Vec::new(), span } => Some(resolved.as_ref()),
+            _ => None,
+        })
+    }
+
     /// `stamp`, at a site recorded earlier.
     pub fn stamp_at(&mut self, site: StampSite, kind: StampKind) {
         let recorded = &mut self.stamps.recorded;

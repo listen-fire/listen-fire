@@ -46,7 +46,7 @@ use movement_parser::util::form::{form_of_text, read_json_text};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 
-use crate::families::arg_fit::{Handed, HandedFit, as_the_engine_addresses, function_params, judge_record_handed, takes_only_systems_records};
+use crate::families::arg_fit::{Handed, HandedFit, as_the_engine_addresses, declared_params, judge_record_handed, takes_only_systems_records};
 use crate::resume_view::{ResumeView, TextPlace};
 use crate::types::field::{HeldWalk, Ty, handle_within, is_maybe_absent, maybe_absent, spell_type, strip_absent};
 use crate::types::position::{ClosureParam, Position, SystemAddress, describe_position};
@@ -328,6 +328,8 @@ fn declared(function: &str, text: Text) -> Current {
     let span = found.span;
     let exported = found.exported == Some(true);
     let library = |path: &str| catalog.files.as_ref().and_then(|files| files.get(path)).map(|file| file.source.clone());
+    let (_, checker) = crate::run_check(&program, catalog, options());
+    let reading = node_kinds::Reading { program: &program, library: &library, checker: &checker };
     let written = found
         .params
         .iter()
@@ -337,11 +339,11 @@ fn declared(function: &str, text: Text) -> Current {
                 _ => None,
             };
             let part = named.as_ref().is_some_and(|(_, part)| *part);
-            let node = named.as_ref().filter(|_| !part).and_then(|(name, _)| node_kinds(name, &program, &library));
+            let node = named.as_ref().filter(|_| !part).and_then(|(name, _)| node_kinds(name, &reading));
             WrittenParam { name: param.name.clone(), typed: param.type_.is_some(), named: named.map(|(name, _)| name), part, node, optional: param.optional }
         })
         .collect();
-    let typed = function_params(&program, catalog, options(), function);
+    let typed = declared_params(&checker, function);
     Current::Declared { span, exported, written, typed }
 }
 

@@ -1,40 +1,52 @@
 //! A declared node as the engine reads it when data arrives for it at a
 //! fire (movement-engine `listen_landing.rs`, `DeclaredPayload::of`,
-//! `PayloadNode::of`, `ValueKind::of`): each field's kind and whether it may
-//! be missing, each nested node, `extends` folded in, a node imported from
-//! another file read with that file's option sets. Read from the written
-//! text, not the checker's schema: the checker reads a field type it does
-//! not know as text, the engine as any value. The two must change together.
+//! `PayloadNode::of`, `Owner::field_kind`, `ValueKind::of_type`): each
+//! field's kind and whether it may be missing, each nested node, `extends`
+//! folded in, a node imported from another file read in that file. A
+//! field's kind is read from the type the check resolved for it, the
+//! `resolvedType` stamp the run reads (crate::answer), so the comparison
+//! and the run hold a fire to one resolution. The two must change together.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use movement_parser::ast::{ImportSource, Program, ShapeDeclaration, ShapeNode, Statement};
+use movement_parser::ast::{ImportSource, Program, ShapeDeclaration, ShapeField, ShapeNode, Statement};
+use movement_parser::catalog::types::{Composite, FieldType, Scalar};
 use movement_parser::util::form::form_of_text;
+
+use crate::checker::Checker;
 
 /// What JSON a declared field takes (the engine's `ValueKind`). Two are
 /// equal where the engine reads them alike: an option set by its options,
 /// whatever its name.
 #[derive(PartialEq)]
 pub(crate) enum Kind {
-    /// Any string: `text`, `date` and `datetime` alike.
+    /// Any string: `text`, `date`, `datetime` and an open option set alike.
     Text,
     Number,
     Boolean,
     OneOf(Vec<String>),
-    /// `json`, a file, a brand, or any type the kinds do not name. The
+    /// `json`, a file, or a type whose JSON the engine does not read. The
     /// written type is kept for comparing two: the engine reads them alike,
     /// the checker (which holds a system's record to the node) may not.
     Any(String),
 }
 
 impl Kind {
-    fn of(written: &str, enums: &HashMap<String, Vec<String>>) -> Kind {
-        match written.trim() {
-            "text" | "date" | "datetime" => Kind::Text,
-            "number" => Kind::Number,
-            "boolean" => Kind::Boolean,
-            other => enums.get(other.trim_matches('`')).map_or_else(|| Kind::Any(other.to_string()), |options| Kind::OneOf(options.clone())),
+    /// `ValueKind::of_type`: what JSON a value of the type the check
+    /// resolved takes; `written`, the field's type as written.
+    fn of(typed: &FieldType, written: &str) -> Kind {
+        match typed {
+            FieldType::Scalar(Scalar::Text | Scalar::Date | Scalar::Datetime) => Kind::Text,
+            FieldType::Scalar(Scalar::Number) => Kind::Number,
+            FieldType::Scalar(Scalar::Boolean) => Kind::Boolean,
+            FieldType::Scalar(Scalar::File | Scalar::Json | Scalar::Absent | Scalar::Never) => Kind::Any(written.to_string()),
+            FieldType::Composite(Composite::Enum { options, open: None }) => Kind::OneOf(options.clone()),
+            FieldType::Composite(Composite::Enum { open: Some(_), .. }) => Kind::Text,
+            FieldType::Composite(Composite::Branded { of, .. } | Composite::MaybeAbsent { of }) => Kind::of(of, written),
+            FieldType::Composite(Composite::List { .. } | Composite::Tuple { .. } | Composite::Dict { .. } | Composite::Union { .. } | Composite::Owned { .. } | Composite::Record { .. }) => {
+                Kind::Any(written.to_string())
+            }
         }
     }
 }
@@ -55,16 +67,26 @@ pub(crate) struct NodeKinds {
     pub children: Vec<(String, NodeKinds)>,
 }
 
-/// One file's nodes, option sets and file imports (the engine's `FileScope`).
+/// A text as its own check read it: the program, another file's text by its
+/// path, and the check of the program, whose stamps cover the files it imports.
+pub(crate) struct Reading<'r, 'c> {
+    pub program: &'r Program,
+    pub library: &'r dyn Fn(&str) -> Option<String>,
+    pub checker: &'r Checker<'c>,
+}
+
+/// One file's nodes, option sets and file imports (the engine's
+/// `FileScope`), and its path (none: the program checked).
 struct Scope {
+    path: Option<String>,
     shapes: HashMap<String, ShapeDeclaration>,
     enums: HashMap<String, Vec<String>>,
     imports: HashMap<String, (String, String)>,
 }
 
 impl Scope {
-    fn of(program: &Program) -> Scope {
-        let mut scope = Scope { shapes: HashMap::new(), enums: HashMap::new(), imports: HashMap::new() };
+    fn of(program: &Program, path: Option<String>) -> Scope {
+        let mut scope = Scope { path, shapes: HashMap::new(), enums: HashMap::new(), imports: HashMap::new() };
         for statement in &program.statements {
             match statement {
                 Statement::Shape(shape) => {
@@ -87,23 +109,24 @@ impl Scope {
     }
 }
 
-/// The node `name` as `program` reads it; `library`, another file's text by
-/// its path. None where the node, a base it extends, or a file on the way
-/// does not resolve: the engine refuses every fire to such a parameter
-/// (`fire.rs`, `unresolved_node`), where the checker may have typed it
-/// otherwise, so the comparison counts such a fire unjudged.
-pub(crate) fn node_kinds(name: &str, program: &Program, library: &dyn Fn(&str) -> Option<String>) -> Option<NodeKinds> {
-    node(name.trim().trim_matches('`'), &Rc::new(Scope::of(program)), library, 0)
+/// The node `name` as `reading`'s program reads it. None where the node, a
+/// base it extends, or a file on the way does not resolve, or the check
+/// typed one of its fields as nothing: the engine refuses every fire to
+/// such a parameter (`fire.rs`, `unresolved_node`; `Checked::field_type`),
+/// where the checker may have typed it otherwise, so the comparison counts
+/// such a fire unjudged.
+pub(crate) fn node_kinds(name: &str, reading: &Reading<'_, '_>) -> Option<NodeKinds> {
+    node(name.trim().trim_matches('`'), &Rc::new(Scope::of(reading.program, None)), reading, 0)
 }
 
-fn node(name: &str, scope: &Rc<Scope>, library: &dyn Fn(&str) -> Option<String>, depth: usize) -> Option<NodeKinds> {
-    let (shape, owner) = shape(scope, name, library, 0)?;
+fn node(name: &str, scope: &Rc<Scope>, reading: &Reading<'_, '_>, depth: usize) -> Option<NodeKinds> {
+    let (shape, owner) = shape(scope, name, reading, 0)?;
     let base = match &shape.extends {
         None => None,
-        Some(base) if depth < 16 => Some(node(&base.name, &owner, library, depth + 1)?),
+        Some(base) if depth < 16 => Some(node(&base.name, &owner, reading, depth + 1)?),
         Some(_) => return None,
     };
-    let mut kinds = of(&shape.root, base, &owner);
+    let mut kinds = of(&shape.root, base, &owner, reading.checker)?;
     kinds.name = shape.name.clone();
     Some(kinds)
 }
@@ -116,23 +139,35 @@ fn is_built_in(written: &str, scope: &Scope) -> bool {
 }
 
 /// `FileScope::shape`: the declaration and the file that declares it.
-fn shape(scope: &Rc<Scope>, name: &str, library: &dyn Fn(&str) -> Option<String>, hops: usize) -> Option<(ShapeDeclaration, Rc<Scope>)> {
+fn shape(scope: &Rc<Scope>, name: &str, reading: &Reading<'_, '_>, hops: usize) -> Option<(ShapeDeclaration, Rc<Scope>)> {
     if let Some(shape) = scope.shapes.get(name) {
         return Some((shape.clone(), scope.clone()));
     }
     let (path, exported) = scope.imports.get(name).filter(|_| hops < 16)?;
-    let program = movement_parser::stmt::parse_program(&form_of_text(&library(path)?), false).ok()?;
-    shape(&Rc::new(Scope::of(&program)), exported, library, hops + 1)
+    let program = movement_parser::stmt::parse_program(&form_of_text(&(reading.library)(path)?), false).ok()?;
+    shape(&Rc::new(Scope::of(&program, Some(path.clone()))), exported, reading, hops + 1)
+}
+
+/// `Checked::field_type`: the field's kind by the type the check resolved
+/// for it in its own file, and whether it may be absent. None where the
+/// check stamped no type there (it refused the field's type).
+fn field_kind(field: &ShapeField, scope: &Scope, checker: &Checker<'_>) -> Option<(Kind, bool)> {
+    let written = field.type_.trim();
+    Some(match checker.resolved_type(scope.path.as_deref(), field.span)? {
+        None => (Kind::Any(written.to_string()), field.nullable == Some(true)),
+        Some(FieldType::Composite(Composite::MaybeAbsent { of })) => (Kind::of(of, written), true),
+        Some(typed) => (Kind::of(typed, written), field.nullable == Some(true)),
+    })
 }
 
 /// `PayloadNode::of`: a field or nested node the base declares is replaced
 /// by one of the same name.
-fn of(node: &ShapeNode, base: Option<NodeKinds>, scope: &Scope) -> NodeKinds {
-    let enums = &scope.enums;
+fn of(node: &ShapeNode, base: Option<NodeKinds>, scope: &Scope, checker: &Checker<'_>) -> Option<NodeKinds> {
     let mut out = base.unwrap_or(NodeKinds { name: node.name.clone(), written: Some(Vec::new()), fields: Vec::new(), children: Vec::new() });
     for field in &node.fields {
         out.fields.retain(|(name, ..)| *name != field.name);
-        out.fields.push((field.name.clone(), Kind::of(&field.type_, enums), field.nullable == Some(true)));
+        let (kind, absent) = field_kind(field, scope, checker)?;
+        out.fields.push((field.name.clone(), kind, absent));
         let exact = is_built_in(&field.type_, scope).then(|| (field.name.clone(), field.type_.clone(), field.nullable == Some(true)));
         out.written = out.written.take().and_then(|mut written| {
             written.retain(|(name, ..)| *name != field.name);
@@ -142,11 +177,11 @@ fn of(node: &ShapeNode, base: Option<NodeKinds>, scope: &Scope) -> NodeKinds {
     }
     for child in &node.children {
         out.children.retain(|(name, _)| *name != child.name);
-        let nested = of(child, None, scope);
+        let nested = of(child, None, scope, checker)?;
         if nested.written.is_none() {
             out.written = None;
         }
         out.children.push((child.name.clone(), nested));
     }
-    out
+    Some(out)
 }

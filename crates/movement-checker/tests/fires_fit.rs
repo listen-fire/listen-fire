@@ -904,8 +904,10 @@ fn a_node_whose_field_names_another_node_is_never_unchanged() {
     let both = "node Person {\n  Name: <text>\n}\n";
     let deal = "  Name: <text>\n  Owner: <Person | null>\n";
     let answer = a_company_meets_deal(both, deal, deal);
-    // Judged in full, which holds the record to the declared field types.
-    assert_eq!((verdict(&answer), unchanged(&answer)), (REFUSED, 0), "{answer:#}");
+    // The check types a node's field by no node, so the engine reads no
+    // kind for `Owner` and refuses every fire to `Deal`
+    // (`Checked::field_type`): unjudged, as for a node that does not resolve.
+    assert_eq!((verdict(&answer), unchanged(&answer)), (UNJUDGED, 0), "{answer:#}");
 }
 
 #[test]
@@ -1102,7 +1104,7 @@ fn a_fire_outside_a_borrowed_choice_is_refused_as_outside_a_declared_one() {
         let outside = hands_to_found("{Stage: P}", &found_typed(borrowed), json!({}));
         assert_eq!(verdict(&outside), REFUSED, "<{borrowed}>: {outside:#}");
         assert_eq!(findings(&outside)[0]["fails"], findings(&declared)[0]["fails"], "<{borrowed}>: {outside:#}");
-        assert!(message(&findings(&outside)[0]).contains("`Stage` is \"Pending\""), "<{borrowed}>: {outside:#}");
+        assert!(message(&findings(&outside)[0]).contains("`Stage` is `\"Pending\"`"), "<{borrowed}>: {outside:#}");
         let inside = hands_to_found("{Stage: W}", &found_typed(borrowed), json!({}));
         assert_eq!(verdict(&inside), FITS, "<{borrowed}>: {inside:#}");
     }

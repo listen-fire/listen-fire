@@ -677,7 +677,7 @@ pub fn function_params_answered(program: &Program, catalog: &CatalogSnapshot, op
     (params, ran.answer(program, catalog, asked))
 }
 
-fn declared_params(checker: &crate::checker::Checker<'_>, function: &str) -> Option<Vec<ClosureParam>> {
+pub(crate) fn declared_params(checker: &crate::checker::Checker<'_>, function: &str) -> Option<Vec<ClosureParam>> {
     let Resolution::Found(id) = checker.scopes.resolve(ScopeId(0), function) else { return None };
     if checker.scopes.symbol(id).kind != crate::scope::SymbolKind::Movement || checker.movement_declaration(id).is_none_or(|(movement, _)| movement.listen_handler) {
         return None;
