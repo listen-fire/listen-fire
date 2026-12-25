@@ -94,7 +94,7 @@ pub fn member_only(members: &[Position], offers: impl Fn(&Position) -> bool, sub
             None => {
                 let shown = crate::types::position::shown_name(&offering.instance.schema, &offering.position);
                 format!(
-                    "Narrow it first (no test names it: more than one type of '{}' shows '{shown}', and no walk from '{}' reaches only this one)",
+                    "Narrow it first (no test names it: more than one type of '{}' shows '{shown}', and no root collection of '{}' lands on it alone, nor on a record whose '-[:{edge}]->' does)",
                     past.instance, past.instance
                 )
             }
