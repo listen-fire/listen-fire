@@ -2653,16 +2653,18 @@ impl crate::checker::Checker<'_> {
 /// decided by fewer of `filter`'s parts than it has: the others drop
 /// records of the member itself.
 fn picked_by_some_parts(schema: &movement_parser::catalog::types::InstanceSchema, declared: &str, filter: &Expression, deciding: usize) -> bool {
-    // A host that filed a selection and named no part of it as
-    // deciding says nothing about the other parts, so none is refused.
-    let Ok(filter_json) = serde_json::to_value(filter) else { return false };
+    let parts = conjuncts(filter).len();
+    // A host that filed a selection and named no part of it as deciding
+    // picked the member by the WHERE: by its one part, or by parts some of
+    // which may only filter.
+    let Ok(filter_json) = serde_json::to_value(filter) else { return true };
     let key = movement_parser::catalog::helpers::refinement_key(declared, &filter_json);
     let selection_filed = schema.refinements.as_ref().is_some_and(|table| table.contains_key(&key));
     let parts_filed = schema.selected_by.as_ref().is_some_and(|table| table.contains_key(&key));
     if selection_filed && !parts_filed {
-        return false;
+        return parts > 1;
     }
-    deciding < conjuncts(filter).len()
+    deciding < parts
 }
 
 /// An earlier hop's WHERE of a type test whose left out records reach the
