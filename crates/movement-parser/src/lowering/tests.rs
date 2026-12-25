@@ -574,7 +574,7 @@ fn an_is_test_is_refused_off_the_top_level_or_without_a_position_type() {
     assert_eq!(condition_refused("a OR r IS <crm>"), nested);
     assert_eq!(condition_refused("(r IS <crm>)"), nested);
     assert_eq!(condition_refused("x-[:a WHERE r IS <c>]->.b"), nested);
-    let expects = "IS expects a position type in angle brackets like <graph> or <graph-[:position]->>";
+    let expects = "IS expects a position type in angle brackets like <graph> or <graph-[:…]->>";
     assert_eq!(condition_refused("r IS <text | null>"), expects);
     assert_eq!(
         condition_refused("r IS <crm-[:a]->[]>"),

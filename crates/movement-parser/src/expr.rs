@@ -1831,7 +1831,7 @@ mod tests {
         );
         assert_eq!(
             error("x IS 5"),
-            ("IS expects a position type in angle brackets like <graph> or <graph-[:position]->>, got \"5\"".into(), 5)
+            ("IS expects a position type in angle brackets like <graph> or <graph-[:…]->>, got \"5\"".into(), 5)
         );
     }
 
