@@ -37,6 +37,18 @@ describe('a stamp from the Rust checker', () => {
     // `file` names a library's stamp; it is the site, not a fact.
     const written = [...(body ?? '').matchAll(/stamp\["(\w+)"\] =/g)].map((fact) => fact[1]).filter((name) => name !== 'file');
     expect([...STAMP_FACTS].sort()).toEqual([...written].sort());
+    // Each arm writes its fact in place: an arm that hands the stamp to a
+    // helper would write one this test cannot see.
+    const arms = [...(body ?? '').matchAll(/StampKind::\w+/g)].length;
+    expect(arms).toBe(written.length);
+  });
+
+  it('accepts exactly the facts the engine reads', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../../../../crates/movement-engine/src/program.rs'), 'utf8');
+    const list = /const FACTS: \[&str; \d+\] = \[([^\]]*)\]/.exec(source)?.[1];
+    expect(list).toBeDefined();
+    const read = [...(list ?? '').matchAll(/"(\w+)"/g)].map((fact) => fact[1]);
+    expect([...STAMP_FACTS].sort()).toEqual([...read].sort());
   });
 
   it('refuses a stamp of more than one fact, naming them', () => {
