@@ -13,9 +13,12 @@
 
 use std::collections::HashMap;
 
-use movement_parser::ast::{ALIAS_CHAIN_LIMIT, ImportSource, ParamTypeRef, Program, ShapeDeclaration, ShapeNode, Statement, ValueType, follow_aliases};
+use movement_parser::ast::{ALIAS_CHAIN_LIMIT, ImportSource, ParamTypeRef, Program, ShapeDeclaration, ShapeField, ShapeNode, Statement, ValueType, follow_aliases};
+use movement_parser::catalog::types::{Composite, FieldType, Scalar};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
+
+use crate::program::{Checked, DeclaringFile};
 
 /// A listen's stated landing: the node, as a host checks what lands against
 /// it before any run. As JSON (`landing_node`), a host reads it once per
@@ -66,6 +69,21 @@ impl ValueKind {
         }
     }
 
+    /// What JSON a value of the type the check resolved takes.
+    fn of_type(typed: &FieldType) -> ValueKind {
+        match typed {
+            FieldType::Scalar(Scalar::Text | Scalar::Date | Scalar::Datetime) => ValueKind::Text,
+            FieldType::Scalar(Scalar::Number) => ValueKind::Number,
+            FieldType::Scalar(Scalar::Boolean) => ValueKind::Boolean,
+            FieldType::Scalar(Scalar::File | Scalar::Json | Scalar::Absent | Scalar::Never) => ValueKind::Any,
+            FieldType::Composite(Composite::Enum { options, open: None }) => ValueKind::OneOf(options.clone()),
+            FieldType::Composite(Composite::Enum { open: Some(_), .. }) => ValueKind::Text,
+            // A brand narrows the type for the checker; the value is its base's.
+            FieldType::Composite(Composite::Branded { of, .. } | Composite::MaybeAbsent { of }) => ValueKind::of_type(of),
+            FieldType::Composite(Composite::List { .. } | Composite::Tuple { .. } | Composite::Dict { .. } | Composite::Union { .. } | Composite::Owned { .. } | Composite::Record { .. }) => ValueKind::Any,
+        }
+    }
+
     pub(crate) fn describe(&self) -> String {
         match self {
             ValueKind::Text => "text".into(),
@@ -98,20 +116,41 @@ pub(crate) fn json_kind(value: &Json) -> &'static str {
     }
 }
 
+/// The file a node is declared in, as a stated node's fields are read there.
+struct Owner<'o, 'a> {
+    scope: &'o FileScope<'a>,
+    file: DeclaringFile,
+    /// The declared node's own name, as a field it cannot type names it.
+    node: &'o str,
+    types: Option<&'o Checked>,
+}
+
+impl Owner<'_, '_> {
+    /// What JSON `field` takes, and whether it may be absent.
+    fn field_kind(&self, field: &ShapeField) -> Result<(ValueKind, bool), String> {
+        if let Some(checked) = self.types {
+            let (typed, absent) = checked.field_type(&self.file, self.node, field)?;
+            return Ok((typed.as_ref().map_or(ValueKind::Any, ValueKind::of_type), absent));
+        }
+        let (named, absent) = through_aliases(&field.type_, |name| self.scope.alias(name));
+        let kind = named.map_or_else(ValueKind::OneOf, |name| ValueKind::of(&name, &self.scope.enums));
+        Ok((kind, absent || field.nullable == Some(true)))
+    }
+}
+
 impl PayloadNode {
-    fn of(node: &ShapeNode, base: Option<PayloadNode>, owner: &FileScope<'_>) -> PayloadNode {
+    fn of(node: &ShapeNode, base: Option<PayloadNode>, owner: &Owner<'_, '_>) -> Result<PayloadNode, String> {
         let mut out = base.unwrap_or(PayloadNode { fields: Vec::new(), children: Vec::new() });
         for field in &node.fields {
             out.fields.retain(|f| f.name != field.name);
-            let (named, absent) = through_aliases(&field.type_, |name| owner.alias(name));
-            let kind = named.map_or_else(ValueKind::OneOf, |name| ValueKind::of(&name, &owner.enums));
-            out.fields.push(PayloadField { name: field.name.clone(), kind, nullable: absent || field.nullable == Some(true) });
+            let (kind, nullable) = owner.field_kind(field)?;
+            out.fields.push(PayloadField { name: field.name.clone(), kind, nullable });
         }
         for child in &node.children {
             out.children.retain(|(name, _)| *name != child.name);
-            out.children.push((child.name.clone(), PayloadNode::of(child, None, owner)));
+            out.children.push((child.name.clone(), PayloadNode::of(child, None, owner)?));
         }
-        out
+        Ok(out)
     }
 
     fn misfits(&self, value: &Json, path: &str, out: &mut Vec<String>) {
@@ -222,10 +261,11 @@ impl<'a> FileScope<'a> {
     }
 
     /// The node `name` as this file means it, and the file that declares it:
-    /// its own, or the one it imports it from (through any chain of imports).
-    fn shape<'s>(&'s self, name: &str, scopes: &'s HashMap<String, FileScope<'a>>, hops: usize) -> Option<(&'a ShapeDeclaration, &'s FileScope<'a>)> {
+    /// its own (no path), or the one it imports it from (through any chain
+    /// of imports), by its path.
+    fn shape<'s>(&'s self, name: &str, scopes: &'s HashMap<String, FileScope<'a>>, hops: usize) -> Option<(&'a ShapeDeclaration, &'s FileScope<'a>, Option<&'s str>)> {
         if let Some(shape) = self.shapes.get(name) {
-            return Some((shape, self));
+            return Some((shape, self, None));
         }
         // `type Dl = <Deal>`: the node itself.
         if let Some(named) = self.aliases.get(name).and_then(|aliased| aliased.plain_name()) {
@@ -233,23 +273,38 @@ impl<'a> FileScope<'a> {
             return self.shape(end, scopes, hops + 1).filter(|_| hops < 16);
         }
         let (path, exported) = self.imports.get(name).filter(|_| hops < 16)?;
-        scopes.get(path)?.shape(exported, scopes, hops + 1)
+        let (shape, owner, at) = scopes.get(path)?.shape(exported, scopes, hops + 1)?;
+        Some((shape, owner, at.or(Some(path.as_str()))))
     }
 }
 
+/// Where a stated node is read: the file that states it, the other files
+/// by path (for a node it imports), and the check of the program, whose
+/// types a field is read by when it is handed.
+pub struct PayloadScope<'r, 'a> {
+    pub scope: &'r FileScope<'a>,
+    pub scopes: &'r HashMap<String, FileScope<'a>>,
+    pub types: Option<&'r Checked>,
+}
+
 impl DeclaredPayload {
-    /// The node `name` as `scope` means it, a base it extends folded in;
-    /// `scopes` are the other files' by name, for a node it imports. None
-    /// when no such node is declared or imported (the checker refuses that
-    /// listen).
-    pub fn of(name: &str, scope: &FileScope<'_>, scopes: &HashMap<String, FileScope<'_>>) -> Option<DeclaredPayload> {
-        fn node(name: &str, scope: &FileScope<'_>, scopes: &HashMap<String, FileScope<'_>>, depth: usize) -> Option<PayloadNode> {
-            let (shape, owner) = scope.shape(name, scopes, 0)?;
-            let base = shape.extends.as_ref().filter(|_| depth < 16).and_then(|b| node(&b.name, owner, scopes, depth + 1));
-            Some(PayloadNode::of(&shape.root, base, owner))
+    /// The node `name` as `reading`'s file means it, a base it extends
+    /// folded in. None when no such node is declared or imported (the
+    /// checker refuses that listen); Err, why a field of it cannot be read.
+    pub fn of(name: &str, reading: &PayloadScope<'_, '_>) -> Result<Option<DeclaredPayload>, String> {
+        fn node(name: &str, scope: &FileScope<'_>, at: Option<&str>, reading: &PayloadScope<'_, '_>, depth: usize) -> Result<Option<PayloadNode>, String> {
+            let Some((shape, scope, declared_at)) = scope.shape(name, reading.scopes, 0) else { return Ok(None) };
+            let at = declared_at.or(at);
+            let base = match shape.extends.as_ref().filter(|_| depth < 16) {
+                Some(base) => node(&base.name, scope, at, reading, depth + 1)?,
+                None => None,
+            };
+            let file = at.map_or(DeclaringFile::Root, |path| DeclaringFile::Library(path.to_string()));
+            let owner = Owner { scope, file, node: &shape.name, types: reading.types };
+            PayloadNode::of(&shape.root, base, &owner).map(Some)
         }
         let name = name.trim().trim_matches('`');
-        Some(DeclaredPayload { name: name.to_string(), node: node(name, scope, scopes, 0)? })
+        Ok(node(name, reading.scope, None, reading, 0)?.map(|node| DeclaredPayload { name: name.to_string(), node }))
     }
 
     /// What of `landing` (a record's fields, or a body) does not fit the
@@ -266,7 +321,8 @@ impl DeclaredPayload {
 /// parse or declares no such node.
 pub fn landing_node(source: &str, node: &str) -> Result<DeclaredPayload, String> {
     let program = movement_parser::stmt::parse_program(source, false).map_err(|e| format!("the source does not parse: {}", e.message))?;
-    DeclaredPayload::of(node, &FileScope::of(&program), &HashMap::new()).ok_or_else(|| format!("the source declares no node {node}"))
+    let reading = PayloadScope { scope: &FileScope::of(&program), scopes: &HashMap::new(), types: None };
+    DeclaredPayload::of(node, &reading)?.ok_or_else(|| format!("the source declares no node {node}"))
 }
 
 /// `node` as the single file `source` declares it (`landing_node`), and what
@@ -305,7 +361,7 @@ mod tests {
         let hooks = "import { Payment as Paid } from \"types\"\nfunction paid(e: <Paid>) {\n}\n";
         let (types, hooks) = (movement_parser::stmt::parse_program(types, false).unwrap(), movement_parser::stmt::parse_program(hooks, false).unwrap());
         let scopes: HashMap<String, FileScope<'_>> = [("types".to_string(), FileScope::of(&types)), ("hooks".to_string(), FileScope::of(&hooks))].into_iter().collect();
-        let paid = DeclaredPayload::of("Paid", &scopes["hooks"], &scopes).unwrap();
+        let paid = DeclaredPayload::of("Paid", &PayloadScope { scope: &scopes["hooks"], scopes: &scopes, types: None }).unwrap().unwrap();
         assert_eq!(paid.name, "Paid");
         assert!(paid.misfits(&json!({ "id": "p", "amount": 1, "currency": "usd" })).is_empty());
         assert_eq!(
@@ -313,7 +369,7 @@ mod tests {
             ["`id` is missing (text)", "`amount` is text, not a number", "`currency` is text, not one of \"usd\", \"eur\""],
         );
         assert!(scopes["hooks"].imports("Paid") && !scopes["types"].imports("Paid"));
-        assert!(DeclaredPayload::of("Paid", &scopes["hooks"], &HashMap::new()).is_none(), "an import whose file is not in the set names no node");
+        assert!(DeclaredPayload::of("Paid", &PayloadScope { scope: &scopes["hooks"], scopes: &HashMap::new(), types: None }).unwrap().is_none(), "an import whose file is not in the set names no node");
     }
 
     /// What a landing reads a field as, from the source alone, for each form

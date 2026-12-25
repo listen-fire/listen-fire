@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use movement_engine::listen_judge::{ArrivedRecord, Judging, PlanArrival, PluginAnswers, Reading, UndecidedReason, Verdict, arrival_as_read, host_calls, judge_arrival, named_fields};
 use movement_engine::stamp::{Stamped, stamped};
-use movement_engine::listen_landing::{DeclaredPayload, FileScope};
+use movement_engine::listen_landing::{DeclaredPayload, FileScope, PayloadScope};
 use movement_parser::ast::{RValue, Statement};
 use movement_parser::catalog::types::{CatalogSnapshot, InstanceSchema};
 use movement_parser::listen_plan::{HopJudged, ListenPlan};
@@ -505,7 +505,14 @@ fn listens_of(file: &crate::sources::Parsed, program: &movement_parser::ast::Pro
         };
         // The node the listen states its untyped landing is: what lands
         // reaches it only when it fits.
-        let payload = plan.landing.as_deref().and_then(|name| DeclaredPayload::of(name, scope, scopes));
+        let reading = PayloadScope { scope, scopes, types: None };
+        let payload = match plan.landing.as_deref().map(|name| DeclaredPayload::of(name, &reading)).transpose() {
+            Ok(payload) => payload.flatten(),
+            Err(why) => {
+                read.unwatched.push(format!("{} the listen that fires {} states a landing it cannot read ({why}), so nothing would fire it", listen_at(file, written.unwrap_or(movement_parser::ast::Loc { line: 1, col: 1 })), plan.movement));
+                continue;
+            }
+        };
         read.listens.push(Listen {
             file: file.name.clone(),
             adapter,

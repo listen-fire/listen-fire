@@ -35,7 +35,7 @@ use crate::host::{self, runs::{Fired, Refusal}};
 use crate::js::Js;
 use crate::run::{Address, Failure, Run, Stop};
 use crate::trace::TraceEntry;
-use crate::listen_landing::{DeclaredPayload, FileScope, ValueKind, json_kind};
+use crate::listen_landing::{DeclaredPayload, FileScope, PayloadScope, ValueKind, json_kind};
 use crate::park::{at, items, pairs, text};
 
 impl Run<'_> {
@@ -397,9 +397,10 @@ impl<'p> DeclaringFile<'p> {
                 Some(options) => Wanted::Value(ValueKind::OneOf(options.to_vec())),
                 None => match self.unresolved_node(name, None, 0) {
                     Some(reason) => Wanted::Unjudged(format!("takes `{name}`, which {reason}")),
-                    None => match DeclaredPayload::of(name, &self.scope, &self.scopes) {
-                        Some(node) => Wanted::Node(node, checked.record()),
-                        None => Wanted::Unjudged(format!("takes `{name}`, which its file does not declare")),
+                    None => match DeclaredPayload::of(name, &PayloadScope { scope: &self.scope, scopes: &self.scopes, types: None }) {
+                        Ok(Some(node)) => Wanted::Node(node, checked.record()),
+                        Ok(None) => Wanted::Unjudged(format!("takes `{name}`, which its file does not declare")),
+                        Err(why) => Wanted::Unjudged(format!("takes `{name}`: {why}")),
                     },
                 },
             },

@@ -11,7 +11,10 @@ use movement_parser::ast::ExprSlot;
 use movement_parser::catalog::types::{CatalogSnapshot, Composite, FieldType, Scalar};
 use serde_json::{Value as Json, json};
 
+use std::collections::HashMap;
+
 use crate::extract::spec::{self, FieldSpec, Firing, ShapeLink, WordsScope};
+use crate::listen_landing::{DeclaredPayload, FileScope, PayloadScope};
 
 fn schema() -> Json {
     json!({
@@ -122,6 +125,46 @@ fn said_by(handed: Option<FieldType>) -> Option<Said> {
         FieldType::Composite(Composite::MaybeAbsent { of }) => Said::Typed(*of, true),
         other => Said::Typed(other, false),
     })
+}
+
+/// Whether a JSON value fits what the check says of a field.
+fn fits_said(typed: &FieldType, absent: bool, value: Option<&Json>) -> bool {
+    match (typed, value) {
+        (_, None) => absent,
+        (FieldType::Scalar(Scalar::Text), Some(value)) => value.is_string(),
+        (FieldType::Composite(Composite::Enum { options, .. }), Some(Json::String(value))) => options.contains(value),
+        (FieldType::Composite(Composite::Enum { .. }), Some(_)) => false,
+        (other, _) => panic!("the table says no type {other:?}"),
+    }
+}
+
+/// A listen's landing and a fire's payload node, read with the check's
+/// types handed, take a field as the check typed it, whatever its form:
+/// each landing below fits the node exactly when the check's type takes it.
+#[test]
+fn a_landing_reads_a_field_as_the_check_typed_it_whatever_its_form() {
+    let landings = [json!({}), json!({ "Stage": "Won" }), json!({ "Stage": "Pending" }), json!({ "Stage": "A" }), json!({ "Stage": 5 })];
+    let mut differ = Vec::new();
+    for (written, said) in forms() {
+        let Said::Typed(typed, absent) = said else { continue };
+        let checked = checked(&format!("{PRELUDE}node Found {{\n  Stage: <{written}>\n}}\n")).unwrap_or_else(|| panic!("<{written}> does not check"));
+        let scope = FileScope::of(&checked.root.program);
+        let declared = DeclaredPayload::of("Found", &PayloadScope { scope: &scope, scopes: &HashMap::new(), types: Some(&checked) });
+        let declared = match declared {
+            Ok(Some(declared)) => declared,
+            other => {
+                differ.push(format!("<{written}>: the landing is not read: {other:?}"));
+                continue;
+            }
+        };
+        for landing in &landings {
+            let fits = declared.misfits(landing).is_empty();
+            if fits != fits_said(&typed, absent, landing.get("Stage")) {
+                differ.push(format!("<{written}> given {landing}: the check says it {}, the landing: {:?}", if fits { "does not fit" } else { "fits" }, declared.misfits(landing)));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "{differ:#?}");
 }
 
 #[test]
