@@ -6,7 +6,9 @@
 //! still reach, and the current texts.
 //!
 //! `crm`: `Companies` → `Company` and `People` → `Person`; a connection
-//! may be made with a `region`.
+//! may be made with a `region`. `pipeline`: `Deals`, whose `Stage` is a
+//! choice of "Won" or "Lost" (and `Phase` the same, open), `Bases` whose
+//! records lead to them, and `Ops`, a type only written to.
 
 use movement_checker::fires_fit::fires_fit_json;
 use serde_json::{Value as Json, json};
@@ -18,7 +20,12 @@ const ADAPTERS: &str = r#"{"crm":{"canFire":false,"constructionArgs":[{"name":"r
     "writableRoots":{}}}},
     "keyed":{"canFire":false,"constructionArgs":[{"name":"key","kind":"credential","required":false}],"schemas":{
     "true":{"positions":{"Company":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"}},"writableRoots":{}},
-    "false":{"positions":{"Company":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"}},"writableRoots":{}}}}}"#;
+    "false":{"positions":{"Company":{"properties":{"Name":"text"},"edges":{}}},"collections":{"Companies":{"target":"Company"}},"writableRoots":{}}}},
+    "pipeline":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+    "Base":{"properties":{"Name":"text"},"edges":{"Deals":{"target":"tblB"}}},
+    "tblB":{"properties":{"Name":"text","Stage":{"kind":"enum","options":["Won","Lost"]},"Phase":{"kind":"enum","options":["Won","Lost"],"open":{}}},"edges":{},"displayName":"Deals"}},
+    "collections":{"Bases":{"target":"Base"},"Deals":{"target":"tblB"}},
+    "writableRoots":{"Ops":{"fields":{"Note":"text"},"requiredFields":[],"resultShape":{"externalId":"text"}}}}}}}"#;
 
 /// Two lines, so a test's own text starts on line 3.
 const HEAD: &str = "import { crm as crm_module, keyed as keyed_module } from adapters\nc = connect crm_module\n";
@@ -1051,4 +1058,132 @@ fn a_node_the_run_built_in_a_list_misfits_a_list_of_a_system_s_records() {
     let old = "function Decide(cs: <c-[:Companies]->[]>) { }\nfunction Go() {\n  n = node { Name: \"x\" }\n  fire Decide([n])\n}\n";
     let answer = ask(waiting(old, vec![at(6, 3)]), Some(old), json!({}));
     assert_eq!(verdict(&answer), REFUSED, "{answer:#}");
+}
+
+// ── a declared node's field, read as the check typed it ──
+//
+// The engine's fire reads each field of the node it holds data to by the
+// type the check resolved for it (movement-engine `listen_landing.rs`,
+// `Owner::field_kind`; the forms are its `written_types_tests`), so the
+// comparison does too.
+
+/// The declarations the current text's node reads its field by.
+const FORMS_PRELUDE: &str = "import { pipeline as pipeline_module } from adapters\npipeline = connect pipeline_module\n\
+    type Kind = <\"A\" | \"B\">\n\
+    type Choice = <\"Won\" | \"Lost\">\n\
+    type T = <text>\n\
+    type S = <pipeline-[:Deals]->.Stage>\n\
+    type A = <pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->.Stage>\n\
+    type SS = <S>\n\
+    type K2 = <Kind>\n\
+    type N = <pipeline-[:Deals]->.Stage | null>\n\
+    type BN = <pipeline-[:Bases]->.Name>\n\
+    node Note {\n  Text: <text>\n}\n";
+
+/// A run of `Go` holding `v` (typed `<argument>`; `W` is the one value
+/// "Won", `P` the one value "Pending") fires `Decide(v)`, which took a
+/// `Found` whose `Stage` was `json`; `now` is the current text.
+fn hands_to_found(argument: &str, now: &str, current_files: Json) -> Json {
+    let old = format!("type W = <\"Won\">\ntype P = <\"Pending\">\nnode Found {{\n  Stage: <json>\n}}\nfunction Decide(d: <Found>) {{ }}\nfunction Go(v: <{argument}>) {{\n  fire Decide(v)\n}}\n");
+    ask(waiting(&old, vec![at(10, 3)]), Some(now), current_files)
+}
+
+/// The current text: `Found`'s `Stage` typed `<stage>`.
+fn found_typed(stage: &str) -> String {
+    format!("{FORMS_PRELUDE}node Found {{\n  Stage: <{stage}>\n}}\nfunction Decide(d: <Found>) {{ }}\n")
+}
+
+#[test]
+fn a_fire_outside_a_borrowed_choice_is_refused_as_outside_a_declared_one() {
+    let declared = hands_to_found("{Stage: P}", &found_typed("Choice"), json!({}));
+    assert_eq!(verdict(&declared), REFUSED, "{declared:#}");
+    assert_eq!(findings(&declared)[0]["fails"], "MOVENG_FIRE_MISFIT", "{declared:#}");
+    for borrowed in ["S", "pipeline-[:Deals]->.Stage", "A"] {
+        let outside = hands_to_found("{Stage: P}", &found_typed(borrowed), json!({}));
+        assert_eq!(verdict(&outside), REFUSED, "<{borrowed}>: {outside:#}");
+        assert_eq!(findings(&outside)[0]["fails"], findings(&declared)[0]["fails"], "<{borrowed}>: {outside:#}");
+        assert!(message(&findings(&outside)[0]).contains("`Stage` is \"Pending\""), "<{borrowed}>: {outside:#}");
+        let inside = hands_to_found("{Stage: W}", &found_typed(borrowed), json!({}));
+        assert_eq!(verdict(&inside), FITS, "<{borrowed}>: {inside:#}");
+    }
+}
+
+/// What the check says a field takes: text, or one of some options, and
+/// whether it may be absent; nothing it types (it refuses the form, and the
+/// engine every fire to the node); or a form no node field is written in
+/// (the text does not parse, and neither finds the function).
+enum Takes {
+    Text(bool),
+    OneOf(&'static [&'static str], bool),
+    Refused,
+    Unparsed,
+}
+
+#[test]
+fn each_form_of_a_node_field_is_judged_at_a_fire_as_the_engine_reads_it() {
+    let won_lost: &[&str] = &["Won", "Lost"];
+    let a_b: &[&str] = &["A", "B"];
+    let forms: [(&str, Takes); 22] = [
+        ("text", Takes::Text(false)),
+        ("\"Won\" | \"Lost\"", Takes::Unparsed),
+        ("Kind", Takes::OneOf(a_b, false)),
+        ("Note", Takes::Refused),
+        ("pipeline-[:Deals]->.Stage", Takes::OneOf(won_lost, false)),
+        ("pipeline-[:Deals]->.Phase", Takes::Text(false)),
+        ("pipeline-[:Bases]->.Name", Takes::Text(false)),
+        ("pipeline-[:Ops]->.Note", Takes::Text(false)),
+        ("pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->.Stage", Takes::Unparsed),
+        ("T", Takes::Text(false)),
+        ("S", Takes::OneOf(won_lost, false)),
+        ("A", Takes::OneOf(won_lost, false)),
+        ("SS", Takes::OneOf(won_lost, false)),
+        ("K2", Takes::OneOf(a_b, false)),
+        ("BN", Takes::Text(false)),
+        ("text[]", Takes::Unparsed),
+        ("S[]", Takes::Unparsed),
+        ("text | null", Takes::Text(true)),
+        ("Kind | null", Takes::OneOf(a_b, true)),
+        ("pipeline-[:Deals]->.Stage | null", Takes::OneOf(won_lost, true)),
+        ("S | null", Takes::OneOf(won_lost, true)),
+        ("N", Takes::OneOf(won_lost, true)),
+    ];
+    // (the argument's type, the value it holds in `Stage`: none where it has no `Stage`)
+    let probes: [(&str, Option<&str>); 5] = [("{Stage: W}", Some("Won")), ("{Stage: P}", Some("Pending")), ("{Stage: number}", None), ("{Stage: text}", None), ("{Name: text}", None)];
+    let mut differ = Vec::new();
+    for (form, takes) in &forms {
+        for (argument, value) in probes {
+            let expected = match takes {
+                Takes::Refused => UNJUDGED,
+                Takes::Unparsed => REFUSED,
+                _ if argument == "{Name: text}" => match takes {
+                    Takes::Text(absent) | Takes::OneOf(_, absent) if *absent => FITS,
+                    _ => REFUSED,
+                },
+                _ if argument == "{Stage: number}" => REFUSED,
+                Takes::Text(_) => FITS,
+                Takes::OneOf(options, _) => match value {
+                    Some(value) if options.contains(&value) => FITS,
+                    _ => REFUSED,
+                },
+            };
+            let answer = hands_to_found(argument, &found_typed(form), json!({}));
+            let missing = answer["findings"][0]["fails"] == "MOVENG_FIRE_MISSING";
+            if verdict(&answer) != expected || missing != matches!(takes, Takes::Unparsed) {
+                differ.push(format!("<{form}> handed {argument}: expected {expected:?}, judged {:?}: {}", verdict(&answer), answer["findings"]));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "{differ:#?}");
+}
+
+#[test]
+fn a_field_of_an_imported_node_or_a_base_is_read_as_its_own_file_s_check_typed_it() {
+    let library = json!({ "lib/found": { "source": "type T = <text>\nexport node Found {\n  Stage: <T>\n}\nexport node Base {\n  Stage: <T>\n}\n" } });
+    let imported = "import { Found } from \"lib/found\"\nfunction Decide(d: <Found>) { }\n";
+    let extends = "type T = <text>\nnode Base {\n  Stage: <T>\n}\nnode Found extends Base {\n}\nfunction Decide(d: <Found>) { }\n";
+    let extends_imported = "import { Base } from \"lib/found\"\nnode Found extends Base {\n}\nfunction Decide(d: <Found>) { }\n";
+    for now in [imported, extends, extends_imported] {
+        assert_eq!(verdict(&hands_to_found("{Stage: number}", now, library.clone())), REFUSED, "{now}");
+        assert_eq!(verdict(&hands_to_found("{Stage: text}", now, library.clone())), FITS, "{now}");
+    }
 }
