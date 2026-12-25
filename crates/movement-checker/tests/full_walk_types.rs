@@ -529,7 +529,9 @@ fn every_place_a_type_is_written_gets_a_parameter_s_refusals() {
     // words; these cells are each place's stated difference.
     let not_tested = "an IS test tests one record type, so a union or a record of values is no test (written as an IS test of each member, or of a field)";
     let not_an_edge = "a node literal's edge lands on records of one address or one declared node, so a union or a record of values is no edge's type (written as an entry of each, or as a value entry)";
-    let differs: [(&str, &str, &[&str], &str); 4] = [
+    let one_key_type = "a record type's key holds one type, and the parser reads a `|` after it as a `| null` (a union of records is written as a list's element)";
+    let differs: [(&str, &str, &[&str], &str); 5] = [
+        ("a record type's key", "a union with one bad member", &["parse"], one_key_type),
         ("an IS test", "a record of values naming no type", &["MOV_EXPR_PARSE"], not_tested),
         ("an IS test", "a union with one bad member", &["MOV_EXPR_PARSE"], not_tested),
         ("a node literal's edge", "a record of values naming no type", &["parse"], not_an_edge),
@@ -548,6 +550,7 @@ fn every_place_a_type_is_written_gets_a_parameter_s_refusals() {
             ("a function type's return", format!("base = \"Ops\"\nfunction apply(f: <(t: <text>) => <{written}>>) {{\n  return 1\n}}\n")),
             ("a named type", format!("base = \"Ops\"\ntype V = <{written}>\n")),
             ("an IS test", format!("base = \"Ops\"\nfunction read(d: <{OPS}>) {{\n  if (d is <{written}>) {{\n    return 1\n  }}\n  return 2\n}}\n")),
+            ("a record type's key", format!("base = \"Ops\"\nfunction take(r: <{{ d: {written} }}>) {{\n  return 1\n}}\n")),
             ("a node literal's edge", format!("base = \"Ops\"\nfunction read() {{\n  n = node {{ Deals: <{written}> }}\n  return n\n}}\n")),
         ];
         let mut parameter_messages = None;
