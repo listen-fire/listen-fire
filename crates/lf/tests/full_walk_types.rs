@@ -121,8 +121,18 @@ impl Project {
     }
 
     fn check(&self) -> (i32, String) {
-        let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).arg("check").current_dir(&self.0).env_remove(RETIRED_CEILING).output().unwrap();
+        self.lf(&["check"])
+    }
+
+    fn lf(&self, args: &[&str]) -> (i32, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(args).current_dir(&self.0).env_remove(RETIRED_CEILING).output().unwrap();
         (out.status.code().unwrap_or(-1), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+    }
+
+    /// What the tool filed, by the program's walks, as `catalog --json` prints it.
+    fn catalog(&self) -> Value {
+        let (_, out) = self.lf(&["catalog", "--json"]);
+        serde_json::from_str(&out).unwrap_or_else(|e| panic!("not JSON ({e}): {out}"))
     }
 }
 
@@ -190,4 +200,37 @@ fn a_return_type_whose_where_no_body_walk_repeats_is_the_walked_table() {
     assert!(asked.iter().any(|hop| hop == "Base:b2"), "{asked:?}");
     let (code, out, _) = checked("return-record", &format!("function ops(d: <{OPS}>): <{OPS}> {{\n  return d\n}}\nfunction amount(d: <{OPS}>) {{\n  return ops(d).Amount\n}}\n"));
     assert_eq!(code, 0, "{out}");
+}
+
+const SHORT_FORM: &str = "function score(d: <at-[:Deals]->>) {\n  return 1\n}\n";
+
+/// Each base the tool files for a name only bases hold says it is a member
+/// of `Base`, and the field and value its label was read from.
+#[test]
+fn each_base_filed_for_a_name_carries_its_label() {
+    let port = serve(Asked::default());
+    let catalog = Project::new("filed", port, &format!("{HEADER}{SHORT_FORM}")).catalog();
+    let adapters = catalog["adapters"].as_object().unwrap_or_else(|| panic!("{catalog}"));
+    let mut members: Vec<Value> = adapters
+        .values()
+        .flat_map(|adapter| adapter["schemas"].as_object().into_iter().flat_map(|schemas| schemas.values()))
+        .flat_map(|schema| schema["positions"].as_object().into_iter().flat_map(|positions| positions.values()))
+        .filter_map(|position| position.get("member").cloned())
+        .collect();
+    members.sort_by_key(|member| member["value"].as_str().unwrap_or_default().to_string());
+    assert_eq!(members, [json!({ "of": "Base", "field": "Name", "value": "Ops" }), json!({ "of": "Base", "field": "Name", "value": "Pipeline Tracker" })], "{catalog}");
+}
+
+/// The short form for a table both bases hold is refused with the walk to
+/// each, and each walk printed checks when written in its place.
+#[test]
+fn the_refusal_through_the_tool_prints_a_walk_to_each_base_s_table_that_checks() {
+    let (code, out, _) = checked("short", SHORT_FORM);
+    assert_ne!(code, 0, "{out}");
+    let expected = "'Deals' is the name of 2 types 'at' holds, one in 'Pipeline Tracker' and one in 'Ops'. Name the one you mean by its walk: `<at-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->-[:Deals]->>` or `<at-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->>`";
+    assert!(out.contains("MOV_TYPE_NAME_AMBIGUOUS") && out.contains(expected), "{out}");
+    for (n, walk) in expected.split('`').skip(1).step_by(2).enumerate() {
+        let (code, out, _) = checked(&format!("pasted-{n}"), &SHORT_FORM.replace("<at-[:Deals]->>", walk));
+        assert_eq!(code, 0, "{walk}: {out}");
+    }
 }
