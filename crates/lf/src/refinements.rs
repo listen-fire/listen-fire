@@ -1716,4 +1716,30 @@ mod tests {
         let unnarrowed_sheets = "  p = s-[x:Spreadsheet]->-[t:Tables WHERE t.Name == \"Board\"]-> { return t.Size }";
         assert_eq!(codes(&checked_lines(&[unnarrowed_sheets])), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "the unnarrowed sheet has no Tables edge");
     }
+
+    const HEADER: &str = "import { sheets } from adapters\ns = connect sheets\n\n";
+
+    /// A program with no type written by a walk asks the module what it
+    /// asked before types could be: a one hop type in each place one is
+    /// written, a one hop type with a WHERE, and a name only a member holds
+    /// where 0.18.1 did not search for it. The list was read at the head
+    /// before the change.
+    #[test]
+    fn a_program_with_no_written_walk_asks_what_it_asked_before() {
+        let source = format!(
+            "{HEADER}type L = <s-[:`Deal Note`]->>\n\
+             function f(c: <s-[:Spreadsheet]->>, t: <s-[z:Spreadsheet WHERE z.Title == \"Other Sheet\"]->>): <s-[:Spreadsheet]->> {{\n  \
+               w: <s-[:Spreadsheet]->> = c\n  \
+               v: <s-[:Log]->[]> = []\n  \
+               n = node {{ sheets: <s-[:Spreadsheet]->> }}\n  \
+               g = (k: <s-[:Spreadsheet]->[]>, h: <(x: <s-[:Spreadsheet]->>) => <text>>) => 1\n  \
+               p = {PIPELINE_DEALS} {{ return d.Stage }}\n  \
+               if (c is <s-[:Spreadsheet]->>) {{\n    return c\n  }}\n  \
+               return w\n\
+             }}\n\
+             function log(l: <s-[:Log]->>) {{\n  return l.Text\n}}\n"
+        );
+        let (_, asked) = refined_clashing(&[&source]);
+        assert_eq!(asked, ["meta:", "Spreadsheet:sh1", "Table:tblE", "Note:nE", "Table:tblL", "Spreadsheet:sh2", "Table:tblD", "Note:nD"], "{source}");
+    }
 }
