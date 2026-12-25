@@ -842,6 +842,11 @@ impl<W: Walk> Grafting<'_, '_, '_, W> {
         let landings = self.landings_of(selected, &descriptor).await?;
         let projected = project_refined(self.input, &Refined { shown: &refined_shown, synthetic: &format!("{type_name}::{synthetic}"), descriptor: &descriptor, landings: &landings })?;
         let Some(Js::Obj(mut position)) = projected.position else { return Ok(None) };
+        // A refusal of a name two members' types show prints the walk to
+        // each by this label; the checker never reads one out of a key.
+        if let Some((field, value)) = self.input.walker.labelled_by(selected) {
+            position.insert("member".to_string(), Js::Obj(obj! { "of" => Js::str(type_name), "field" => Js::str(field), "value" => Js::str(value) }));
+        }
         // The member is still one of the type, and the WHERE that picked it
         // ranges over the type: the type's own fields are read as the type
         // types them (`listName != "Portfolio"` against every list's names),

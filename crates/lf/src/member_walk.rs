@@ -30,10 +30,14 @@ fn handed_key(parent: Option<&str>, field_id: &str) -> String {
     }
 }
 
-fn member_label(data: &Js) -> Option<&str> {
+/// The field a member's label is read from, and the label.
+fn member_label(data: &Js) -> Option<(&str, &str)> {
     let Js::Obj(data) = data else { return None };
-    let named = ["Title", "Name", "name", "title"].iter().find_map(|k| data.get(*k).and_then(Js::as_str).filter(|v| !v.is_empty()));
-    named.or_else(|| data.values().find_map(|v| v.as_str().filter(|v| !v.is_empty())))
+    fn label<'d>(field: &'d str, value: &'d Js) -> Option<(&'d str, &'d str)> {
+        value.as_str().filter(|v| !v.is_empty()).map(|v| (field, v))
+    }
+    let named = ["Title", "Name", "name", "title"].iter().find_map(|k| data.get(*k).and_then(|v| label(k, v)));
+    named.or_else(|| data.iter().find_map(|(field, v)| label(field, v)))
 }
 
 /// One `edgesFrom` call of the connection being described: its answer, or
@@ -99,6 +103,14 @@ impl<'a, W: Walk> Walker<'a, W> {
     /// label, else the key.
     pub(crate) fn label_of(&self, key: &str) -> String {
         self.paths.borrow().get(key).and_then(position_label).unwrap_or(key).to_string()
+    }
+
+    /// The field the member the walk files under `key` is labelled by, and
+    /// its label: what a hop's WHERE selects it by.
+    pub(crate) fn labelled_by(&self, key: &str) -> Option<(String, String)> {
+        let paths = self.paths.borrow();
+        let (field, label) = paths.get(key).and_then(position_data).and_then(member_label)?;
+        Some((field.to_string(), label.to_string()))
     }
 
     /// `membersOf`: the members of the type keyed `key` in `schema` the walk
@@ -244,7 +256,7 @@ pub(crate) fn position_data(position: &Js) -> Option<&Js> {
 
 /// `positionLabel`.
 fn position_label(position: &Js) -> Option<&str> {
-    position_data(position).and_then(member_label)
+    position_data(position).and_then(member_label).map(|(_, label)| label)
 }
 
 /// What each of a module's position args (`base:`) may be set to: the labels
@@ -256,7 +268,7 @@ pub async fn position_arg_options<W: Walk>(walk: &W, adapter_type: &str, args: &
     let mut options = BTreeMap::new();
     for arg in args {
         let members = walker.members_at_root(&arg.options_from).await?;
-        let labels: Vec<String> = members.iter().filter_map(member_label).map(str::to_string).collect();
+        let labels: Vec<String> = members.iter().filter_map(member_label).map(|(_, label)| label.to_string()).collect();
         if !labels.is_empty() {
             options.insert(arg.name.clone(), labels);
         }
