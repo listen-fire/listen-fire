@@ -887,15 +887,31 @@ fn an_is_test_of_an_alias_of_a_borrowed_field_says_one_refusal_whatever_the_reco
     assert_eq!(codes(&refused), ["MOV_BORROW_UNKNOWN_ROOT"], "{refused:#?}");
 }
 
-/// A WHERE on a type only written to is typed on a record that has no read
-/// fields, so it reads whatever name it is given: it is accepted, and no field
-/// it reads is checked.
+/// A WHERE reads a record, and a type only written to has no field a program
+/// can read: every field its WHERE reads is refused as a field a record lacks
+/// is, once, whether or not a write has it. The plain hop and a hop that only
+/// binds a name stay clean.
 #[test]
-fn a_where_on_a_type_only_written_to_reads_no_checked_field() {
-    for field in ["Note", "Nope"] {
-        let found = checked_against(&written_deals(), PRELUDE, &format!("s: <pipeline-[o:Ops WHERE o.{field} == \"x\"]->.Note> = \"x\"\n"));
-        assert_eq!(codes(&found), CLEAN, "{field}: {found:#?}");
+fn a_where_on_a_type_only_written_to_reads_no_field() {
+    let borrowing = |hop: &str| checked_against(&written_deals(), PRELUDE, &format!("s: <pipeline-[{hop}]->.Note> = \"x\"\n"));
+    let read_type = borrowing("d:Deals WHERE d.Nope == \"x\"");
+    assert_eq!(codes(&read_type), ["MOV_UNKNOWN_PROPERTY"], "{read_type:#?}");
+    for field in ["Nope", "Note"] {
+        let found = borrowing(&format!("o:Ops WHERE o.{field} == \"x\""));
+        assert_eq!(codes(&found), ["MOV_UNKNOWN_PROPERTY"], "{field}: {found:#?}");
+        assert!(found[0].message.contains(&format!("'{field}'")), "{field}: {found:#?}");
     }
+    for clean in [":Ops", "o:Ops"] {
+        let found = borrowing(clean);
+        assert_eq!(codes(&found), CLEAN, "{clean}: {found:#?}");
+    }
+}
+
+/// No walk lands on a type only written to, so no two hop address ends on one.
+#[test]
+fn no_two_hop_address_ends_on_a_type_only_written_to() {
+    let found = checked_against(&written_deals(), PRELUDE, "s: <pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Ops]->.Note> = \"x\"\n");
+    assert_eq!(codes(&found), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{found:#?}");
 }
 
 /// The walk of a borrowed type is walked once, where the type is written,
