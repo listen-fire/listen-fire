@@ -54,7 +54,7 @@ import type {
 import type { FieldCapability } from 'movement-lang/expression/types';
 import type { UniquenessConstraints } from 'engine-contracts/uniqueness';
 
-import { describedRefusalsOf, referenceTargetTypeIds, refusalFieldType } from 'engine-contracts/catalog';
+import { describedRefusalsOf, oneTypePerId, referenceTargetTypeIds, refusalFieldType } from 'engine-contracts/catalog';
 import { RESOURCES_REFERENCE_FIELD_ID } from '../adapter';
 
 /**
@@ -394,8 +394,8 @@ export interface AdapterSchemaProjection {
  * consume are resolved INSIDE each adapter from this same introspection by the
  * adapter-layer `AdapterNameResolver` (adapters/name_resolution.ts) — no
  * translation lives here. Two entries sharing a name are two types; one id
- * listed twice is one type (two that differ under one id are refused before a
- * projection, `oneTypePerId`).
+ * listed twice is one type (two that differ under one id are refused, `oneTypePerId`,
+ * before anything is projected).
  */
 export function instanceSchemaFromDescriptors(input: {
   adapterType: string;
@@ -452,6 +452,11 @@ export function instanceSchemaFromDescriptors(input: {
    */
   lazilyWalked?: boolean;
 }): AdapterSchemaProjection {
+  // Here, not in a caller, so a host that projects entries itself is refused
+  // as the tool refuses: the second type under an id would otherwise go
+  // unsaid.
+  const twoTypesOneId = oneTypePerId(input.allEntries ?? input.entries);
+  if (twoTypesOneId !== undefined) throw new Error(`${input.adapterType} ${twoTypesOneId}`);
   const notes: string[] = [];
   const reached = input.reached ?? [];
   // Edge targets resolve to a natural name across everything KNOWN — meta
