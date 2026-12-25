@@ -393,3 +393,46 @@ fn a_fire_hands_a_deal_to_a_node_whose_field_borrows_its_record_field_and_the_ru
     let written: Vec<Value> = deals.written.lock().unwrap().iter().map(|fields| serde_json::from_str(fields).unwrap()).collect();
     assert_eq!(written, [serde_json::json!({ "Name": "fired", "Flag": true })], "{runs:#?}");
 }
+
+/// Each program of this piece the check accepts, run: the check is clean,
+/// every run it starts completes, and each writes the deal its row names
+/// with `Flag` true, so each read through the record field read 5 EUR. The
+/// last three are the handbook's three reads of a held record (a change
+/// row's `Current` and `Previous` there), on a deal's `Value`.
+const CHECKED_AND_RUN: [(&str, &str); 8] = [
+    ("fire", "node N {\n  Value: <c-[:Deal]->.Value>\n}\n\nfunction f(n: <N>) {\n  write c-[:Deal]-> { Name: \"fire\", Flag: n.Value.amount == 5 }\n}\n\nfunction g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    fire f(d)\n  }\n}"),
+    ("graph", "node N {\n  V: <c-[:Deal]->.Value>\n}\n\nfunction g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    x = graph<N> { V: d.Value }\n    n: <number> = x.V.amount\n    write c-[:Deal]-> { Name: \"graph\", Flag: n == 5 }\n  }\n}"),
+    ("alias", "type V = <c-[:Deal]->.Value>\nnode N {\n  v: <V>\n}\n\nfunction g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    x = graph<N> { v: d.Value }\n    n: <number> = x.v.amount\n    write c-[:Deal]-> { Name: \"alias\", Flag: n == 5 }\n  }\n}"),
+    ("built", "function g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    b = node { V: d.Value }\n    n: <number> = b.V.amount\n    write c-[:Deal]-> { Name: \"built\", Flag: n == 5 }\n  }\n}"),
+    ("written back", "function g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    v: <c-[:Deal]->.Value> = d.Value\n    write c-[:Deal]-> { Name: \"written back\", Flag: v.currency == \"EUR\", Value: v }\n  }\n}"),
+    ("bound", "function g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    held = d.Value\n    if (held?.amount != null) {\n      write c-[:Deal]-> { Name: \"bound\", Flag: held.amount > 3 }\n    }\n  }\n}"),
+    ("tested", "function g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    five = exists(d.Value) && d.Value.amount == 5\n    write c-[:Deal]-> { Name: \"tested\", Flag: five }\n  }\n}"),
+    ("called", "function shout(s: <text>) {\n  return Text.upper(s)\n}\n\nfunction g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    loud = exists(d.Value) && shout(d.Value.currency) == \"EUR\"\n    write c-[:Deal]-> { Name: \"called\", Flag: loud }\n  }\n}"),
+];
+
+#[test]
+fn every_program_the_check_accepts_runs_with_no_refusal() {
+    let mut differ: Vec<String> = Vec::new();
+    for (name, functions) in CHECKED_AND_RUN {
+        let deals = Deals::default();
+        let project = Project::new(serve(deals.clone()));
+        let (checked, runs) = project.checked_and_ran(functions);
+        let ended: Vec<&str> = runs.iter().flat_map(|run| run["runs"].as_array().into_iter().flatten().chain(std::iter::once(&run["run"]))).filter_map(|run| run["status"].as_str()).collect();
+        let written: Vec<Value> = deals.written.lock().unwrap().iter().map(|fields| serde_json::from_str(fields).unwrap()).collect();
+        let flagged = written.iter().any(|fields| fields["Name"] == name && fields["Flag"] == true);
+        if !checked.is_empty() || ended.is_empty() || ended.iter().any(|status| *status != "completed") || !flagged {
+            differ.push(format!("{name}: checked {checked:?}, runs {ended:?}, wrote {written:?}\n{runs:#?}"));
+        }
+    }
+    // A write of the hidden variant, and a read off the handle it gives back.
+    let deals = Deals { discriminated: true, ..Deals::default() };
+    let project = Project::new(serve(deals.clone()));
+    let variant = "function g(run: <manual-[:Invocations]->>) {\n  r = write c-[:Deal]-> { Name: \"variant\", Kind: \"money\" }\n  x = r.Name\n}";
+    let (checked, runs) = project.checked_and_ran(variant);
+    let ended: Vec<&str> = runs.iter().flat_map(|run| run["runs"].as_array().into_iter().flatten().chain(std::iter::once(&run["run"]))).filter_map(|run| run["status"].as_str()).collect();
+    let written = deals.written.lock().unwrap().clone();
+    if !checked.is_empty() || ended.is_empty() || ended.iter().any(|status| *status != "completed") || written.len() != 1 {
+        differ.push(format!("variant: checked {checked:?}, runs {ended:?}, wrote {written:?}\n{runs:#?}"));
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n\n"));
+}
