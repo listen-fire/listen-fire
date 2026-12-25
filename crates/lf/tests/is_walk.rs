@@ -340,7 +340,7 @@ fn refused_by_check(walk: &str) -> String {
 
 #[test]
 fn a_walk_whose_earlier_where_filters_records_is_refused_not_answered_true_of_every_deal() {
-    let checked = refused_by_check("at-[g:Companies WHERE g.Tier != \"Gold\"]->-[:Deals]->");
+    let checked = refused_by_check("at-[g:Companies WHERE g.Tier == \"Gold\" || g.Tier == \"Silver\"]->-[:Deals]->");
     assert!(checked.contains("MOV_IS_WALK_WHERE_UNDECIDED") && checked.contains("picks no member"), "{checked}");
 }
 
