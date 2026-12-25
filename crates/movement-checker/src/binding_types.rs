@@ -747,6 +747,22 @@ impl Checker<'_> {
         Walked { landed, diagnostics: std::mem::take(&mut typing.diagnostics), calls: std::mem::take(&mut typing.plugin_calls) }
     }
 
+    /// Where `walk` lands when its hop at `detour.at` lands on
+    /// `detour.member` rather than where the hop leads: the hops up to it are
+    /// walked as `detour.steps` writes them, binding the names a later WHERE
+    /// reads, and the rest from the member. A reading of the catalog's
+    /// structure: what it says is dropped, it keeps nothing, and it finds no
+    /// host call, since a type's WHERE is refused one before it is walked.
+    pub(crate) fn walked_by_detour(&self, walk: &WrittenWalk<'_>, detour: Detour<'_>, scope: ScopeId) -> Option<Position> {
+        let env = self.typing_env(scope);
+        let mut typing = Typing::new(&env, walk.span);
+        let start = typing.walk_start(walk.graph)?;
+        typing.address = true;
+        let (before, after) = detour.steps.split_at(detour.at + 1);
+        typing.walk_steps(Some(start), before, false)?;
+        typing.walk_steps(Some(detour.member), after, false)
+    }
+
     /// Whether the walk `reference` writes starts anywhere: off the
     /// connection or the records its name holds, as a body's walk off it
     /// starts.
@@ -900,6 +916,13 @@ pub(crate) struct Walked {
     pub landed: Option<Position>,
     pub diagnostics: Vec<crate::Diagnostic>,
     pub calls: crate::families::plugin_calls::PendingPluginCalls,
+}
+
+/// A written walk's steps with the hop at `at` landing on `member`.
+pub(crate) struct Detour<'s> {
+    pub steps: &'s [TraversalStep],
+    pub at: usize,
+    pub member: Position,
 }
 
 pub(crate) struct WrittenWalk<'a> {

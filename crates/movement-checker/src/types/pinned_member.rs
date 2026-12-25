@@ -137,6 +137,24 @@ fn pinned_by<'f>(schema: &InstanceSchema, declared: &str, filter: &'f Expression
     schema.positions.contains_key(&member).then(|| (member, pins.iter().map(|(conjunct, _, _)| *conjunct).collect()))
 }
 
+/// The members of `declared` a WHERE may pick, by what the catalog files: each
+/// its discriminant's values name, and each a host filed a selection of
+/// under `declared`. A member nobody described is not one.
+pub fn members_filed(schema: &InstanceSchema, declared: &str) -> Vec<String> {
+    let pinned = discriminated_shape(schema, declared).into_iter().flat_map(|shape| shape.variants.values().filter_map(|variant| variant.position.clone()));
+    let selected = schema.refinements.iter().flat_map(|table| table.iter()).filter_map(|(key, member)| {
+        (movement_parser::catalog::helpers::refinement_key_type(key).as_deref() == Some(declared)).then(|| member.clone())
+    });
+    let described = |name: &String| schema.positions.contains_key(name) || schema.unions.as_ref().is_some_and(|unions| unions.contains_key(name));
+    let mut members: Vec<String> = Vec::new();
+    for member in pinned.chain(selected).filter(described) {
+        if !members.contains(&member) {
+            members.push(member);
+        }
+    }
+    members
+}
+
 /// The write shape that says which value picks which member of `position`.
 fn discriminated_shape<'a>(schema: &'a InstanceSchema, position: &str) -> Option<&'a DiscriminatedWriteShape> {
     schema
