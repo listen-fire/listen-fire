@@ -516,8 +516,10 @@ fn an_is_test_naming_the_adapter_is_refused_as_a_parameter_s_type_is() {
 /// every place at once rather than leaving them equal and wrong.
 #[test]
 fn every_place_a_type_is_written_gets_a_parameter_s_refusals() {
-    let rows: [(&str, &str, &[&str]); 7] = [
+    let rows: [(&str, &str, &[&str]); 9] = [
         ("a walk that lands nowhere", "pipeline-[:Bases]->-[:Deals]->", &["MOV_TRAVERSE_UNKNOWN_EDGE"]),
+        ("a one hop WHERE reading a field the record lacks", "pipeline-[b:Bases WHERE b.Nope == \"x\"]->", &["MOV_UNKNOWN_PROPERTY"]),
+        ("a one hop type rooted at a record, by an edge it lacks", "bases-[:Nope]->", &["MOV_TRAVERSE_UNKNOWN_EDGE"]),
         ("a connection nothing names", "nobody-[:Deals]->", &["MOV_NAME_UNRESOLVED"]),
         ("a one hop type the connection does not have", "pipeline-[:Nope]->", &["MOV_UNKNOWN_POSITION"]),
         ("the adapter's name", "pipeline_module-[:Bases]->", &["MOV_ADAPTER_NOT_CONSTRUCTED"]),
@@ -539,19 +541,21 @@ fn every_place_a_type_is_written_gets_a_parameter_s_refusals() {
     ];
     let mut wrong = Vec::new();
     for (row, written, expected) in rows {
+        // `bases` holds records, for a type rooted at one rather than at the connection.
+        let prefix = "base = \"Ops\"\nbases = pipeline-[:Bases]->";
         let places = [
-            ("a parameter", format!("base = \"Ops\"\nfunction take(d: <{written}>) {{\n  return 1\n}}\n")),
-            ("a return", format!("base = \"Ops\"\nfunction make(t: <text>): <{written}> {{\n  return t\n}}\n")),
-            ("a closure's return", format!("base = \"Ops\"\nfunction read() {{\n  make = (t: <text>): <{written}> => t\n  return make(\"a\")\n}}\n")),
-            ("a closure's parameter", format!("base = \"Ops\"\nfunction read() {{\n  take = (d: <{written}>) => 1\n  return take\n}}\n")),
-            ("a typed variable", format!("base = \"Ops\"\nfunction read(t: <text>) {{\n  d: <{written}> = t\n  return 1\n}}\n")),
-            ("a list of records", format!("base = \"Ops\"\nfunction take(ds: <({written})[]>) {{\n  return 1\n}}\n")),
-            ("a function type's parameter", format!("base = \"Ops\"\nfunction apply(f: <(d: <{written}>) => <text>>) {{\n  return 1\n}}\n")),
-            ("a function type's return", format!("base = \"Ops\"\nfunction apply(f: <(t: <text>) => <{written}>>) {{\n  return 1\n}}\n")),
-            ("a named type", format!("base = \"Ops\"\ntype V = <{written}>\n")),
-            ("an IS test", format!("base = \"Ops\"\nfunction read(d: <{OPS}>) {{\n  if (d is <{written}>) {{\n    return 1\n  }}\n  return 2\n}}\n")),
-            ("a record type's key", format!("base = \"Ops\"\nfunction take(r: <{{ d: {written} }}>) {{\n  return 1\n}}\n")),
-            ("a node literal's edge", format!("base = \"Ops\"\nfunction read() {{\n  n = node {{ Deals: <{written}> }}\n  return n\n}}\n")),
+            ("a parameter", format!("{prefix}\nfunction take(d: <{written}>) {{\n  return 1\n}}\n")),
+            ("a return", format!("{prefix}\nfunction make(t: <text>): <{written}> {{\n  return t\n}}\n")),
+            ("a closure's return", format!("{prefix}\nfunction read() {{\n  make = (t: <text>): <{written}> => t\n  return make(\"a\")\n}}\n")),
+            ("a closure's parameter", format!("{prefix}\nfunction read() {{\n  take = (d: <{written}>) => 1\n  return take\n}}\n")),
+            ("a typed variable", format!("{prefix}\nfunction read(t: <text>) {{\n  d: <{written}> = t\n  return 1\n}}\n")),
+            ("a list of records", format!("{prefix}\nfunction take(ds: <({written})[]>) {{\n  return 1\n}}\n")),
+            ("a function type's parameter", format!("{prefix}\nfunction apply(f: <(d: <{written}>) => <text>>) {{\n  return 1\n}}\n")),
+            ("a function type's return", format!("{prefix}\nfunction apply(f: <(t: <text>) => <{written}>>) {{\n  return 1\n}}\n")),
+            ("a named type", format!("{prefix}\ntype V = <{written}>\n")),
+            ("an IS test", format!("{prefix}\nfunction read(d: <{OPS}>) {{\n  if (d is <{written}>) {{\n    return 1\n  }}\n  return 2\n}}\n")),
+            ("a record type's key", format!("{prefix}\nfunction take(r: <{{ d: {written} }}>) {{\n  return 1\n}}\n")),
+            ("a node literal's edge", format!("{prefix}\nfunction read() {{\n  n = node {{ Deals: <{written}> }}\n  return n\n}}\n")),
         ];
         let mut parameter_messages = None;
         for (place, body) in &places {
