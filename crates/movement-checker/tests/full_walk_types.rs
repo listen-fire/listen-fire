@@ -806,6 +806,29 @@ fn a_borrowed_type_names_the_record_the_same_text_names_as_a_record_type() {
     }
 }
 
+/// A declared node's own name, hopped off itself, is no record type
+/// (`<Ops-[:Ops]->>` is refused), so no field's type is borrowed through it
+/// either: the borrowed form follows the record form. 0.18.1 refused the
+/// record type and accepted the borrow (`<Ops-[:Ops]->.Name>`), which is
+/// the one narrow break here.
+#[test]
+fn a_declared_node_s_own_name_as_a_hop_is_no_record_type_and_no_borrow() {
+    let declared = "node Ops {\n  Name: <text>\n}\n";
+    let record = refusals(&format!("{declared}function f(p: <Ops-[:Ops]->>) {{\n  return 1\n}}\n"));
+    assert_eq!(record.0, ["MOV_SHAPE_HOP_RETIRED"], "{record:?}");
+    for (place, body) in [
+        ("a typed variable", format!("{declared}s: <Ops-[:Ops]->.Name> = \"x\"\n")),
+        ("a node's field", format!("{declared}node N {{\n  Got: <Ops-[:Ops]->.Name>\n}}\n")),
+    ] {
+        let borrow = refusals(&body);
+        assert_eq!(borrow.0, ["MOV_SHAPE_HOP_RETIRED"], "{place}: {borrow:?}");
+        assert!(borrow.1[0].starts_with("'Ops' is a declared node — it IS the record it describes, and its fields' types are the ones it declares"), "{place}: {borrow:?}");
+    }
+    // The remedy the refusal names checks clean.
+    let own = refusals(&format!("{declared}s: <text> = \"x\"\ntype Name = <text>\nnode N {{\n  Got: <Name>\n}}\n"));
+    assert_eq!(own.0, Vec::<String>::new(), "{own:?}");
+}
+
 /// The walk of a borrowed type is walked once, where the type is written,
 /// however often the type is read: a walk that lands nowhere says the walk's
 /// own refusal once and nothing about the field, and a field the table
