@@ -736,6 +736,54 @@ pub fn type_name_borrowed(schema: &InstanceSchema, name: &str) -> TypeName {
     type_name_among(name, &read_types(schema).chain(written_only).collect::<Vec<_>>())
 }
 
+/// The key of the type a borrowed type's one plain hop named `name` names:
+/// the type it stands for among every type the connection reads or only
+/// writes (`type_name_borrowed`), else what the root collection of that
+/// name holds, as a record type's hop reads it (`type_landed_by`). The check
+/// and the run read a borrowed type's hop by this one rule.
+pub fn type_borrowed_by(schema: &InstanceSchema, name: &str) -> TypeName {
+    match type_name_borrowed(schema, name) {
+        TypeName::Unknown => schema.collections.get(name).map_or(TypeName::Unknown, |collection| TypeName::Stands(collection.target.clone())),
+        named => named,
+    }
+}
+
+/// The write shape whose fields a borrowed type reads beside the type's
+/// own: its writable root, else its update shape.
+pub fn borrowed_write_shape<'s>(schema: &'s InstanceSchema, key: &str) -> Option<&'s WritableRootSchema> {
+    schema.writable_roots.get(key).or_else(|| schema.update_shapes.as_ref().and_then(|shapes| shapes.get(key)))
+}
+
+/// The record a borrowed type's one plain hop named `name` names
+/// (`type_borrowed_by`): a record type as `position_named` lands on it, or
+/// a type only written to, by its key, which no walk lands on and which
+/// lends its write shape's fields. A name two types show names none; where
+/// it is written, the checker says so.
+pub fn borrowed_landing(instance: &InstanceRef, name: &str) -> Option<Position> {
+    let schema = &instance.schema;
+    let key = type_borrowed_by(schema, name).key()?;
+    if schema.positions.get(&key).is_some_and(|position| !position.named_by_programs()) {
+        return None;
+    }
+    let written_only = borrowed_write_shape(schema, &key).is_some();
+    position_ref_in(instance, &key).or_else(|| written_only.then(|| Position::record(instance.clone(), key)))
+}
+
+/// Why a borrowed type's one plain hop names no record: what it has instead,
+/// each type a program may name, read or only written to.
+pub fn borrow_absence(schema: &InstanceSchema, graph: &str, name: &str) -> String {
+    let mut available: Vec<&str> = Vec::new();
+    let named = schema.positions.iter().filter(|(_, p)| p.named_by_programs()).map(|(key, _)| key);
+    for key in schema.writable_roots.keys().chain(named) {
+        let shown = shown_name(schema, key);
+        if !available.contains(&shown) {
+            available.push(shown);
+        }
+    }
+    let listed = if available.is_empty() { String::new() } else { format!(" — it has: {}", available.join(", ")) };
+    format!("'{graph}' has no '{name}' to borrow from (a borrowed type names the record){listed}")
+}
+
 /// What a message lists as the types a connection has: each name a program
 /// may write, once, in the order `type_name_in` reads them.
 pub fn written_type_names(schema: &InstanceSchema) -> Vec<&str> {

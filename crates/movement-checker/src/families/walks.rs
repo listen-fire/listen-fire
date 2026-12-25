@@ -2141,7 +2141,7 @@ impl crate::checker::Checker<'_> {
         }
         let address = Address { reference, bracketed, used };
         let typed = match used {
-            WalkUse::Type if reference.hops_raw.is_some() => self.kept_address_to_say(&address, scope),
+            WalkUse::Type | WalkUse::Borrow if reference.hops_raw.is_some() => self.kept_address_to_say(&address, scope),
             _ => self.typed_address(&address, scope),
         };
         let Some(typed) = typed else { return WrittenType::default() };
@@ -2159,11 +2159,22 @@ impl crate::checker::Checker<'_> {
     /// holds what it names: a name bound further down is read again when it
     /// is bound.
     pub(crate) fn kept_address(&self, reference: &movement_parser::ast::TypeRef, scope: ScopeId, bracketed: bool) -> Landing {
-        let at = self.written_at(reference.span, scope);
+        self.kept(&Address { reference, bracketed, used: &WalkUse::Type }, scope)
+    }
+
+    /// `kept_address` of the record a borrowed type reads its field off
+    /// (`WalkUse::Borrow`): `reference` is its address alone.
+    pub(crate) fn kept_borrowed_record(&self, reference: &movement_parser::ast::TypeRef, scope: ScopeId) -> Landing {
+        self.kept(&Address { reference, bracketed: false, used: &WalkUse::Borrow }, scope)
+    }
+
+    /// `kept_address` for a written type of either use a type is kept for.
+    fn kept(&self, address: &Address<'_>, scope: ScopeId) -> Landing {
+        let at = self.written_at(address.reference.span, scope);
         if let Some(kept) = self.addresses.borrow().get(&at) {
             return Landing { landed: kept.landed.clone(), refused: kept.refused };
         }
-        let Some(typed) = self.typed_address(&Address { reference, bracketed, used: &WalkUse::Type }, scope) else { return Landing::default() };
+        let Some(typed) = self.typed_address(address, scope) else { return Landing::default() };
         let landing = Landing { landed: typed.landed.clone(), refused: typed.refused };
         self.addresses.borrow_mut().insert(at, typed);
         landing
@@ -2173,7 +2184,7 @@ impl crate::checker::Checker<'_> {
     /// found, for the place it is written to say once. A walk made only to
     /// learn types says nothing, so it leaves them for the walk that says.
     fn kept_address_to_say(&mut self, address: &Address<'_>, scope: ScopeId) -> Option<KeptAddress> {
-        let Landing { landed, refused } = self.kept_address(address.reference, scope, address.bracketed);
+        let Landing { landed, refused } = self.kept(address, scope);
         let at = self.written_at(address.reference.span, scope);
         let unsaid = match self.type_only {
             0 => self.addresses.borrow_mut().get_mut(&at)?.unsaid.take(),
@@ -2213,8 +2224,9 @@ impl crate::checker::Checker<'_> {
         if symbol.kind == crate::scope::SymbolKind::Shape {
             let graph = &reference.graph;
             let name = reference.position.as_deref().unwrap_or("name");
+            // A borrow off a declared node is refused before its record is typed (`borrow_source`).
             let message = match used {
-                WalkUse::Type => format!(
+                WalkUse::Type | WalkUse::Borrow => format!(
                     "'{graph}' is a declared node — the structure a parameter is checked against — and it IS the record it describes, so there is nothing to hop through: write '<{graph}>'. Its nested nodes are edges you traverse off the parameter instead ('d-[x:{name}]->')"
                 ),
                 WalkUse::Test { subject } => format!(
@@ -2233,7 +2245,7 @@ impl crate::checker::Checker<'_> {
         if let Some(hops) = &reference.hops_raw {
             unsaid.diagnostics.extend(Self::meta_hops_in_type_ref(hops, reference.span));
             // A test's pins are said after its hop, and refuse nothing.
-            if let (WalkUse::Type, Some(instance)) = (used, &instance) {
+            if let (WalkUse::Type | WalkUse::Borrow, Some(instance)) = (used, &instance) {
                 unsaid.diagnostics.extend(crate::families::values::address_pins(instance, hops, reference.span));
             }
         }
@@ -2249,8 +2261,12 @@ impl crate::checker::Checker<'_> {
             });
         };
         let named = reference.hops_raw.as_deref().map_or(reference.position.clone(), crate::types::event_address::single_hop_edge);
+        let name_among = match used {
+            WalkUse::Borrow => crate::types::position::type_borrowed_by,
+            WalkUse::Type | WalkUse::Test { .. } => crate::types::position::type_name_in,
+        };
         if let Some(name) = &named
-            && let crate::types::position::TypeName::Ambiguous(ambiguity) = crate::types::position::type_name_in(&instance.schema, name)
+            && let crate::types::position::TypeName::Ambiguous(ambiguity) = name_among(&instance.schema, name)
         {
             if !refused {
                 unsaid.diagnostics.push(Diagnostic::error(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &reference.graph), reference.span));
@@ -2277,8 +2293,9 @@ impl crate::checker::Checker<'_> {
     }
 
     /// A type's one hop off its connection, typed as a walk's hop is: it
-    /// lands where the same hop off the system does (`position_from_address`),
-    /// and its WHERE is typed there. A test's says it now holds at run.
+    /// lands where the same hop off the system does (`position_from_address`;
+    /// a borrow's, `borrowed_landing`), and its WHERE is typed there. A
+    /// test's says it now holds at run.
     fn one_hop_address(&self, address: &Address<'_>, instance: &crate::types::position::InstanceRef, scope: ScopeId, mut unsaid: Unsaid) -> KeptAddress {
         let Address { reference, bracketed, used } = *address;
         let hops = reference.hops_raw.as_deref().unwrap_or_default();
@@ -2287,7 +2304,17 @@ impl crate::checker::Checker<'_> {
             unsaid.diagnostics.push(Diagnostic::error(codes::TYPE_WHERE_NOT_LITERAL, message, reference.span));
             return unsaid.refused();
         }
-        let (Some(landing), Some(step)) = (crate::types::event_address::position_from_address(instance, hops), step) else {
+        let landing = match used {
+            WalkUse::Borrow => step.as_ref().and_then(|step| crate::types::position::borrowed_landing(instance, &step.edge_type_id)),
+            WalkUse::Type | WalkUse::Test { .. } => crate::types::event_address::position_from_address(instance, hops),
+        };
+        let named = step.as_ref().map(|step| step.edge_type_id.clone());
+        let (Some(landing), Some(step)) = (landing, step) else {
+            if let (WalkUse::Borrow, Some(name)) = (used, &named) {
+                let message = crate::types::position::borrow_absence(&instance.schema, &reference.graph, name);
+                unsaid.diagnostics.push(Diagnostic::error(codes::BORROW_UNKNOWN_ROOT, message, reference.span));
+                return unsaid.refused();
+            }
             let absence = crate::types::event_address::address_absence(instance, hops);
             // Offered, never safe: the meaning may change (`address_absence`).
             // A test's span holds its subject too, so it is offered none.
@@ -2479,8 +2506,15 @@ fn one_hop(hops: &str) -> Option<EdgeStep> {
 /// subject; its one hop is typed as a walk's hop is, the WHERE's choices
 /// with it; and its walk's WHEREs must be ones a run can decide on the
 /// record alone.
+///
+/// A borrowed type's record (`<pipeline-[:Deals]->` of
+/// `<pipeline-[:Deals]->.Stage>`) is a type, read by these steps alone
+/// otherwise: its one plain hop may also name a type only written to, whose
+/// write shape lends the field, so a name is read among those types too;
+/// and a hop that names no type is refused in a borrow's words.
 pub(crate) enum WalkUse<'a> {
     Type,
+    Borrow,
     Test { subject: &'a str },
 }
 

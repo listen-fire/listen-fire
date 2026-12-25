@@ -140,10 +140,10 @@ pub fn is_borrowed_type(written: &str) -> bool {
     written.contains('.')
 }
 
-/// A field's type borrowed through one plain hop: where it starts, the name
-/// the hop gives its type, and the field.
+/// A field's type borrowed in the program's text, through one plain hop:
+/// where it starts, the name the hop gives its type, and the field.
 #[derive(Clone, Copy)]
-struct BorrowedByName<'a> {
+struct BorrowedInText<'a> {
     graph: &'a str,
     root: &'a str,
     field: &'a str,
@@ -160,19 +160,41 @@ fn written_walk(reference: &TypeRef) -> String {
     format!("{}{}", reference.graph, reference.hops_raw.as_deref().unwrap_or_default())
 }
 
-/// The fields a refusal lists for the record a walk landed on.
-fn landed_fields(landed: &Position) -> Vec<&str> {
-    match landed {
-        Position::Position(record) => record.instance.schema.positions.get(&record.position).map(|schema| schema.properties.keys().map(String::as_str).collect()).unwrap_or_default(),
-        Position::MaybeEmpty(of) => landed_fields(of),
-        Position::Meta { .. }
-        | Position::Union(_)
-        | Position::Handle(_)
-        | Position::Extract { .. }
-        | Position::Closure(_)
-        | Position::Local(_)
-        | Position::OneOf(_) => Vec::new(),
-    }
+/// A borrowed type's field, read off the record its address names by one
+/// rule however the address is written: the record's read fields and its
+/// write shape's together, the write shape's winning where both have the
+/// field, so a type only written to lends its write shape's alone. A record
+/// of several types lends a field they all have. `Err` lists the fields
+/// there are.
+fn borrowed_field_of(landed: &Position, field: &str) -> Result<NamedType, Vec<String>> {
+    let Position::Position(record) = landed else {
+        let ty = crate::types::position::lookup_property_type(Some(landed), field).ok_or_else(Vec::new)?;
+        return Ok(NamedType { schema: ty.to_schema(), held_in: held_in(&ty), ty });
+    };
+    let schema = &record.instance.schema;
+    let key = record.position.as_str();
+    let holder = schema.positions.get(key);
+    let read = holder.into_iter().flat_map(|position| position.properties.iter());
+    let written = crate::types::position::borrowed_write_shape(schema, key).map(|shape| &shape.fields);
+    let Some(declared) = written.and_then(|fields| fields.get(field)).or_else(|| holder.and_then(|position| position.properties.get(field))) else {
+        let mut has: Vec<String> = read.map(|(name, _)| name.clone()).collect();
+        for name in written.into_iter().flat_map(|fields| fields.keys()) {
+            if !has.contains(name) {
+                has.push(name.clone());
+            }
+        }
+        return Err(has);
+    };
+    let read_only = written.is_none_or(|fields| !fields.contains_key(field));
+    let as_read = read_only.then(|| crate::types::position::lookup_property_type(Some(landed), field)).flatten();
+    let ty = as_read.unwrap_or_else(|| crate::types::position::field_in(&record.instance, crate::types::position::FieldOf { key: Some(key), holder, name: field, declared }));
+    Ok(NamedType { schema: declared.clone(), held_in: held_in(&ty), ty })
+}
+
+/// A borrowed type's field that its record lacks.
+fn unknown_borrowed_field(address: &str, field: &str, has: &[String]) -> TypeNameRefusal {
+    let listed = if has.is_empty() { String::new() } else { format!(" — it has: {}", has.join(", ")) };
+    TypeNameRefusal::Report(codes::BORROW_UNKNOWN_FIELD, format!("'{address}' has no field '{field}'{listed}"))
 }
 
 pub const PRIMITIVE_TYPE_NAMES: &[&str] = &["text", "number", "boolean", "date", "datetime", "file", "json"];
@@ -518,9 +540,9 @@ impl Checker<'_> {
                 ),
             ));
         }
-        // The one place a borrowed type is read back from text: a node's
-        // field, an extraction field and a type argument are typed by the
-        // program's text, which keeps the annotation as written.
+        // A node's field, an extraction field and a type argument keep a
+        // borrowed type as the program's text, so it is read back here,
+        // until those places keep the tree's address as a typed variable does.
         let segments: Vec<&str> = written.split('.').collect();
         let [graph, root, field] = segments[..] else {
             return Err(TypeNameRefusal::Report(
@@ -530,112 +552,74 @@ impl Checker<'_> {
                 ),
             ));
         };
-        self.borrowed_by_name(&BorrowedByName { graph, root, field }, scope)
+        self.borrowed_in_text(&BorrowedInText { graph, root, field }, scope)
     }
 
     /// Where a borrowed type starts (`written` is the type as a message
-    /// shows it): a constructed connection or a declared node. `Ok(None)`
-    /// for one whose schema is not known (it stays silent).
+    /// shows it): a constructed connection. `Ok(None)` for one whose schema
+    /// is not known (it stays silent).
     fn borrow_source(&self, graph: &str, written: &str, scope: ScopeId) -> Result<Option<InstanceRef>, TypeNameRefusal> {
         let id = match self.scopes.resolve(scope, graph) {
             Resolution::Found(id) => id,
             Resolution::Unknown => {
                 return Err(TypeNameRefusal::Report(
                     codes::BORROW_UNKNOWN_GRAPH,
-                    format!("Unknown name '{graph}' in the borrowed type '{written}' — a borrowed type starts at a constructed instance, a declared node, or kg"),
+                    format!("Unknown name '{graph}' in the borrowed type '{written}' — a borrowed type starts at a constructed instance, or kg"),
                 ));
             }
             failure => return Err(TypeNameRefusal::Resolution(failure)),
         };
-        let kind = self.scopes.symbol(id).kind;
-        if !matches!(kind, SymbolKind::Instance | SymbolKind::Shape) {
-            return Err(TypeNameRefusal::Report(
-                codes::BORROW_UNKNOWN_GRAPH,
-                format!("'{graph}' is {} — a borrowed type starts at a constructed instance, a declared node, or kg", kind.describe()),
-            ));
+        match self.scopes.symbol(id).kind {
+            SymbolKind::Instance => Ok(self.symbol_instance(id)),
+            // As a record type written by a hop off a declared node is refused (`typed_address`).
+            SymbolKind::Shape => Err(TypeNameRefusal::Report(
+                codes::SHAPE_HOP_RETIRED,
+                format!(
+                    "'{graph}' is a declared node — it IS the record it describes, and its fields' types are the ones it declares, so no field's type is borrowed through a hop off it: write the field's own type, or name that type once (`type T = <…>`) and use it in both places"
+                ),
+            )),
+            kind => Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_GRAPH, format!("'{graph}' is {} — a borrowed type starts at a constructed instance, or kg", kind.describe()))),
         }
-        Ok(self.symbol_instance(id))
     }
 
-    /// A field's type borrowed through one plain hop, by the name the hop
-    /// gives its type: a type only written to lends its fields too.
-    fn borrowed_by_name(&self, borrowed: &BorrowedByName<'_>, scope: ScopeId) -> Result<Option<NamedType>, TypeNameRefusal> {
-        let BorrowedByName { graph, root, field } = *borrowed;
-        let Some(instance) = self.borrow_source(graph, &format!("{graph}.{root}.{field}"), scope)? else { return Ok(None) };
+    /// A field's type borrowed in the program's text, through one plain hop:
+    /// the record the hop names and the field off it, by the rules a
+    /// borrowed type's record is typed by where it is written
+    /// (`WalkUse::Borrow`); a plain hop has no walk to keep.
+    fn borrowed_in_text(&self, borrowed: &BorrowedInText<'_>, scope: ScopeId) -> Result<Option<NamedType>, TypeNameRefusal> {
+        let BorrowedInText { graph, root, field } = *borrowed;
+        let address = format!("{graph}-[:{}]->", crate::families::names::spell_name(root));
+        let Some(instance) = self.borrow_source(graph, &format!("{address}.{field}"), scope)? else { return Ok(None) };
         let schema = &instance.schema;
-        let (key, readable) = match crate::types::position::type_name_borrowed(&schema, root) {
-            crate::types::position::TypeName::Stands(key) => {
-                let readable = crate::types::position::named_position(&schema, &key).map(|p| &p.properties);
-                (Some(key), readable)
-            }
-            crate::types::position::TypeName::Unknown => (None, None),
-            crate::types::position::TypeName::Ambiguous(ambiguity) => {
-                return Err(TypeNameRefusal::Report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&schema, graph)));
-            }
+        if let crate::types::position::TypeName::Ambiguous(ambiguity) = crate::types::position::type_borrowed_by(schema, root) {
+            return Err(TypeNameRefusal::Report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(schema, graph)));
+        }
+        let Some(landed) = crate::types::position::borrowed_landing(&instance, root) else {
+            return Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_ROOT, crate::types::position::borrow_absence(schema, graph, root)));
         };
-        let writable = key
-            .as_ref()
-            .and_then(|key| schema.writable_roots.get(key).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(key))))
-            .map(|r| &r.fields);
-        if readable.is_none() && writable.is_none() {
-            let mut available: Vec<&str> = Vec::new();
-            let named = schema.positions.iter().filter(|(_, p)| p.named_by_programs()).map(|(key, _)| key);
-            for key in schema.writable_roots.keys().chain(named) {
-                let shown = crate::types::position::shown_name(&schema, key);
-                if !available.contains(&shown) {
-                    available.push(shown);
-                }
-            }
-            let listed = if available.is_empty() { String::new() } else { format!(" — it has: {}", available.join(", ")) };
-            return Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_ROOT, format!("'{graph}' has no '{root}' to borrow from (a borrowed type names the record){listed}")));
-        }
-        let mut fields: Vec<(&String, &SchemaFieldType)> = readable.into_iter().flat_map(|p| p.iter()).collect();
-        for (name, ty) in writable.into_iter().flat_map(|w| w.iter()) {
-            match fields.iter_mut().find(|(n, _)| *n == name) {
-                Some(slot) => slot.1 = ty,
-                None => fields.push((name, ty)),
-            }
-        }
-        if let Some((name, declared)) = fields.iter().find(|(n, _)| n.as_str() == field) {
-            let holder = key.as_deref();
-            let at = crate::types::position::FieldOf { key: holder, holder: holder.and_then(|k| schema.positions.get(k)), name, declared };
-            let ty = crate::types::position::field_in(&instance, at);
-            return Ok(Some(NamedType { schema: (*declared).clone(), held_in: held_in(&ty), ty }));
-        }
-        let listed = if fields.is_empty() { String::new() } else { format!(" — it has: {}", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")) };
-        Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_FIELD, format!("'{graph}.{root}' has no field '{field}'{listed}")))
+        borrowed_field_of(&landed, field).map(Some).map_err(|has| unknown_borrowed_field(&address, field, &has))
     }
 
-    /// The type of the field `reference` borrows: through one plain hop by
-    /// the name it gives its type, else off what the address's walk lands
-    /// on, the walk being the record type's own, typed once where it is
-    /// written (`kept_address`). `Ok(None)` where the walk lands nowhere:
-    /// the walk says why, where the type is written.
+    /// The type of the field `reference` borrows, read off the record its
+    /// address names, a record type in its own right, typed once where it is
+    /// written (`kept_borrowed_record`), however the address is spelled.
+    /// `Ok(None)` where the address names nothing: it says why, where the
+    /// type is written.
     pub(crate) fn borrowed_field_type(&self, reference: &TypeRef, field: &BorrowedField, scope: ScopeId) -> Result<Option<Ty>, TypeNameRefusal> {
-        if let Some(root) = &reference.position {
-            let borrowed = BorrowedByName { graph: &reference.graph, root, field: &field.name };
-            return Ok(self.borrowed_by_name(&borrowed, scope)?.map(|named| named.ty()));
-        }
-        let walk = written_walk(reference);
-        if self.borrow_source(&reference.graph, &format!("{walk}.{}", field.name), scope)?.is_none() {
+        let address = written_walk(reference);
+        if self.borrow_source(&reference.graph, &format!("{address}.{}", field.name), scope)?.is_none() {
             return Ok(None);
         }
-        let Some(landed) = self.kept_address(&borrowed_record(reference, field), scope, false).landed else { return Ok(None) };
-        if let Some(ty) = crate::types::position::lookup_property_type(Some(&landed), &field.name) {
-            return Ok(Some(ty));
-        }
-        let fields = landed_fields(&landed);
-        let listed = if fields.is_empty() { String::new() } else { format!(" — it has: {}", fields.join(", ")) };
-        Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_FIELD, format!("'{walk}' has no field '{}'{listed}", field.name)))
+        let Some(landed) = self.kept_borrowed_record(&borrowed_record(reference, field), scope).landed else { return Ok(None) };
+        borrowed_field_of(&landed, &field.name).map(|named| Some(named.ty())).map_err(|has| unknown_borrowed_field(&address, &field.name, &has))
     }
 
-    /// A borrowed type's refusals, where it is written: its walk's own,
+    /// A borrowed type's refusals, where it is written: its record's own,
     /// once, then the borrow's.
     pub(crate) fn report_borrowed_type(&mut self, reference: &TypeRef, field: &BorrowedField, scope: ScopeId) {
         let written = format!("{}.{}", written_walk(reference), field.name);
-        let walked = reference.position.is_none() && self.borrow_source(&reference.graph, &written, scope).is_ok_and(|source| source.is_some());
-        if walked {
-            self.report_param_reference(&borrowed_record(reference, field), scope, false, &WalkUse::Type);
+        if self.borrow_source(&reference.graph, &written, scope).is_ok_and(|source| source.is_some()) {
+            self.report_param_reference(&borrowed_record(reference, field), scope, false, &WalkUse::Borrow);
         }
         match self.borrowed_field_type(reference, field, scope) {
             Ok(_) => {}
