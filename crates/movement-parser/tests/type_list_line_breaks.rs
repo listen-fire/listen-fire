@@ -88,6 +88,13 @@ fn every_break_parses_to_the_one_line_form_in_every_place() {
 }
 
 #[test]
+fn a_break_before_the_null_choice_parses_to_the_one_line_form() {
+    let one_line = tree("type K = <\"A\" | \"B\" | null>\n").unwrap();
+    let broken = tree("type K = <\n  | \"A\"\n  | \"B\"\n  | null\n>\n").unwrap();
+    assert_eq!(broken, one_line);
+}
+
+#[test]
 fn a_wrong_choice_on_the_third_line_reports_the_third_line() {
     let refusal = tree("type K = <\n  \"A\"\n  | 1\n>\n").unwrap_err();
     assert!(refusal.starts_with("line 3 "), "{refusal}");

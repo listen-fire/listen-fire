@@ -4453,7 +4453,8 @@ impl Parser {
         }
         self.pos += 1;
         self.skip_inline_ws();
-        if !self.is('{') && !self.is('(') && !self.is('"') {
+        let choices_next = self.skip_to_choices();
+        if !choices_next && !self.is('{') && !self.is('(') {
             let Some((_, end)) = scan_name(self.src.units(), self.pos) else {
                 self.pos = start;
                 return Ok(None);
@@ -4472,7 +4473,11 @@ impl Parser {
         let member_start = self.pos;
         let member = self.read_value_type_member(param_name)?;
         let member = self.read_value_null_suffix(member, member_start)?;
-        self.skip_inline_ws();
+        if holds_choices(&member) {
+            self.skip_all_ws();
+        } else {
+            self.skip_inline_ws();
+        }
         self.expect(">", &format!("to close the type of the parameter '{param_name}'"))?;
         let span = self.span_from(start);
         Ok(Some(match member {
@@ -4491,7 +4496,11 @@ impl Parser {
     /// never absent, so it takes none.
     fn read_value_null_suffix(&mut self, member: ValueType, start: usize) -> SResult<ValueType> {
         let mark = self.pos;
-        self.skip_inline_ws();
+        if holds_choices(&member) {
+            self.skip_all_ws();
+        } else {
+            self.skip_inline_ws();
+        }
         if !self.is('|') {
             self.pos = mark;
             return Ok(member);
@@ -4606,7 +4615,7 @@ impl Parser {
             self.read_closure_type(param_name)?
         } else if self.is('(') {
             self.read_value_type_group(param_name)?
-        } else if self.is('"') {
+        } else if self.is('"') || self.at_leading_choice_bar() {
             return self.read_value_type_choices();
         } else if self.is('<') {
             return self.fail(format!(
@@ -4716,7 +4725,17 @@ impl Parser {
 
     /// `"Seed" | "Series A"` — one of the written text choices. A list of
     /// them is written with a grouping, `("Seed" | "Series A")[]`.
+    ///
+    /// The one reader of a list of choices, so a layout TypeScript allows
+    /// for a union is allowed in every place a type is written: a leading
+    /// `|`, and a break (or a `#` comment line) before `|`, after `|` and
+    /// before the closing `>`. `skip_to_choices` and `holds_choices` let the
+    /// callers around it do the same.
     fn read_value_type_choices(&mut self) -> SResult<ValueType> {
+        if self.is('|') {
+            self.pos += 1;
+            self.skip_all_ws();
+        }
         let start = self.pos;
         let mut options = Vec::new();
         loop {
@@ -4740,6 +4759,32 @@ impl Parser {
             return self.fail("A list of text choices is written with a grouping: <(\"Seed\" | \"Series A\")[]>");
         }
         Ok(ValueType::Choices { options, span: self.span_from(start) })
+    }
+
+    /// At a `|` that opens a list of choices (`| "A" | "B"`): the bar
+    /// TypeScript lets a union start with, when text follows it.
+    fn at_leading_choice_bar(&mut self) -> bool {
+        if !self.is('|') {
+            return false;
+        }
+        let mark = self.pos;
+        self.pos += 1;
+        self.skip_all_ws();
+        let opens = self.is('"');
+        self.pos = mark;
+        opens
+    }
+
+    /// After a `<`: when a list of choices starts further on, past line
+    /// breaks and comments, moves to it and says so; otherwise stays put.
+    fn skip_to_choices(&mut self) -> bool {
+        let mark = self.pos;
+        self.skip_all_ws();
+        if self.is('"') || self.at_leading_choice_bar() {
+            return true;
+        }
+        self.pos = mark;
+        false
     }
 
     /// At `&` (and not `&&`) — a brand on the member before it?
@@ -5388,6 +5433,16 @@ fn written_member(value: &ValueType) -> String {
 
 fn written_address(reference: &TypeRef) -> String {
     format!("{}{}", reference.graph, reference.hops_raw.as_deref().unwrap_or(""))
+}
+
+/// A list of text choices, or one that may also be absent: the members
+/// whose `|`s and closing `>` may sit on a later line.
+fn holds_choices(member: &ValueType) -> bool {
+    match member {
+        ValueType::Choices { .. } => true,
+        ValueType::Nullable { of, .. } => matches!(**of, ValueType::Choices { .. }),
+        _ => false,
+    }
 }
 
 /// A grouping's first member as a union's first record type: a name or an
