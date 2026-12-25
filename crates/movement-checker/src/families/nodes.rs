@@ -620,6 +620,7 @@ impl Checker<'_> {
                         ParamTypeRef::Value(value) => this.report_value_type(value, scope),
                         ParamTypeRef::Name(_) | ParamTypeRef::Union(_) => {
                             this.check_param_type(type_, scope);
+                            this.report_param_position(type_, scope);
                         }
                     }
                     let plane = this.plane_type_of(type_, scope);
