@@ -37,12 +37,20 @@ describe('a stamp from the Rust checker', () => {
     expect(() => stampOf({ path: '/statements/3/root/fields/0', resolvedType: 3 })).toThrow('the Rust checker answered a stamp that stamps nothing');
   });
 
+  it('carries the members of each record a resolved type holds, which the run holds an extracted value to', () => {
+    const resolvedType = { kind: 'record', position: { kind: 'position', position: 'money' } };
+    const heldRecords = { positions: { money: { amount: 'number', currency: 'text' } }, unions: {} };
+    expect(stampOf({ path: '/statements/3/root/fields/0', resolvedType, heldRecords })).toEqual({ path: '/statements/3/root/fields/0', resolvedType, heldRecords });
+    expect(() => stampOf({ path: '/statements/3/root/fields/0', resolvedType, heldRecords: 3 })).toThrow('the Rust checker answered a stamp whose held records are not a map');
+  });
+
   it('accepts exactly the facts the Rust checker writes', () => {
     const source = fs.readFileSync(path.resolve(__dirname, '../../../../crates/movement-checker/src/answer.rs'), 'utf8');
     const body = /fn stamp_json\([\s\S]*?\n}\n/.exec(source)?.[0];
     expect(body).toBeDefined();
-    // `file` names a library's stamp; it is the site, not a fact.
-    const written = [...(body ?? '').matchAll(/stamp\["(\w+)"\] =/g)].map((fact) => fact[1]).filter((name) => name !== 'file');
+    // `file` names a library's stamp; it is the site, not a fact. `heldRecords`
+    // goes beside `resolvedType`, never alone: part of that fact.
+    const written = [...(body ?? '').matchAll(/stamp\["(\w+)"\] =/g)].map((fact) => fact[1]).filter((name) => name !== 'file' && name !== 'heldRecords');
     expect([...STAMP_FACTS].sort()).toEqual([...written].sort());
     // Each arm writes its fact in place: an arm that hands the stamp to a
     // helper would write one this test cannot see.

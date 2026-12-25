@@ -104,7 +104,8 @@ export function checkSourceInRust(source: string, snapshot: CatalogSnapshot, opt
  *  field's value), or on an `if` condition the keys each of its type tests
  *  resolved to, or on a node's field or a type argument the type the
  *  written type resolved to (null: the check typed it as nothing), which
- *  the run reads rather than resolving the text again. */
+ *  the run reads rather than resolving the text again, with the members of
+ *  each record that type holds, which the run holds an extracted value to. */
 export type Stamp = { file?: string; path: string } & (
   | { spreadFields: readonly string[] }
   | { copy: unknown }
@@ -115,8 +116,16 @@ export type Stamp = { file?: string; path: string } & (
   | { listsFirst: true }
   | { nodeSchema: Readonly<Record<string, unknown>> }
   | { isKeys: readonly IsKeysEntry[] }
-  | { resolvedType: SchemaFieldType | null }
+  | { resolvedType: SchemaFieldType | null; heldRecords?: HeldRecords }
 );
+
+/** Each record a resolved type holds, and each those hold in turn, by the
+ *  name the holding system's schema knows it by: a type's members, and the
+ *  types a union may be. */
+export interface HeldRecords {
+  positions: Readonly<Record<string, Readonly<Record<string, SchemaFieldType>>>>;
+  unions: Readonly<Record<string, readonly string[]>>;
+}
 
 /** One `IS` test of an `if` condition: the type as written there (the
  *  engine matches it by its JSON) and the keys the check resolved it to. */
@@ -398,7 +407,13 @@ export function stampOf(value: unknown): Stamp {
   const isKeys = isKeysOf(value.isKeys);
   if (isKeys !== undefined) return { ...at, isKeys };
   const resolvedType = value.resolvedType;
-  if (resolvedType === null || isFieldType(resolvedType)) return { ...at, resolvedType };
+  if (resolvedType === null || isFieldType(resolvedType)) {
+    if (value.heldRecords === undefined) return { ...at, resolvedType };
+    if (!isHeldRecords(value.heldRecords)) {
+      throw new Error(`the Rust checker answered a stamp whose held records are not a map: ${JSON.stringify(value)}`);
+    }
+    return { ...at, resolvedType, heldRecords: value.heldRecords };
+  }
   throw new Error(`the Rust checker answered a stamp that stamps nothing: ${JSON.stringify(value)}`);
 }
 
@@ -406,6 +421,13 @@ export function stampOf(value: unknown): Stamp {
  *  (`{ kind, … }`), carried to the engine as the checker wrote it. */
 function isFieldType(value: unknown): value is SchemaFieldType {
   return typeof value === 'string' || (isRecord(value) && typeof value.kind === 'string');
+}
+
+function isHeldRecords(value: unknown): value is HeldRecords {
+  if (!isRecord(value) || !isRecord(value.positions) || !isRecord(value.unions)) return false;
+  const members = Object.values(value.positions).every((type) => isRecord(type) && Object.values(type).every(isFieldType));
+  const unions = Object.values(value.unions).every((of) => Array.isArray(of) && of.every((name) => typeof name === 'string'));
+  return members && unions;
 }
 
 /** The tests of one condition, or undefined when `value` is not that. */

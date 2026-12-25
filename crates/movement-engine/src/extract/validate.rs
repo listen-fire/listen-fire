@@ -11,7 +11,8 @@
 
 use crate::extract::spec::NodeSpec;
 use crate::js::{self, Js, JsObject};
-use movement_parser::catalog::types::{Composite, FieldType, Scalar};
+use movement_checker::answer::HeldRecords;
+use movement_parser::catalog::types::{Composite, FieldType, PositionRef, Scalar};
 
 /// One step of an issue's path.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,7 +207,7 @@ impl Parse {
             let raw = object.get(key).cloned();
             let given = raw.clone().unwrap_or(Js::Undefined);
             let parsed = self.at(PathKey::Key(key.clone()), |p| match kind {
-                CallDeclared::Field(field) => p.call_field(field.type_.as_ref(), &given, &format!("{}.{}", spec.name, field.name)),
+                CallDeclared::Field(field) => p.call_field(Typed::of_field(field), &given, &format!("{}.{}", spec.name, field.name)),
                 CallDeclared::Child(child) => match &given {
                     Js::Undefined => Js::Undefined,
                     Js::Null => Js::Null,
@@ -234,7 +235,7 @@ impl Parse {
 
     /// `fieldSchema`: absent, null, or `{ value, evidence }` — the value by
     /// type, then the citation.
-    fn call_field(&mut self, type_: Option<&FieldType>, raw: &Js, ctx: &str) -> Js {
+    fn call_field(&mut self, type_: Option<Typed<'_>>, raw: &Js, ctx: &str) -> Js {
         let raw = normalise_call_field(raw);
         let Js::Object(object) = &raw else {
             if raw.is_nullish() {
@@ -316,6 +317,25 @@ enum CallDeclared<'s> {
 
 // ── The schema ───────────────────────────────────────────────────────────────
 
+/// A type a value is held to, with the members of each record it holds (a
+/// field's own, `FieldSpec::records`): every depth reads the same table.
+#[derive(Clone, Copy)]
+struct Typed<'s> {
+    type_: &'s FieldType,
+    records: &'s HeldRecords,
+}
+
+impl<'s> Typed<'s> {
+    fn of_field(field: &'s crate::extract::spec::FieldSpec) -> Option<Typed<'s>> {
+        field.type_.as_ref().map(|type_| Typed { type_, records: &field.records })
+    }
+
+    /// A type inside this one, read with the same records.
+    fn within(self, type_: &'s FieldType) -> Typed<'s> {
+        Typed { type_, records: self.records }
+    }
+}
+
 struct Parse {
     issues: Vec<Issue>,
     path: Vec<PathKey>,
@@ -354,9 +374,9 @@ impl Parse {
     }
 
     /// `zodForFieldType`.
-    fn value(&mut self, type_: Option<&FieldType>, value: &Js, ctx: &str) -> Js {
-        let Some(type_) = type_ else { return value.clone() };
-        match type_ {
+    fn value(&mut self, typed: Option<Typed<'_>>, value: &Js, ctx: &str) -> Js {
+        let Some(typed) = typed else { return value.clone() };
+        match typed.type_ {
             FieldType::Scalar(Scalar::Text | Scalar::Date | Scalar::Datetime | Scalar::File) => self.nullable(value, "string", |v| matches!(v, Js::String(_))),
             FieldType::Scalar(Scalar::Number) => self.nullable(value, "number", |v| matches!(v, Js::Number(n) if n.is_finite())),
             FieldType::Scalar(Scalar::Boolean) => self.nullable(value, "boolean", |v| matches!(v, Js::Bool(_))),
@@ -374,10 +394,23 @@ impl Parse {
                 Js::Null
             }
             FieldType::Composite(Composite::Owned { .. }) => self.nullable(value, "string", |v| matches!(v, Js::String(_))),
-            FieldType::Composite(Composite::MaybeAbsent { of } | Composite::Branded { of, .. }) => self.value(Some(of), value, ctx),
-            FieldType::Composite(Composite::List { of, .. }) => self.list(of, value, ctx),
-            FieldType::Composite(Composite::Tuple { .. } | Composite::Dict { .. } | Composite::Record { .. }) => value.clone(),
-            FieldType::Composite(Composite::Union { of }) if of.len() >= 2 => self.union(of, value, ctx),
+            FieldType::Composite(Composite::MaybeAbsent { of } | Composite::Branded { of, .. }) => self.value(Some(typed.within(of)), value, ctx),
+            FieldType::Composite(Composite::List { of, .. }) => self.list(typed.within(of), value, ctx),
+            FieldType::Composite(Composite::Record { position: Some(PositionRef::Position { position }) }) => self.record(Held { name: position, records: typed.records }, value, ctx),
+            FieldType::Composite(Composite::Record { position: Some(PositionRef::Union { union }) }) => {
+                let Some(members) = typed.records.unions.get(union) else {
+                    self.issue(format!("the check handed the run no types for the union `{union}`"));
+                    return Js::Undefined;
+                };
+                let records = typed.records;
+                self.first_that_reads(members.iter().map(|name| -> Reader<'_> { Box::new(move |p: &mut Parse| p.record(Held { name, records }, value, ctx)) }).collect())
+            }
+            // Nobody can name the record, so it has no members to hold.
+            FieldType::Composite(Composite::Record { position: Some(PositionRef::Meta {}) | None }) => value.clone(),
+            FieldType::Composite(Composite::Tuple { .. } | Composite::Dict { .. }) => value.clone(),
+            FieldType::Composite(Composite::Union { of }) if of.len() >= 2 => {
+                self.first_that_reads(of.iter().map(|member| -> Reader<'_> { Box::new(move |p: &mut Parse| p.value(Some(typed.within(member)), value, ctx)) }).collect())
+            }
             FieldType::Composite(Composite::Union { .. }) => value.clone(),
             FieldType::Composite(Composite::Enum { options, open: _ }) if options.is_empty() => {
                 self.nullable(value, "string", |v| matches!(v, Js::String(_)))
@@ -412,8 +445,8 @@ impl Parse {
     /// `zodForListOfFieldType`: a multiselect keeps each entry's canonical
     /// option, an open one an unmatched text as written, and a closed one
     /// drops (and records) a non-member; any other list checks each entry.
-    fn list(&mut self, element: &FieldType, value: &Js, ctx: &str) -> Js {
-        let options = match element {
+    fn list(&mut self, element: Typed<'_>, value: &Js, ctx: &str) -> Js {
+        let options = match element.type_ {
             FieldType::Composite(Composite::Enum { options, open }) if !options.is_empty() => Some((options, open.is_some())),
             _ => None,
         };
@@ -448,10 +481,10 @@ impl Parse {
 
     /// `z.union`: the first member that reads the value; none, and the one
     /// issue zod raises for the union.
-    fn union(&mut self, members: &[FieldType], value: &Js, ctx: &str) -> Js {
+    fn first_that_reads(&mut self, members: Vec<Reader<'_>>) -> Js {
         for member in members {
             let mut trial = Parse { issues: Vec::new(), path: self.path.clone(), coercions: self.coercions.clone() };
-            let read = trial.value(Some(member), value, ctx);
+            let read = member(&mut trial);
             if trial.issues.is_empty() {
                 self.coercions = trial.coercions;
                 return read;
@@ -460,6 +493,52 @@ impl Parse {
         self.issue("Invalid input".into());
         Js::Undefined
     }
+
+    /// A record held as a field's value: an object, each of its record's
+    /// members held to its type by the one rule every field is (`value`), a
+    /// member the record marks may be absent left out if it is, and any
+    /// other key passed through, as a call's record passes its own.
+    fn record(&mut self, held: Held<'_>, value: &Js, ctx: &str) -> Js {
+        let Some(members) = held.records.positions.get(held.name) else {
+            self.issue(format!("the check handed the run no members for the record `{}`", held.name));
+            return Js::Undefined;
+        };
+        let Js::Object(object) = value else {
+            if matches!(value, Js::Null) {
+                return Js::Null;
+            }
+            self.expected("object", value);
+            return Js::Undefined;
+        };
+        let mut out = JsObject::new();
+        for (member, type_) in members {
+            let given = object.get(member).cloned();
+            if given.is_none() && matches!(type_, FieldType::Composite(Composite::MaybeAbsent { .. })) {
+                continue;
+            }
+            let typed = Typed { type_, records: held.records };
+            let parsed = self.at(PathKey::Key(member.clone()), |p| p.value(Some(typed), given.as_ref().unwrap_or(&Js::Undefined), ctx));
+            if given.is_some() || !matches!(parsed, Js::Undefined) {
+                out.set(member.clone(), parsed);
+            }
+        }
+        for (key, given) in object.entries() {
+            if !members.contains_key(key) {
+                out.set(key.clone(), given.clone());
+            }
+        }
+        Js::object(out)
+    }
+}
+
+/// One way a value may read, tried on a copy of the read so far.
+type Reader<'r> = Box<dyn FnOnce(&mut Parse) -> Js + 'r>;
+
+/// A record named in a type, and the table its members are read in.
+#[derive(Clone, Copy)]
+struct Held<'s> {
+    name: &'s str,
+    records: &'s HeldRecords,
 }
 
 /// `matchOption`: the option spelled exactly (trimmed), else the one equal
@@ -489,7 +568,7 @@ mod tests {
     use crate::extract::spec::{FieldSpec, NodeSpec, StageSpec};
 
     fn node(fields: &[&str]) -> NodeSpec {
-        let fields = fields.iter().map(|name| FieldSpec { name: name.to_string(), description: String::new(), type_: None, nullable: false }).collect();
+        let fields = fields.iter().map(|name| FieldSpec { name: name.to_string(), description: String::new(), type_: None, records: HeldRecords::default(), nullable: false }).collect();
         NodeSpec { name: "n".into(), description: String::new(), stages: vec![StageSpec { through: Vec::new(), fields, children: Vec::new() }], exported: Vec::new() }
     }
 

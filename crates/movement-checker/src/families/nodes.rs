@@ -93,7 +93,7 @@ impl NodeState {
 /// the run reads as it is, and each field whose type names nothing.
 #[derive(Default)]
 struct FieldReadings {
-    typed: Vec<(Span, Option<SchemaFieldType>)>,
+    typed: Vec<(Span, Option<SchemaFieldType>, crate::answer::HeldRecords)>,
     refusals: Vec<(TypeNameRefusal, Span, String)>,
 }
 
@@ -452,8 +452,8 @@ impl Checker<'_> {
     fn resolve_shape_field_types(&mut self, node: &ShapeNode, key: &str, settled: &mut DeclaredSchema, scope: ScopeId) {
         let mut readings = FieldReadings::default();
         self.apply_shape_field_types(node, key, settled, scope, &mut readings);
-        for (span, resolved) in readings.typed {
-            self.stamp(span, crate::answer::StampKind::ResolvedType(resolved));
+        for (span, resolved, held) in readings.typed {
+            self.stamp(span, crate::answer::StampKind::ResolvedType(resolved, held));
         }
         for (refusal, span, written) in readings.refusals {
             match refusal {
@@ -474,7 +474,7 @@ impl Checker<'_> {
             let NamedType { schema: resolved, held_in, .. } = match self.named_type(&field.type_, scope) {
                 Ok(Some(resolved)) => resolved,
                 Ok(None) => {
-                    readings.typed.push((field.span, None));
+                    readings.typed.push((field.span, None, crate::answer::HeldRecords::default()));
                     continue;
                 }
                 Err(refusal) => {
@@ -482,13 +482,14 @@ impl Checker<'_> {
                     continue;
                 }
             };
+            let held = held_in.as_ref().map(|origin| crate::answer::HeldRecords::of(&resolved, &origin.schema)).unwrap_or_default();
             let at = (key.to_string(), field.name.clone());
             match held_in {
                 Some(origin) => settled.held_from.insert(at, origin),
                 None => settled.held_from.remove(&at),
             };
             let resolved = if field.nullable == Some(true) { schema_maybe_absent(resolved) } else { resolved };
-            readings.typed.push((field.span, Some(resolved.clone())));
+            readings.typed.push((field.span, Some(resolved.clone()), held));
             let schema = &mut settled.schema;
             if let Some(position) = schema.positions.get_mut(key) {
                 position.properties.insert(field.name.clone(), resolved.clone());
@@ -701,7 +702,7 @@ impl Checker<'_> {
             );
             return None;
         }
-        self.stamp(expr.type_span, crate::answer::StampKind::ResolvedType(Some(resolved.schema)));
+        self.stamp(expr.type_span, crate::answer::StampKind::ResolvedType(Some(resolved.schema), crate::answer::HeldRecords::default()));
         Some(crate::types::Ty::list(named))
     }
 

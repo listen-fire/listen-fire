@@ -71,10 +71,97 @@ pub enum StampKind {
     /// cannot walk a type itself.
     IsKeys(Vec<(movement_parser::lowering::condition::IsType, Vec<String>)>),
     /// On a node's field or a type argument: the type the check resolved
-    /// the type written there to (none: it typed it as nothing). The run
-    /// reads it rather than resolving the text again: it has no selections,
-    /// and no rule of its own for an alias.
-    ResolvedType(Option<movement_parser::catalog::types::SchemaFieldType>),
+    /// the type written there to (none: it typed it as nothing), with the
+    /// members of each record it holds. The run reads it rather than
+    /// resolving the text again: it has no selections, and no rule of its
+    /// own for an alias.
+    ResolvedType(Option<movement_parser::catalog::types::SchemaFieldType>, HeldRecords),
+}
+
+/// Each record a resolved type holds, and each record those hold in turn,
+/// by the name the holding system's schema knows it by: a type's members,
+/// and the types a union may be. A record's type names its record by that
+/// name alone, so the run, which has no catalog of the system, reads the
+/// members here to hold an extracted value to them.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HeldRecords {
+    pub positions: std::collections::BTreeMap<String, std::collections::BTreeMap<String, movement_parser::catalog::types::SchemaFieldType>>,
+    pub unions: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+impl HeldRecords {
+    /// The records `type_` holds, as `schema` describes them, and each
+    /// those hold in turn.
+    pub fn of(type_: &movement_parser::catalog::types::SchemaFieldType, schema: &movement_parser::catalog::types::InstanceSchema) -> HeldRecords {
+        let mut held = HeldRecords::default();
+        held.hold(type_, schema);
+        held
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.positions.is_empty() && self.unions.is_empty()
+    }
+
+    /// The first record `type_`, or a member of a record held here, names
+    /// that is not held here: a stamp that cannot say what the record is.
+    pub fn first_unheld(&self, type_: &movement_parser::catalog::types::SchemaFieldType) -> Option<String> {
+        use movement_parser::catalog::types::PositionRef;
+        let members = self.positions.values().flat_map(|members| members.values());
+        std::iter::once(type_).chain(members).flat_map(records_named).find_map(|named| match named {
+            PositionRef::Position { position } if !self.positions.contains_key(position) => Some(position.clone()),
+            PositionRef::Union { union } if !self.unions.get(union).is_some_and(|of| of.iter().all(|member| self.positions.contains_key(member))) => Some(union.clone()),
+            PositionRef::Position { .. } | PositionRef::Union { .. } | PositionRef::Meta {} => None,
+        })
+    }
+
+    fn hold(&mut self, type_: &movement_parser::catalog::types::SchemaFieldType, schema: &movement_parser::catalog::types::InstanceSchema) {
+        use movement_parser::catalog::types::PositionRef;
+        for named in records_named(type_) {
+            match named {
+                PositionRef::Position { position } => self.hold_position(position, schema),
+                PositionRef::Union { union } if !self.unions.contains_key(union) => {
+                    let members = schema.unions.as_ref().and_then(|unions| unions.get(union)).cloned().unwrap_or_default();
+                    self.unions.insert(union.clone(), members.clone());
+                    members.iter().for_each(|member| self.hold_position(member, schema));
+                }
+                PositionRef::Union { .. } | PositionRef::Meta {} => {}
+            }
+        }
+    }
+
+    fn hold_position(&mut self, name: &str, schema: &movement_parser::catalog::types::InstanceSchema) {
+        if self.positions.contains_key(name) {
+            return;
+        }
+        let Some(position) = schema.positions.get(name) else { return };
+        self.positions.insert(name.to_string(), position.properties.iter().map(|(member, type_)| (member.clone(), type_.clone())).collect());
+        position.properties.values().for_each(|member| self.hold(member, schema));
+    }
+}
+
+/// Each record `type_` names where it holds one, not looking inside them.
+fn records_named(type_: &movement_parser::catalog::types::SchemaFieldType) -> Vec<&movement_parser::catalog::types::PositionRef> {
+    use movement_parser::catalog::types::{Composite, FieldType};
+    fn each<'t>(type_: &'t movement_parser::catalog::types::SchemaFieldType, into: &mut Vec<&'t movement_parser::catalog::types::PositionRef>) {
+        let FieldType::Composite(composite) = type_ else { return };
+        match composite {
+            Composite::List { of, .. } | Composite::MaybeAbsent { of } | Composite::Branded { of, .. } => each(of, into),
+            Composite::Dict { of, shape } => {
+                each(of, into);
+                shape.iter().flat_map(|shape| shape.values()).flatten().for_each(|member| each(member, into));
+            }
+            Composite::Tuple { of, rest } => {
+                of.iter().flatten().for_each(|slot| each(slot, into));
+                rest.iter().filter_map(|rest| rest.of.as_deref()).for_each(|rest| each(rest, into));
+            }
+            Composite::Union { of } => of.iter().for_each(|member| each(member, into)),
+            Composite::Record { position: Some(named) } => into.push(named),
+            Composite::Record { position: None } | Composite::Enum { .. } | Composite::Owned { .. } => {}
+        }
+    }
+    let mut into = Vec::new();
+    each(type_, &mut into);
+    into
 }
 
 impl StampKind {
@@ -159,7 +246,7 @@ impl Checker<'_> {
     /// reads. None where the check stamped none there.
     pub(crate) fn resolved_type(&self, file: Option<&str>, span: Span) -> Option<Option<&movement_parser::catalog::types::SchemaFieldType>> {
         self.stamps.recorded.iter().find_map(|recorded| match &recorded.kind {
-            StampKind::ResolvedType(resolved) if recorded.site == StampSite { file: file.map(str::to_string), nested: Vec::new(), span } => Some(resolved.as_ref()),
+            StampKind::ResolvedType(resolved, _) if recorded.site == StampSite { file: file.map(str::to_string), nested: Vec::new(), span } => Some(resolved.as_ref()),
             _ => None,
         })
     }
@@ -368,7 +455,12 @@ fn stamp_json(recorded: &Recorded, path: String) -> Json {
         StampKind::ListsFirst => stamp["listsFirst"] = json!(true),
         StampKind::NodeSchema(schema) => stamp["nodeSchema"] = schema.clone(),
         StampKind::IsKeys(entries) => stamp["isKeys"] = entries.iter().map(|(tested, keys)| json!({ "type": tested, "keys": keys })).collect(),
-        StampKind::ResolvedType(resolved) => stamp["resolvedType"] = json!(resolved),
+        StampKind::ResolvedType(resolved, held) => {
+            stamp["resolvedType"] = json!(resolved);
+            if !held.is_empty() {
+                stamp["heldRecords"] = json!(held);
+            }
+        }
     }
     stamp
 }
@@ -388,7 +480,7 @@ fn place(tree: &Json, nested: &[(Span, At)], span: &Span, kind: &StampKind) -> O
     let span = serde_json::to_value(span).expect("a span is JSON");
     let fits = |node: &Json, path: &str| {
         let at = match kind {
-            StampKind::ResolvedType(_) => written_type_span(node),
+            StampKind::ResolvedType(..) => written_type_span(node),
             _ => node.get("span"),
         };
         at == Some(&span)
@@ -402,7 +494,7 @@ fn place(tree: &Json, nested: &[(Span, At)], span: &Span, kind: &StampKind) -> O
                 StampKind::ListsFirst => is_awaited_traversal(node, path),
                 StampKind::NodeSchema(_) => is_write_field_value(node, path),
                 StampKind::IsKeys(_) => is_condition(node, path),
-                StampKind::ResolvedType(_) => is_written_type(node, path),
+                StampKind::ResolvedType(..) => is_written_type(node, path),
             }
     };
     let (path, _) = find(&read, "", &fits)?;

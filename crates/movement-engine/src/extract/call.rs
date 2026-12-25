@@ -18,7 +18,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use movement_parser::ast::{self, ExtractCallFinds, ExtractCallShape};
-use movement_parser::catalog::types::{Composite, FieldType, Scalar};
+use movement_parser::catalog::types::{Composite, FieldType, PositionRef, Scalar};
 use movement_parser::lowering::expression::{Expression, ObjectMember, StaticValue};
 use serde_json::json;
 
@@ -235,25 +235,57 @@ fn answer_key(one: bool) -> &'static str {
 }
 
 /// `describeGuideType`: a field's type as the entity guide names it.
-fn guide_type(type_: Option<&FieldType>) -> String {
-    let Some(type_) = type_ else { return "text".into() };
-    match type_ {
-        FieldType::Scalar(scalar) => match scalar {
-            Scalar::Text | Scalar::Number | Scalar::Boolean | Scalar::Date | Scalar::Datetime | Scalar::File | Scalar::Json | Scalar::Absent | Scalar::Never => {
-                scalar.name().into()
-            }
-        },
-        FieldType::Composite(composite) => match composite {
-            Composite::List { of, .. } => format!("list of {}", guide_type(Some(of))),
-            Composite::MaybeAbsent { of } | Composite::Branded { of, .. } => guide_type(Some(of)),
-            Composite::Tuple { .. } => "a list of values".into(),
-            Composite::Dict { .. } => "a set of named values".into(),
-            Composite::Record { .. } => "a record".into(),
-            Composite::Owned { name, .. } => format!("text, a {name}"),
-            Composite::Union { of } => of.iter().map(|member| guide_type(Some(member))).collect::<Vec<_>>().join(" or "),
-            Composite::Enum { options, open: Some(_) } => format!("text, known values: {}", options.join(" | ")),
-            Composite::Enum { options, open: None } => format!("enum: {}", options.join(" | ")),
-        },
+fn guide_type(field: &crate::extract::spec::FieldSpec) -> String {
+    let Some(type_) = &field.type_ else { return "text".into() };
+    GuideType { records: &field.records, within: Vec::new() }.of(type_)
+}
+
+/// A type as the guide names it, each record by its members, read in the
+/// field's own records; `within`, the records being named around this one,
+/// so a record that holds itself is named once.
+struct GuideType<'s> {
+    records: &'s movement_checker::answer::HeldRecords,
+    within: Vec<&'s str>,
+}
+
+impl<'s> GuideType<'s> {
+    fn of(&mut self, type_: &'s FieldType) -> String {
+        match type_ {
+            FieldType::Scalar(scalar) => match scalar {
+                Scalar::Text | Scalar::Number | Scalar::Boolean | Scalar::Date | Scalar::Datetime | Scalar::File | Scalar::Json | Scalar::Absent | Scalar::Never => {
+                    scalar.name().into()
+                }
+            },
+            FieldType::Composite(composite) => match composite {
+                Composite::List { of, .. } => format!("list of {}", self.of(of)),
+                Composite::MaybeAbsent { of } | Composite::Branded { of, .. } => self.of(of),
+                Composite::Tuple { .. } => "a list of values".into(),
+                Composite::Dict { .. } => "a set of named values".into(),
+                Composite::Record { position: Some(PositionRef::Position { position }) } => self.record(position),
+                Composite::Record { position: Some(PositionRef::Union { union }) } => {
+                    let records = self.records;
+                    let members = records.unions.get(union).map_or(&[][..], Vec::as_slice);
+                    if members.is_empty() { "a record".into() } else { members.iter().map(|member| self.record(member)).collect::<Vec<_>>().join(" or ") }
+                }
+                Composite::Record { position: Some(PositionRef::Meta {}) | None } => "a record".into(),
+                Composite::Owned { name, .. } => format!("text, a {name}"),
+                Composite::Union { of } => of.iter().map(|member| self.of(member)).collect::<Vec<_>>().join(" or "),
+                Composite::Enum { options, open: Some(_) } => format!("text, known values: {}", options.join(" | ")),
+                Composite::Enum { options, open: None } => format!("enum: {}", options.join(" | ")),
+            },
+        }
+    }
+
+    fn record(&mut self, name: &'s str) -> String {
+        if self.within.contains(&name) {
+            return format!("a record shaped as the `{name}` it is inside");
+        }
+        let records = self.records;
+        let Some(members) = records.positions.get(name).filter(|members| !members.is_empty()) else { return "a record".into() };
+        self.within.push(name);
+        let named: Vec<String> = members.iter().map(|(member, type_)| format!("`{member}` ({})", self.of(type_))).collect();
+        self.within.pop();
+        format!("a record with {}", named.join(", "))
     }
 }
 
@@ -281,7 +313,7 @@ fn guide_lines(spec: &NodeSpec, parent: Option<&str>, depth: usize, one: bool, i
         into.push(format!(
             "{indent}    - `{}` ({}){}",
             field.name,
-            guide_type(field.type_.as_ref()),
+            guide_type(field),
             described(&field.description)
         ));
     }

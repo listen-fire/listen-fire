@@ -720,7 +720,7 @@ fn a_nested_record_and_a_list_of_records_are_held_to_their_members() {
     let price = json!({ "net": { "amount": 5, "currency": "EUR" }, "label": "list" });
     let (asked, written, outcome) = valued_run("Price", price.clone());
     assert_eq!(written, Some(Data::from(price)), "{outcome}");
-    assert!(asked[0].contains("`Price` (a record with `net` (a record with `amount` (number), `currency` (enum: EUR | USD)), `label` (text))"), "{}", asked[0]);
+    assert!(asked[0].contains("`Price` (a record with `label` (text), `net` (a record with `amount` (number), `currency` (enum: EUR | USD)))"), "{}", asked[0]);
     let (_, written, outcome) = valued_run("Price", json!({ "net": "5 EUR", "label": "list" }));
     assert_eq!(written, None, "{outcome}");
     assert!(outcome.contains(MISFIT_TWICE), "{outcome}");

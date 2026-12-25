@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 
+use movement_checker::answer::HeldRecords;
 use movement_parser::ast;
 use movement_parser::catalog::types::{Composite, FieldType, Scalar};
 use serde_json::{Value as Json, json};
@@ -151,6 +152,9 @@ pub struct Checked {
     /// was written for: what the run reads a node's field or a type
     /// argument as, found from the declaration it reads.
     resolved_types: BTreeMap<(DeclaringFile, SpanKey), Option<movement_parser::catalog::types::FieldType>>,
+    /// The members of each record a `resolvedType` stamp's type holds, by
+    /// the same key: what an extracted value of the field is held to.
+    held_records: BTreeMap<(DeclaringFile, SpanKey), HeldRecords>,
 }
 
 /// A span as a key: its start's line and column, then its end's.
@@ -246,6 +250,13 @@ impl Checked {
             Some(FieldType::Composite(Composite::MaybeAbsent { of })) => (Some(*of), true),
             resolved => (resolved, field.nullable == Some(true)),
         })
+    }
+
+    /// The members of each record a node's field `field` holds, as the check
+    /// typed it in `file`: what an extraction holds the model's answer to.
+    /// None held where the check handed none.
+    pub fn held_records(&self, file: &DeclaringFile, field: &ast::ShapeField) -> HeldRecords {
+        self.held_records.get(&(file.clone(), span_key(field.span))).cloned().unwrap_or_default()
     }
 
     /// The stamp at an engine AST path.
@@ -499,7 +510,7 @@ pub fn join_check(root: File, answer: &Json) -> Result<Checked, String> {
     // A `bindings` member that does not read is read as none: the run goes
     // on, and its parks say nothing of held types.
     let bindings = answer.get("bindings").and_then(bindings_of);
-    let mut checked = Checked { root, imports: Vec::new(), files: BTreeMap::new(), diagnostics, declarations: Declarations::default(), bindings, resolved_types: BTreeMap::new() };
+    let mut checked = Checked { root, imports: Vec::new(), files: BTreeMap::new(), diagnostics, declarations: Declarations::default(), bindings, resolved_types: BTreeMap::new(), held_records: BTreeMap::new() };
     if let Some(link) = answer.get("link") {
         checked.imports = imports_of(link.get("imports"))?;
         for file in link.get("files").and_then(Json::as_array).ok_or("the link has no files")? {
@@ -524,6 +535,10 @@ pub fn join_check(root: File, answer: &Json) -> Result<Checked, String> {
         if let Stamp::ResolvedType(resolved) = &stamped {
             let written = movement_checker::answer::written_type_span(&node).and_then(|span| serde_json::from_value::<ast::Span>(span.clone()).ok());
             let span = written.ok_or_else(|| format!("the type stamped at {path} is written nowhere"))?;
+            if let Some(held) = stamp.get("heldRecords") {
+                let held: HeldRecords = serde_json::from_value(held.clone()).map_err(|e| format!("the records stamped at {path}: {e}"))?;
+                checked.held_records.insert((declaring.clone(), span_key(span)), held);
+            }
             checked.resolved_types.insert((declaring, span_key(span)), resolved.clone());
         }
         file.stamps.insert(path, stamped);

@@ -10,6 +10,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use movement_checker::answer::HeldRecords;
 use movement_parser::ast::{self, ExprSlot};
 use movement_parser::catalog::types::{Composite, FieldType, Scalar};
 use movement_parser::lowering::expression::{Expression, StaticValue};
@@ -26,6 +27,8 @@ pub struct FieldSpec {
     pub description: String,
     /// The explicit annotation, resolved; `None` extracts untyped.
     pub type_: Option<FieldType>,
+    /// The members of each record `type_` holds, as the check read them.
+    pub records: HeldRecords,
     /// `<text | null>`: the author's side only, the prompt never sees it.
     pub nullable: bool,
 }
@@ -203,8 +206,8 @@ impl<'a, F: Firing> Builder<'a, F> {
                         let reading = reading.clone();
                         let node = &name;
                         async move {
-                            let (type_, nullable) = self.field_type(node, field, &reading)?;
-                            Ok(FieldSpec { name: field.name.clone(), type_, description: self.describe_optional(field.description.as_ref(), &reading).await?, nullable })
+                            let (type_, nullable, records) = self.field_type(node, field, &reading)?;
+                            Ok(FieldSpec { name: field.name.clone(), type_, records, description: self.describe_optional(field.description.as_ref(), &reading).await?, nullable })
                         }
                     })
                     .collect(),
@@ -248,8 +251,19 @@ impl<'a, F: Firing> Builder<'a, F> {
         }
     }
 
-    fn field_type(&self, node: &str, field: &ast::ShapeField, reading: &Reading<'_>) -> Result<(Option<FieldType>, bool), SpecError<F::Error>> {
-        self.checked.field_type(reading.file, node, field).map_err(SpecError::Runtime)
+    /// The field's type, whether it may be absent, and the members of each
+    /// record it holds; a record the check named no members for stops the
+    /// spec, as a type the check handed none for does.
+    fn field_type(&self, node: &str, field: &ast::ShapeField, reading: &Reading<'_>) -> Result<(Option<FieldType>, bool, HeldRecords), SpecError<F::Error>> {
+        let (type_, nullable) = self.checked.field_type(reading.file, node, field).map_err(SpecError::Runtime)?;
+        let records = self.checked.held_records(reading.file, field);
+        if let Some(record) = type_.as_ref().and_then(|type_| records.first_unheld(type_)) {
+            return Err(SpecError::Runtime(format!(
+                "the field '{}' of '{node}' holds a `{record}` record, and the check handed the run none of its members — check the program again with this release",
+                field.name
+            )));
+        }
+        Ok((type_, nullable, records))
     }
 }
 
