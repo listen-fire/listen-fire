@@ -17,7 +17,6 @@ use crate::checker::Checker;
 use crate::codes;
 use crate::scope::{Resolution, ScopeId};
 use crate::slots::is_bare_ident;
-use crate::types::Ty;
 use crate::types::position::Position;
 
 impl Checker<'_> {
@@ -33,7 +32,7 @@ impl Checker<'_> {
             // A write without the field types nothing; a module that needs it
             // declares it required, which the write's own check says.
             let Some(field) = fields.iter().find(|f| f.name == *named) else { continue };
-            let Some(node_fields) = self.node_fields_named_by(&field.value, scope) else {
+            let Some((node_instance, node_fields)) = self.node_fields_named_by(&field.value, scope) else {
                 self.report(
                     codes::ANSWER_SHAPE,
                     format!("'{named}' names the answer's shape: a node declared in this file — `node Refund {{ Approve: <boolean> }}` — then `{named}: Refund`"),
@@ -61,7 +60,8 @@ impl Checker<'_> {
                 continue;
             }
             let entries = answers.entry(edge_name.clone()).or_default();
-            entries.extend(node_fields.iter().map(|(name, ty)| (vec![name.clone()], Ty::from_schema(ty))));
+            let typed = crate::types::position::fields_typed_in(&node_instance, &node_instance.name, &node_fields);
+            entries.extend(typed.into_iter().map(|(name, ty)| (vec![name], ty)));
             self.stamp(field.value.span, crate::answer::StampKind::NodeSchema(json!({ "fields": node_fields })));
             shaped = true;
         }
@@ -71,17 +71,18 @@ impl Checker<'_> {
         Some(Position::Handle(handle_position))
     }
 
-    /// The fields of the node `value` names: a node declaration, or a
-    /// second name for one (`S = Refund`).
-    fn node_fields_named_by(&self, value: &ExprSlot, scope: ScopeId) -> Option<movement_parser::catalog::types::JsMap<movement_parser::catalog::types::SchemaFieldType>> {
+    /// The node `value` names (a node declaration, or a second name for one,
+    /// `S = Refund`): its instance, where its fields are typed, and its fields.
+    fn node_fields_named_by(&self, value: &ExprSlot, scope: ScopeId) -> Option<(crate::types::position::InstanceRef, movement_parser::catalog::types::JsMap<movement_parser::catalog::types::SchemaFieldType>)> {
         let written = value.raw.trim();
         if !is_bare_ident(written) {
             return None;
         }
         let Resolution::Found(id) = self.scopes.resolve(scope, written) else { return None };
         let declared = self.declared_extract_shape(id)?;
-        let instance = &declared.instance;
-        Some(instance.schema.positions.get(&instance.name)?.properties.clone())
+        let instance = declared.instance.clone();
+        let fields = instance.schema.positions.get(&instance.name)?.properties.clone();
+        Some((instance, fields))
     }
 
     /// The write field `field` names a node as an answer's shape, so its

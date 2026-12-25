@@ -41,7 +41,7 @@ use crate::slots::{expression_of_slot, is_bare_ident, is_literal_word};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::types::Typing;
 use crate::types::field::{BaseKind, Ty, base_kind, spell_type, field_assignable, field_type_compatible, maybe_absent, plain_text_misfit, strip_absent, unwrap_list};
-use crate::types::position::EXTRACT_ROOT_NAME;
+use crate::types::position::{EXTRACT_ROOT_NAME, FieldOf, InstanceRef, field_in};
 use movement_parser::ast::ExprSlot;
 use movement_parser::ast::{PathHead, PathRoot};
 use movement_parser::catalog::types::InstanceSchema;
@@ -316,15 +316,19 @@ fn empty_extract_node(name: &str) -> ExtractNodeType {
 /// `shapeExtractGraph`: one node of a declaration, read as the extract node
 /// it describes; `key` is its position in the declaration's schema
 /// (`Entry.founder`). The schema carries `<T | null>` as `T | absent`; an
-/// extraction keeps the surface type and the author's `| null` apart.
-fn shape_extract_graph(name: &str, shape: &ShapeNode, key: &str, schema: &InstanceSchema) -> ExtractNodeType {
+/// extraction keeps the surface type and the author's `| null` apart. Each
+/// field is typed in the declaration's instance, as its graph types it
+/// (`field_in`): a field that borrows a record field's type is the record.
+fn shape_extract_graph(name: &str, shape: &ShapeNode, key: &str, instance: &InstanceRef) -> ExtractNodeType {
     let mut graph = empty_extract_node(name);
     for child in &shape.children {
-        graph.children.insert(child.name.clone(), Rc::new(shape_extract_graph(&child.name, child, &format!("{key}.{}", child.name), schema)));
+        graph.children.insert(child.name.clone(), Rc::new(shape_extract_graph(&child.name, child, &format!("{key}.{}", child.name), instance)));
     }
-    let properties = schema.positions.get(key).map(|p| &p.properties);
+    let holder = instance.schema.positions.get(key);
     for field in &shape.fields {
-        let explicit = properties.and_then(|p| p.get(&field.name)).map(|t| strip_absent(&Ty::from_schema(t)).clone());
+        let explicit = holder
+            .and_then(|p| p.properties.get(&field.name))
+            .map(|declared| strip_absent(&field_in(instance, FieldOf { key: Some(key), holder, name: &field.name, declared })).clone());
         graph.properties.insert(field.name.clone(), extract_field(explicit, Some(field.type_.as_str()), field.nullable == Some(true), field.span));
     }
     graph
@@ -366,7 +370,7 @@ impl Checker<'_> {
             _ => (None, true),
         };
         let mut graph = match declared {
-            Some(d) => shape_extract_graph(&node.name, &d.declaration.root, &d.declaration.name, &d.instance.schema),
+            Some(d) => shape_extract_graph(&node.name, &d.declaration.root, &d.declaration.name, &d.instance),
             None => empty_extract_node(&node.name),
         };
         graph.declared = !known;
@@ -392,13 +396,13 @@ impl Checker<'_> {
             ExtractCallShape::Named { name, .. } => match self.scopes.resolve(scope, name) {
                 Resolution::Found(id) => {
                     let d = self.declared_extract_shape(id)?;
-                    shape_extract_graph(&d.declaration.name, &d.declaration.root, &d.declaration.name, &d.instance.schema)
+                    shape_extract_graph(&d.declaration.name, &d.declaration.root, &d.declaration.name, &d.instance)
                 }
                 _ => return None,
             },
             ExtractCallShape::Inline { declaration, .. } => {
-                let settled = self.settled_schema_of(declaration, scope);
-                shape_extract_graph(&declaration.name, &declaration.root, &declaration.name, &settled.schema)
+                let settled = crate::types::declared::inline_instance(&declaration.name, self.settled_schema_of(declaration, scope));
+                shape_extract_graph(&declaration.name, &declaration.root, &declaration.name, &settled)
             }
             ExtractCallShape::Computed { .. } => return None,
         })

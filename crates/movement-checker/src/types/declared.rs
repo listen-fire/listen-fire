@@ -155,6 +155,13 @@ pub fn declared_instance(name: &str, declared: DeclaredSchema, symbol: crate::sc
     Rc::new(Instance { name: name.to_string(), schema: Rc::new(schema), declared: Some(symbol), adapter: None, address: None, held_from })
 }
 
+/// A node declared where it is used (`extract(t, node D { … })`), as the
+/// instance its fields are typed in: of no system, and no name to declare.
+pub fn inline_instance(name: &str, declared: DeclaredSchema) -> InstanceRef {
+    let DeclaredSchema { schema, held_from } = declared;
+    Rc::new(Instance { name: name.to_string(), schema: Rc::new(schema), declared: None, adapter: None, address: None, held_from })
+}
+
 /// A schema handed over on its own, as the instance its record fields are
 /// typed in: of no system and no declaration.
 pub fn schema_instance(name: &str, schema: InstanceSchema) -> InstanceRef {
