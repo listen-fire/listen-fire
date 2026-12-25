@@ -480,7 +480,8 @@ impl Run<'_> {
     /// `evaluateStagedCondition`: a condition holding nested calls, its
     /// top-level `AND` conjuncts in order, each with its own nested calls
     /// run only once the ones before it held.
-    pub(crate) async fn staged_condition(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Result<Option<bool>, Stop> {
+    pub(crate) async fn staged_condition(&self, at: &crate::run::ConditionAt<'_>, scope: &Rc<Scope>) -> Result<Option<bool>, Stop> {
+        let slot = at.slot;
         let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return Ok(None) };
         if staged_calls(&tree, &|call| self.runs_as_call(call, scope)).is_empty() {
             return Ok(None);
@@ -488,9 +489,11 @@ impl Run<'_> {
         let units = Utf16::new(&slot.raw);
         for conjunct in conjuncts_of(&tree) {
             let part = slot_of_piece(&units, &Piece::whole(conjunct.at()), slot.span);
+            // A part keeps the condition's path: its `IS` tests are the
+            // condition's, stamped there.
             let held = match self.staged_part(slot, &part, conjunct.at().start, scope).await? {
-                Some((staged, scratch)) => Box::pin(self.condition(&staged, &scratch)).await?,
-                None => Box::pin(self.condition(&part, scope)).await?,
+                Some((staged, scratch)) => Box::pin(self.condition(&crate::run::ConditionAt { slot: &staged, path: at.path }, &scratch)).await?,
+                None => Box::pin(self.condition(&crate::run::ConditionAt { slot: &part, path: at.path }, scope)).await?,
             };
             if !held {
                 return Ok(Some(false));

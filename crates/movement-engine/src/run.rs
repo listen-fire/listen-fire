@@ -448,6 +448,13 @@ pub(crate) fn unsupported_message(construct: &str, detail: &str) -> String {
     format!("{construct} is not supported by the movement engine yet{detail}")
 }
 
+/// An `if` arm's condition and its AST path, where the check stamps the
+/// keys of its `IS` tests.
+pub(crate) struct ConditionAt<'s> {
+    pub(crate) slot: &'s ExprSlot,
+    pub(crate) path: &'s str,
+}
+
 /// A body's outcome (`BodyOutcome`): it ran to its end, or a `return` ended it.
 pub(crate) enum Flow {
     FellThrough,
@@ -1877,7 +1884,8 @@ impl Run<'_> {
             }
             Statement::If(statement) => {
                 for (index, arm) in statement.arms.iter().enumerate() {
-                    let taken = self.condition(&arm.condition, scope).await?;
+                    let condition = format!("{path}/arms/{index}/condition");
+                    let taken = self.condition(&ConditionAt { slot: &arm.condition, path: &condition }, scope).await?;
                     let reads = self.condition_reads(&arm.condition, scope);
                     self.trace_placed(TraceEntry::Gate { outcome: taken, reads }, arm.condition.span.start);
                     if taken {
@@ -2211,36 +2219,38 @@ impl Run<'_> {
 
     /// `evaluateCondition`: the condition's conjuncts, each an expression's
     /// truthiness.
-    pub(crate) async fn condition(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Result<bool, Stop> {
+    pub(crate) async fn condition(&self, at: &ConditionAt<'_>, scope: &Rc<Scope>) -> Result<bool, Stop> {
+        let slot = at.slot;
         // Staged first, as `evaluateCondition` stages it.
-        if let Some(held) = self.staged_condition(slot, scope).await? {
+        if let Some(held) = self.staged_condition(at, scope).await? {
             return Ok(held);
         }
         let condition = lowered(slot, |tree| movement_parser::lowering::lower_condition(tree, &slot.raw), "condition")
             .map_err(Stop::Thrown)?;
-        self.parsed_condition(&condition, scope, slot).await
+        self.parsed_condition(&condition, scope, at).await
     }
 
     fn parsed_condition<'s>(
         &'s self,
         condition: &'s MovementCondition,
         scope: &'s Rc<Scope>,
-        slot: &'s ExprSlot,
+        at: &'s ConditionAt<'s>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, Stop>> + 's>> {
         Box::pin(async move {
             match condition {
                 MovementCondition::And { conjuncts } => {
                     for conjunct in conjuncts {
-                        if !self.parsed_condition(conjunct, scope, slot).await? {
+                        if !self.parsed_condition(conjunct, scope, at).await? {
                             return Ok(false);
                         }
                     }
                     Ok(true)
                 }
-                MovementCondition::Expr { expr } => Ok(self.evaluate(expr, scope, slot).await?.value.truthy()),
+                MovementCondition::Expr { expr } => Ok(self.evaluate(expr, scope, at.slot).await?.value.truthy()),
                 MovementCondition::IsTest { subject_raw, type_ } => {
-                    let span = env::js_of_json(&serde_json::to_value(slot.span).expect("a span is JSON"));
-                    self.is_test(subject_raw, type_, scope, &span).await.map_err(Stop::Thrown)
+                    let span = env::js_of_json(&serde_json::to_value(at.slot.span).expect("a span is JSON"));
+                    let test = crate::is_test::TypeTest { subject_raw, type_, condition: at.path, span: &span };
+                    self.is_test(&test, scope).await.map_err(Stop::Thrown)
                 }
             }
         })

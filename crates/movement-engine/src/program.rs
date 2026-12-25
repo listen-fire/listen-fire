@@ -97,6 +97,10 @@ pub enum Stamp {
     /// A write field naming a node as the shape of what lands on an edge
     /// (`answerShapeFrom`): the node's fields, sent as the field's value.
     NodeSchema(Json),
+    /// An `if` condition's `IS` tests: each test's type, as written in place
+    /// (`IsType` as JSON), with the keys the check resolved it to. A type
+    /// written as a walk is typed through selections only the check has.
+    IsKeys(Vec<(Json, Vec<String>)>),
 }
 
 /// One parsed file: its typed AST, the same tree as JSON (what AST paths
@@ -458,8 +462,16 @@ pub fn join_check(root: File, answer: &Json) -> Result<Checked, String> {
 /// fired function's trigger carries, whose waits the host opens as it keeps
 /// the delivery.
 fn stamp_of(path: &str, node: &Json, stamp: &Json) -> Result<Option<Stamp>, String> {
-    use movement_checker::answer::{is_awaited_traversal, is_linked_target, is_map_spread, is_parameter, is_record_entry, is_value_entry, is_write_field_value, is_write_spread};
-    const FACTS: [&str; 8] = ["spreadFields", "copy", "reference", "writtenType", "opensWaits", "carriedAwaits", "listsFirst", "nodeSchema"];
+    use movement_checker::answer::{
+        is_awaited_traversal, is_condition, is_linked_target, is_map_spread, is_parameter, is_record_entry, is_value_entry, is_write_field_value, is_write_spread,
+    };
+    const FACTS: [&str; 9] = ["spreadFields", "copy", "reference", "writtenType", "opensWaits", "carriedAwaits", "listsFirst", "nodeSchema", "isKeys"];
+    #[derive(serde::Deserialize)]
+    struct Tested {
+        #[serde(rename = "type")]
+        tested: Json,
+        keys: Vec<String>,
+    }
     let mut facts = FACTS.iter().filter_map(|fact| Some((*fact, stamp.get(*fact)?)));
     let stamped = match (facts.next(), facts.next()) {
         (Some(("spreadFields", fields)), None) if is_write_spread(node, path) => {
@@ -474,6 +486,10 @@ fn stamp_of(path: &str, node: &Json, stamp: &Json) -> Result<Option<Stamp>, Stri
         (Some(("carriedAwaits", Json::Object(_))), None) if is_parameter(node, path) => return Ok(None),
         (Some(("listsFirst", Json::Bool(true))), None) if is_awaited_traversal(node, path) => Some(Stamp::ListsFirst),
         (Some(("nodeSchema", schema @ Json::Object(_))), None) if is_write_field_value(node, path) => Some(Stamp::NodeSchema(schema.clone())),
+        (Some(("isKeys", entries)), None) if is_condition(node, path) => {
+            let entries: Vec<Tested> = serde_json::from_value(entries.clone()).map_err(|e| format!("the type tests stamped at {path}: {e}"))?;
+            Some(Stamp::IsKeys(entries.into_iter().map(|entry| (entry.tested, entry.keys)).collect()))
+        }
         _ => None,
     };
     stamped.map(Some).ok_or_else(|| format!("the stamp at {path} does not fit the node there: {stamp}"))

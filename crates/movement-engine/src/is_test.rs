@@ -28,13 +28,26 @@ use crate::extract::emission::Emission;
 use crate::js::Js;
 use crate::run::{Failure, Run};
 
+/// One `IS` test as its condition holds it: the subject as written, the
+/// type, and the condition's AST path and span. The check stamps on that
+/// path the keys each of the condition's tests resolved to.
+pub(crate) struct TypeTest<'t> {
+    pub(crate) subject_raw: &'t str,
+    pub(crate) type_: &'t IsType,
+    pub(crate) condition: &'t str,
+    pub(crate) span: &'t Js,
+}
+
 impl Run<'_> {
     /// `x IS <g-[a:T WHERE …]->>` asks whether `x` is a record the same walk
-    /// would land on: the type its one hop lands on is `x`'s, and the hop's
-    /// WHERE holds on `x`'s own fields, decided as a walk decides it.
-    pub(crate) async fn is_test(&self, subject_raw: &str, type_: &IsType, scope: &Rc<Scope>, span: &Js) -> Result<bool, Failure> {
-        let type_ = &self.is_type_in_place(type_, scope);
-        let name = crate::js::trim(subject_raw);
+    /// would land on: the type the walk lands on is `x`'s, and the WHERE of
+    /// its last hop holds on `x`'s own fields, decided as a walk decides it.
+    /// A WHERE on an earlier hop chose which type the walk lands on, which
+    /// the key carries.
+    pub(crate) async fn is_test(&self, test: &TypeTest<'_>, scope: &Rc<Scope>) -> Result<bool, Failure> {
+        let span = test.span;
+        let type_ = &self.is_type_in_place(test.type_, scope);
+        let name = crate::js::trim(test.subject_raw);
         if !bare_ident(name) {
             return Ok(false);
         }
@@ -49,22 +62,26 @@ impl Run<'_> {
             Binding::Instance(instance) => instance.schema.as_ref(),
             _ => None,
         };
-        let hop = match &type_.hops_raw {
-            Some(hops) => Some(one_hop(hops).ok_or_else(|| Failure::unsupported(&format!("the type test '<{}{}>'", type_.graph, hops.trim()), "a type test walks one hop off its system"))?),
+        let walk = match &type_.hops_raw {
+            Some(hops) => Some(walk_of(hops).ok_or_else(|| Failure::unsupported(&format!("the type test '<{}{}>'", type_.graph, hops.trim()), "its walk is not one a type is written as"))?),
             None => None,
         };
         // The two sides are read by different rules: the written type is
-        // program text, read as the checker reads it (a hop by the type it
-        // lands on); the stamp is the module's, a key first.
+        // program text, resolved by the check; the stamp is the module's,
+        // read by the one stamp rule.
+        let written = match (self.checked_keys(test.condition, type_), walk.as_deref(), type_.position.as_deref()) {
+            (Some(keys), _, _) => Some(keys),
+            // A check before 0.18.2 hands no keys: a hop, or a name, is read
+            // by the checker's own rule for it, as it was then.
+            (None, Some([hop]), _) => Some(vec![written_key(schema, &hop.edge_type_id, &type_.graph, type_landed_by)?]),
+            (None, Some(_), _) => return Err(unkeyed_walk(type_)),
+            (None, None, Some(position)) => Some(vec![written_key(schema, position, &type_.graph, type_name_in)?]),
+            (None, None, None) => None,
+        };
         let is_written = |stamp: &str| -> Result<bool, Failure> {
-            let written = match &hop {
-                Some(hop) => written_key(schema, &hop.edge_type_id, &type_.graph, type_landed_by)?,
-                None => match type_.position.as_deref() {
-                    Some(position) => written_key(schema, position, &type_.graph, type_name_in)?,
-                    None => return Ok(true),
-                },
-            };
-            Ok(is_of(schema, &written, &crate::stamp::stamp_key(schema, stamp)?))
+            let Some(written) = &written else { return Ok(true) };
+            let record = crate::stamp::stamp_key(schema, stamp)?;
+            Ok(written.iter().any(|written| is_of(schema, written, &record)))
         };
         let stamp = match &subject {
             Binding::Event => {
@@ -72,7 +89,7 @@ impl Run<'_> {
                 if !graph_named(&source.instance_name) {
                     return Ok(false);
                 }
-                if type_.position.is_none() && hop.is_none() {
+                if written.is_none() {
                     return Ok(true);
                 }
                 let Some(record_type) = &source.position.record_type else { return Err(undiscriminated(name, UNDISCRIMINATED_EVENT)) };
@@ -96,11 +113,17 @@ impl Run<'_> {
         if !is_written(&stamp)? {
             return Ok(false);
         }
-        let Some((hop, filter)) = hop.as_ref().and_then(|hop| hop.expression_filter.as_deref().map(|filter| (hop, filter))) else { return Ok(true) };
+        let Some((hop, earlier)) = walk.as_deref().and_then(<[EdgeStep]>::split_last) else { return Ok(true) };
+        let Some(filter) = hop.expression_filter.as_deref() else { return Ok(true) };
+        let earlier: Vec<&str> = earlier.iter().filter_map(|step| step.alias.as_deref()).collect();
         let (record, _) = self.walk_start(name, &subject).await?;
         // A conjunct at a time, as a walk decides a WHERE: a false one ends
         // it before a field only a later one reads is asked for.
         for conjunct in crate::unique::and_conjuncts(filter) {
+            if let Some(alias) = earlier_hop_read(conjunct, &earlier) {
+                let reason = format!("this test's WHERE reads '{alias}', an earlier hop of its walk, which the record alone cannot say");
+                return Err(undiscriminated(name, &reason));
+            }
             if let Some(field) = unread_field(conjunct, hop, &record) {
                 let reason = format!("{} could not read '{field}' of it, which this test's WHERE reads", record.read.adapter_type);
                 return Err(undiscriminated(name, &reason));
@@ -365,16 +388,49 @@ fn undiscriminated(name: &str, reason: &str) -> Failure {
     )
 }
 
-/// The one hop a type test walks off its system, as a walk lowers it; none
-/// for a test of more hops, which the language does not yet read.
-fn one_hop(hops_raw: &str) -> Option<EdgeStep> {
+/// The hops a type test walks off its system, as a walk lowers them; none
+/// where a step is no hop.
+fn walk_of(hops_raw: &str) -> Option<Vec<EdgeStep>> {
     let probe = format!("__movement_path_root__{}.`__movement_path_probe__`", crate::js::trim(hops_raw));
     let tree = movement_parser::expr::parse_expression(&probe).ok()?;
     let Expression::Traverse { steps, .. } = movement_parser::lowering::lower_expression(&tree, &probe).ok()? else { return None };
-    match steps.as_slice() {
-        [TraversalStep::Edge(step)] => Some(step.clone()),
-        _ => None,
+    steps
+        .into_iter()
+        .map(|step| match step {
+            TraversalStep::Edge(step) => Some(step),
+            _ => None,
+        })
+        .collect()
+}
+
+impl Run<'_> {
+    /// The keys the check resolved the test of `type_` (as written in place)
+    /// to, in the condition at `condition`; none from a check that hands none.
+    fn checked_keys(&self, condition: &str, type_: &IsType) -> Option<Vec<String>> {
+        let Some(crate::program::Stamp::IsKeys(entries)) = self.checked.stamp(condition) else { return None };
+        let written = serde_json::to_value(type_).ok()?;
+        entries.into_iter().find(|(tested, _)| *tested == written).map(|(_, keys)| keys)
     }
+}
+
+/// A test of more than one hop run with no key from its check: only the
+/// check has the selections its walk is typed through.
+fn unkeyed_walk(type_: &IsType) -> Failure {
+    let written = format!("<{}{}>", type_.graph, type_.hops_raw.as_deref().map(str::trim).unwrap_or_default());
+    Failure::engine(
+        "MOVENG_RUNTIME",
+        format!(
+            "the type test '{written}' walks more than one hop, and the check this run was handed did not say which type the walk lands on, so this run stopped rather than pick a branch. A check by listen-fire 0.18.2 or later says so: check the program again, then run it"
+        ),
+    )
+}
+
+/// An earlier hop's name, among `earlier`, that `conjunct` reads.
+fn earlier_hop_read<'w>(conjunct: &Expression, earlier: &[&'w str]) -> Option<&'w str> {
+    crate::filter::judged_leaf_reads(conjunct)?.into_iter().find_map(|leaf| match leaf {
+        Expression::Traverse { alias_root: Some(root), .. } => earlier.iter().find(|alias| **alias == root.as_str()).copied(),
+        _ => None,
+    })
 }
 
 /// A field of `record` that `conjunct` reads through the hop's name and
