@@ -316,6 +316,41 @@ mod tests {
         assert!(DeclaredPayload::of("Paid", &scopes["hooks"], &HashMap::new()).is_none(), "an import whose file is not in the set names no node");
     }
 
+    /// What a landing reads a field as, from the source alone, for each form
+    /// a node's field type takes; beside it what the check types the same
+    /// field as where the movement reads it. Pinned as they stand: a host
+    /// builds this node before any check (`landing_node`), so a borrowed
+    /// field, in place or by an alias, reads as any value where the check
+    /// says a choice, and `N` is required where the check lets it be absent.
+    /// Those rows differ, and stay so until a ruling hands the landing the
+    /// check's types (the F4 report, fix round 3, second builder).
+    #[test]
+    fn a_landing_reads_each_form_of_a_field_type_from_the_source_alone() {
+        let prelude = "type Kind = <\"A\" | \"B\">\ntype T = <text>\ntype S = <pipeline-[:Deals]->.Stage>\n\
+            type A = <pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->.Stage>\ntype SS = <S>\ntype K2 = <Kind>\n\
+            type N = <pipeline-[:Deals]->.Stage | null>\n";
+        let stage = "a choice of Won, Lost";
+        // (form, the check, the landing's kind, the landing lets it be absent)
+        let rows = [
+            ("text", "text", "text", false),
+            ("Kind", "a choice of A, B", "one of \"A\", \"B\"", false),
+            ("pipeline-[:Deals]->.Stage", stage, "any value", false),
+            ("T", "text", "text", false),
+            ("S", stage, "any value", false),
+            ("A", stage, "any value", false),
+            ("SS", stage, "any value", false),
+            ("K2", "a choice of A, B", "one of \"A\", \"B\"", false),
+            ("text | null", "text, may be absent", "text", true),
+            ("S | null", "a choice of Won, Lost, may be absent", "any value", true),
+            ("N", "a choice of Won, Lost, may be absent", "any value", false),
+        ];
+        for (written, _check, kind, absent) in rows {
+            let declared = landing_node(&format!("{prelude}node Found {{\n  Stage: <{written}>\n}}\n"), "Found").unwrap();
+            let field = &declared.node.fields[0];
+            assert_eq!((field.kind.describe(), field.nullable), (kind.to_string(), absent), "<{written}>");
+        }
+    }
+
     /// `type Dl = <Deal>` is the node a listen's landing states, as `Deal` is.
     #[test]
     fn an_alias_of_a_node_is_the_node_a_landing_is_read_as() {
