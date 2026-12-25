@@ -173,7 +173,8 @@ fn every_place_a_type_is_written_takes_the_walk() {
         let reads = checked(&source.replace("FIELD", "Amount"));
         assert_eq!(codes(&reads), CLEAN, "{place}: {reads:#?}");
         let refused = checked(&source.replace("FIELD", "Stage"));
-        assert!(!refused.is_empty(), "{place}: the other base's field is refused");
+        assert_eq!(codes(&refused), ["MOV_UNKNOWN_PROPERTY"], "{place}: {refused:#?}");
+        assert!(refused[0].message.starts_with("Deals has no field 'Stage'"), "{place}: {}", refused[0].message);
     }
     // Outside the test, the union holds both bases' `Deals`.
     let untested = checked(&format!("function read(d: <{OPS} | {TRACKER}>) {{\n  return d.Amount\n}}\n"));
