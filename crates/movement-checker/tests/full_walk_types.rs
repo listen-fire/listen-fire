@@ -496,16 +496,24 @@ fn refusals(body: &str) -> (Vec<String>, Vec<String>) {
 /// is written only where a value's type is: a typed variable, a named type
 /// and a node's field (a parameter's and a return's are refused by the
 /// parser). Each place gives a typed variable's refusals, word for word.
+/// A walk of the record is read by a typed variable and a named type; a
+/// node's field borrows through one plain hop, and the parser says so.
 #[test]
 fn every_place_a_borrowed_type_is_written_gets_a_typed_variable_s_refusals() {
-    let rows: [(&str, &str, &[&str]); 4] = [
-        ("the adapter's name", "pipeline_module-[:Bases]->.Name", &["MOV_BORROW_UNKNOWN_GRAPH"]),
-        ("a connection nothing names", "nobody-[:Deals]->.Stage", &["MOV_BORROW_UNKNOWN_GRAPH"]),
-        ("a type the connection does not have", "pipeline-[:Nope]->.Stage", &["MOV_BORROW_UNKNOWN_ROOT"]),
-        ("a collection where the record belongs", "pipeline-[:Bases]->.Nope", &["MOV_BORROW_UNKNOWN_ROOT"]),
+    let rows: [(&str, String, &[&str]); 9] = [
+        ("the adapter's name", "pipeline_module-[:Bases]->.Name".to_string(), &["MOV_BORROW_UNKNOWN_GRAPH"]),
+        ("a connection nothing names", "nobody-[:Deals]->.Stage".to_string(), &["MOV_BORROW_UNKNOWN_GRAPH"]),
+        ("a type the connection does not have", "pipeline-[:Nope]->.Stage".to_string(), &["MOV_BORROW_UNKNOWN_ROOT"]),
+        ("a collection where the record belongs", "pipeline-[:Bases]->.Nope".to_string(), &["MOV_BORROW_UNKNOWN_ROOT"]),
+        ("a walk's field the table has", format!("{OPS}.Amount"), &[]),
+        ("a walk's field the table lacks", format!("{OPS}.Stage"), &["MOV_BORROW_UNKNOWN_FIELD"]),
+        ("a walk that lands nowhere", "pipeline-[:Bases]->-[:Deals]->.Amount".to_string(), &["MOV_TRAVERSE_UNKNOWN_EDGE"]),
+        ("a walk off a connection nothing names", "nobody-[:Bases]->-[:Deals]->.Amount".to_string(), &["MOV_BORROW_UNKNOWN_GRAPH"]),
+        ("a walk off the adapter's name", "pipeline_module-[:Bases]->-[:Deals]->.Amount".to_string(), &["MOV_BORROW_UNKNOWN_GRAPH"]),
     ];
+    let one_hop_field = "a node's field is typed by the program's text, which borrows a field through one plain hop (a walk of the record is written on a typed variable or a named type)";
     let mut wrong = Vec::new();
-    for (row, written, expected) in rows {
+    for (row, written, expected) in &rows {
         let places = [
             ("a typed variable", format!("function read(t: <text>) {{\n  d: <{written}> = t\n  return 1\n}}\n")),
             ("a named type", format!("type V = <{written}>\n")),
@@ -515,12 +523,52 @@ fn every_place_a_borrowed_type_is_written_gets_a_typed_variable_s_refusals() {
         for (place, body) in &places {
             let (codes, messages) = refusals(body);
             let variable_messages = variable_messages.get_or_insert_with(|| messages.clone());
+            if *place == "a node's field" && row.starts_with("a walk") {
+                if codes != ["parse"] || !messages[0].starts_with("A borrowed type names a FIELD") {
+                    wrong.push(format!("{row}, as {place} ({one_hop_field}): {codes:?} {messages:?}"));
+                }
+                continue;
+            }
             if codes != expected.to_vec() || *variable_messages != messages {
                 wrong.push(format!("{row}, as {place}: {codes:?} {messages:?}"));
             }
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A field's type borrowed off the record a walk lands on: the walk is the
+/// record type's own, and the field is that table's.
+#[test]
+fn a_field_s_type_borrowed_off_a_walk_is_the_field_of_the_table_it_lands_on() {
+    let typed = |borrowed: String, value: &str| checked(&format!("s: <{borrowed}> = {value}\n"));
+    let clean = typed(format!("{OPS}.Amount"), "\"1\"");
+    assert_eq!(codes(&clean), CLEAN, "{clean:#?}");
+    // The field's type is held to, so a type that reads nothing is not.
+    let number = typed(format!("{OPS}.Amount"), "1");
+    assert_eq!(codes(&number), ["MOV_BINDING_TYPE"], "{number:#?}");
+    let other = typed(format!("{OPS}.Stage"), "\"1\"");
+    assert_eq!(codes(&other), ["MOV_BORROW_UNKNOWN_FIELD"], "{other:#?}");
+    assert_eq!(other[0].message, format!("'{OPS}' has no field 'Stage' — it has: Amount"));
+    let tracked = typed(format!("{TRACKER}.Stage"), "\"1\"");
+    assert_eq!(codes(&tracked), CLEAN, "{tracked:#?}");
+}
+
+/// The walk of a borrowed type is walked once, where the type is written,
+/// however often the type is read: a walk that lands nowhere says the walk's
+/// own refusal once and nothing about the field, and a field the table
+/// lacks is said once.
+#[test]
+fn a_borrowed_type_s_walk_says_its_refusal_once() {
+    let reading_twice = |borrowed: &str| checked(&format!("type A = <{borrowed}>\nfunction f(x: <A>) {{\n  return x\n}}\nfunction g(x: <A>) {{\n  y: <A> = x\n  return y\n}}\n"));
+    let nowhere = reading_twice("pipeline-[:Bases]->-[:Deals]->.Amount");
+    assert_eq!(codes(&nowhere), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{nowhere:#?}");
+    let body = checked("function go() {\n  pipeline-[:Bases]->-[d:Deals]-> { x = 1 }\n}\n");
+    assert_eq!(nowhere[0].message, body[0].message);
+    let lacking = reading_twice(&format!("{OPS}.Stage"));
+    assert_eq!(codes(&lacking), ["MOV_BORROW_UNKNOWN_FIELD"], "{lacking:#?}");
+    let unselected = reading_twice("pipeline-[b:Bases WHERE b.Name == \"Opz\"]->-[:Deals]->.Amount");
+    assert_eq!(codes(&unselected), ["MOV_UNKNOWN_POSITION"], "{unselected:#?}");
 }
 
 /// A typed variable whose borrowed type is refused says why, and nothing
