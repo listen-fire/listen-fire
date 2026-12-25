@@ -391,7 +391,7 @@ fn rewrite_of(statement: &ListenDeclaration, become_: &SettingsBecome, from: &Na
             let probe = spell_path(&conjuncts)?;
             let never_absent = |field: &str| {
                 walked_landing(schema, &probe)
-                    .and_then(|(landing, _)| held_field(schema, &landing, &change.current, field).ok().map(|declared| is_list_never_absent(&Ty::from_schema(declared))))
+                    .and_then(|(landing, _)| held_field(schema, &landing, &change.current, field).ok().map(|(_, declared)| is_list_never_absent(&Ty::from_schema(declared))))
                     .unwrap_or(false)
             };
             field_change(statement, change, become_.aliases.get(change.hop).ok_or(NoRewrite::Unmapped)?, &never_absent)?
@@ -418,12 +418,15 @@ fn rewrite_of(statement: &ListenDeclaration, become_: &SettingsBecome, from: &Na
         let Some((landing, narrowed)) = &walked else {
             return Err(NoRewrite::Refused(format!("the record type its changes land on is not known, so `{field}` cannot be checked")));
         };
-        let declared = held_field(schema, landing, &change.current, field).map_err(|reason| match narrowed {
+        let (row, declared) = held_field(schema, landing, &change.current, field).map_err(|reason| match narrowed {
             true => NoRewrite::Refused(reason),
             false => NoRewrite::Unnarrowed { reason: format!("{reason}, and its table is not narrowed to one whose rows hold it"), path: path.clone() },
         })?;
         if !compared_by_value(declared) {
-            uncompared = Some(uncompared_note(field, &spell_type(&Ty::from_schema(declared))));
+            // Typed as a walked row's field is, so a record it holds is named by its type, not as data.
+            let instance = crate::types::declared::schema_instance("", schema.clone());
+            let at = crate::types::position::FieldOf { key: Some(row), holder: schema.positions.get(row), name: field, declared };
+            uncompared = Some(uncompared_note(field, &spell_type(&crate::types::position::field_in(&instance, at))));
         }
     }
     let narrowed = walked.filter(|(_, narrowed)| *narrowed).map(|(landing, _)| landing);
@@ -528,17 +531,19 @@ pub(crate) fn walked_landing(schema: &InstanceSchema, path: &str) -> Option<(Str
     at.map(|landing| (landing, narrowed))
 }
 
-/// `field` as the row a landing's `current` field holds declares it, or why
-/// it holds none: by the names the row has, each type by the name it shows.
-fn held_field<'s>(schema: &'s InstanceSchema, landing: &str, current: &str, field: &str) -> Result<&'s FieldType, String> {
+/// `field` as the row a landing's `current` field holds declares it, with
+/// the row's key, or why it holds none: by the names the row has, each type
+/// by the name it shows.
+fn held_field<'s>(schema: &'s InstanceSchema, landing: &str, current: &str, field: &str) -> Result<(&'s str, &'s FieldType), String> {
     let shown = |key: &str| crate::types::position::shown_name(schema, key).to_string();
     let held = schema.positions.get(landing).and_then(|p| p.properties.get(current)).ok_or_else(|| format!("{} has no field `{current}` holding its row", shown(landing)))?;
     let row = held_position(held).ok_or_else(|| format!("{}'s `{current}` holds no row", shown(landing)))?;
     let fields = &schema.positions.get(row).ok_or_else(|| format!("{row} is not described"))?.properties;
-    fields.get(field).ok_or_else(|| {
+    let declared = fields.get(field).ok_or_else(|| {
         let names: Vec<String> = fields.keys().map(|name| format!("`{name}`")).collect();
         format!("{} has no field `{field}` (its fields: {})", shown(row), names.join(", "))
-    })
+    })?;
+    Ok((row, declared))
 }
 
 /// Whether a listen compares two values of `field` by what they hold: a
