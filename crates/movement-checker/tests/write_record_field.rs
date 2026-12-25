@@ -553,3 +553,18 @@ fn an_answer_s_node_field_that_borrows_a_record_field_is_the_record() {
     assert_eq!(codes_beside(forms, "", &program("  v = s.Value\n  n: <number> = v.amount\n  write deal { Value: s.Value }")), Vec::<String>::new());
     assert_eq!(codes_beside(forms, "", &program("  v = s.Value\n  n: <text> = v.amount")), ["MOV_BINDING_TYPE"]);
 }
+
+/// A record of values written in place types no node's field, written there
+/// or named by a `type`, so no extraction promises members the run was not
+/// handed (the fourth round's review supposed it might).
+#[test]
+fn a_record_written_in_place_types_no_node_field() {
+    for (top, field) in [("", "<{ amount: number }>"), ("type R = <{ amount: number }>\n", "<R>")] {
+        let source = format!("import {{ crm }} from adapters\nc = connect crm\n{top}node N {{\n  V: {field}\n}}\n");
+        let refused = match check_source(&source, &catalog(Writes::Root, "\"text\""), options()) {
+            Ok(found) => found.into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect::<Vec<_>>(),
+            Err(parsed) => vec![format!("{parsed:?}")],
+        };
+        assert!(!refused.is_empty(), "{source}");
+    }
+}
