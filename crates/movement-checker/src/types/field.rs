@@ -1908,10 +1908,11 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     if let Ty::Union(members) = target {
         return members.iter().any(|m| field_assignable(source, m));
     }
-    // A record a field holds takes a value of its members' object type. A
-    // held record of another type is not opened: two types that each hold
-    // themselves would be opened without end.
-    if let (Ty::HeldRecord(_), false) = (target, matches!(source, Ty::HeldRecord(_))) {
+    if let (Ty::HeldRecord(given), Ty::HeldRecord(asked)) = (source, target) {
+        return held_record_fits(given, asked);
+    }
+    // A record a field holds takes a value of its members' object type.
+    if let Ty::HeldRecord(_) = target {
         let object = super::position::held_as_object(target);
         return !matches!(object, Ty::HeldRecord(_)) && field_assignable(source, &object);
     }
@@ -1974,6 +1975,56 @@ pub fn field_assignable(source: &Ty, target: &Ty) -> bool {
     }
     let category = comparison_category(source);
     category.meets(comparison_category(target)) && category != ComparisonCategory::Structural
+}
+
+thread_local! {
+    /// The pairs of held records `held_record_fits` is comparing now.
+    static HELD_PAIRS_OPEN: std::cell::RefCell<Vec<(HeldKey, HeldKey)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A held record's type within one comparison: its instance's place in
+/// memory and the position's name.
+type HeldKey = (usize, String);
+
+fn held_key(held: &HeldRecord) -> Option<HeldKey> {
+    let instance = super::position::instance_of_position(&held.position)?;
+    Some((Rc::as_ptr(instance) as usize, super::position::position_name(&held.position)?.to_string()))
+}
+
+/// A record a field holds fits one asked for by its members, as TypeScript
+/// relates two object types, wherever each type was written: which system
+/// holds it is no part of the fit, so a record read in one place fits a
+/// field whose type was written in another. The same record is a fit
+/// without a look inside. A pair met again inside its own comparison is
+/// taken to fit, as TypeScript assumes of a recursive pair, so two types
+/// that each hold themselves are opened once.
+fn held_record_fits(given: &Rc<HeldRecord>, asked: &Rc<HeldRecord>) -> bool {
+    if same_starting_point(&given.position, &asked.position) {
+        return true;
+    }
+    let pair = held_key(given).zip(held_key(asked));
+    if let Some(pair) = &pair
+        && HELD_PAIRS_OPEN.with(|open| open.borrow().contains(pair))
+    {
+        return true;
+    }
+    let (source, target) = (super::position::held_as_object(&Ty::HeldRecord(given.clone())), super::position::held_as_object(&Ty::HeldRecord(asked.clone())));
+    if matches!(source, Ty::HeldRecord(_)) || matches!(target, Ty::HeldRecord(_)) {
+        return false;
+    }
+    if let Some(pair) = pair.clone() {
+        HELD_PAIRS_OPEN.with(|open| open.borrow_mut().push(pair));
+    }
+    let fits = field_assignable(&source, &target);
+    if let Some(pair) = pair {
+        HELD_PAIRS_OPEN.with(|open| {
+            let mut open = open.borrow_mut();
+            if let Some(at) = open.iter().rposition(|p| *p == pair) {
+                open.remove(at);
+            }
+        });
+    }
+    fits
 }
 
 /// TypeScript's structural fit of an object type, for a record of values

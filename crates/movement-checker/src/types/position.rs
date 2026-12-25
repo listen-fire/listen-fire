@@ -127,7 +127,7 @@ pub fn system_difference(arg: &Position, param: &Position) -> String {
 }
 
 /// The instance a position names (`'instance' in position`).
-fn instance_of_position(position: &Position) -> Option<&InstanceRef> {
+pub(crate) fn instance_of_position(position: &Position) -> Option<&InstanceRef> {
     match position {
         Position::Meta { instance } => Some(instance),
         Position::Position(p) => Some(&p.instance),
