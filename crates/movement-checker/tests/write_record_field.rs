@@ -448,3 +448,27 @@ fn a_local_node_holds_each_borrowed_record_to_its_own_system_s_type() {
     assert_eq!(codes("  g = graph<N> { V: other.Value, W: deal.Value }"), ["MOV_GRAPH_FIELD_TYPE", "MOV_GRAPH_FIELD_TYPE"]);
     assert_eq!(codes("  g = graph<N> { V: deal.Value, W: deal.Value }"), ["MOV_GRAPH_FIELD_TYPE"]);
 }
+
+/// The codes of a listen whose stated payload `P` has the field `V` of type
+/// `payload_v`, firing a function over `N`, whose `V` borrows a deal's
+/// `Value`; `hooks` lands a body its module never describes.
+fn listen_codes(payload_v: &str) -> Vec<String> {
+    let hooks = r#""hooks":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{"Request":{"properties":{},"edges":{},"undescribed":true}},"collections":{"Requests":{"target":"Request","readable":false,"listenable":true,"delivery":"connection"}},"writableRoots":{}}}},"#;
+    let shape = format!(r#""writableRoots":{{"Deal":{{"fields":{FIELDS},"requiredFields":["Name"],"resultShape":{{"externalId":"text"}}}}}}"#);
+    let json = CATALOG.replacen(r#"{"adapters":{"#, &format!(r#"{{"adapters":{{{hooks}"#), 1).replace("WRITES", &shape).replace("MONEY", MONEY).replace("CURRENCY", "\"text\"");
+    let catalog = CatalogSnapshot::load(&json).unwrap_or_else(|e| panic!("{e:?}\n{json}"));
+    let source = format!(
+        "import {{ crm, hooks as hooks_module }} from adapters\nc = connect crm\nhooks = connect hooks_module\nnode P {{\n  V: {payload_v}\n}}\nnode N {{\n  V: <c-[:Deal]->.Value>\n}}\nfunction f(n: <N>) {{\n  x: <number> = n.V.amount\n}}\nlisten to hooks-[:Requests]-><P> fire f\n"
+    );
+    check_source(&source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
+}
+
+/// A listen's stated payload is held to the fired function's node field by
+/// field, a borrowed record field as the record (I1 of the fourth round): a
+/// text where a `money` is asked is refused, as it is in a graph of `N`; a
+/// payload whose `V` borrows the same `Value` fits.
+#[test]
+fn a_listen_s_payload_is_held_to_a_node_field_that_borrows_a_record_field() {
+    assert_eq!(listen_codes("<text>"), ["MOV_LISTEN_SHAPE_MISMATCH"]);
+    assert_eq!(listen_codes("<c-[:Deal]->.Value>"), Vec::<String>::new());
+}
