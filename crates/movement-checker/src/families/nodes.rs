@@ -457,8 +457,15 @@ impl Checker<'_> {
             if let Some(primitive) = movement_parser::catalog::helpers::parse_field_type_name(Some(written)) {
                 return Ok(Some(NamedType::plain(primitive)));
             }
-            if let Some(declared) = self.declared_schema_type_in(written, scope) {
-                return Ok(Some(NamedType::plain(declared)));
+            if let Some(declared) = self.declared_type_in(written, scope) {
+                if let Some(schema) = schema_type_of(&declared) {
+                    return Ok(Some(NamedType::plain(schema)));
+                }
+                // An alias of a record field's type is the record's type,
+                // read where the alias's borrowed type was written.
+                if let Some(origin) = held_in(&declared) {
+                    return Ok(Some(NamedType { schema: declared.to_schema(), ty: declared, held_in: Some(origin) }));
+                }
             }
             if matches!(self.scopes.resolve(scope, written), crate::scope::Resolution::Found(id) if self.scopes.symbol(id).kind == crate::scope::SymbolKind::Type) {
                 return Err(TypeNameRefusal::Report(
