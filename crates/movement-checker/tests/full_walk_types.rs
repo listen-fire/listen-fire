@@ -886,6 +886,17 @@ fn an_is_test_of_an_alias_of_a_borrowed_field_says_one_refusal_whatever_the_reco
     assert_eq!(codes(&refused), ["MOV_BORROW_UNKNOWN_ROOT"], "{refused:#?}");
 }
 
+/// A WHERE on a type only written to is typed on a record that has no read
+/// fields, so it reads whatever name it is given: it is accepted, and no field
+/// it reads is checked.
+#[test]
+fn a_where_on_a_type_only_written_to_reads_no_checked_field() {
+    for field in ["Note", "Nope"] {
+        let found = checked_against(&written_deals(), PRELUDE, &format!("s: <pipeline-[o:Ops WHERE o.{field} == \"x\"]->.Note> = \"x\"\n"));
+        assert_eq!(codes(&found), CLEAN, "{field}: {found:#?}");
+    }
+}
+
 /// The walk of a borrowed type is walked once, where the type is written,
 /// however often the type is read: a walk that lands nowhere says the walk's
 /// own refusal once and nothing about the field, and a field the table
