@@ -777,6 +777,35 @@ fn a_borrowed_type_names_one_record_type_so_an_address_naming_several_is_refused
     }
 }
 
+/// A type only written to and a read type (or a collection) that show one
+/// name: the name is the read one as a record type has it, and a borrowed
+/// type, written with the same text, names the same record.
+#[test]
+fn a_borrowed_type_names_the_record_the_same_text_names_as_a_record_type() {
+    let root = |name: &str| json!({ "fields": { "Body": "text" }, "requiredFields": [], "resultShape": { "externalId": "text" }, "displayName": name });
+    let catalog = crm(json!({
+        "positions": {
+            "tblN": { "properties": { "Stage": { "kind": "enum", "options": ["Won", "Lost"] } }, "edges": {}, "displayName": "Deals" },
+            "Memo": { "properties": { "Text": "text" }, "edges": {} }
+        },
+        "collections": { "Notes": { "target": "Memo" } },
+        "writableRoots": { "wDeals": root("Deals"), "wNotes": root("Notes") }
+    }));
+    let checked_here = |body: &str| refusals_against(&catalog, CRM_PRELUDE, body);
+    // A read type and a type only written to both show `Deals`; a collection `Notes` and a type only written to both show `Notes`.
+    for (name, has, lacks) in [("Deals", "Stage", "Body"), ("Notes", "Text", "Body")] {
+        let value = if has == "Stage" { "\"Won\"" } else { "\"x\"" };
+        let record_has = checked_here(&format!("function f(p: <crm-[:{name}]->>) {{\n  return p.{has}\n}}\n"));
+        assert_eq!(record_has.0, Vec::<String>::new(), "{name}: {record_has:?}");
+        let record_lacks = checked_here(&format!("function f(p: <crm-[:{name}]->>) {{\n  return p.{lacks}\n}}\n"));
+        assert_eq!(record_lacks.0, ["MOV_UNKNOWN_PROPERTY"], "{name}: {record_lacks:?}");
+        let borrow_has = checked_here(&format!("s: <crm-[:{name}]->.{has}> = {value}\n"));
+        assert_eq!(borrow_has.0, Vec::<String>::new(), "{name}: {borrow_has:?}");
+        let borrow_lacks = checked_here(&format!("s: <crm-[:{name}]->.{lacks}> = \"x\"\n"));
+        assert_eq!(borrow_lacks, (vec!["MOV_BORROW_UNKNOWN_FIELD".to_string()], vec![format!("'crm-[:{name}]->' has no field '{lacks}' — it has: {has}")]), "{name}");
+    }
+}
+
 /// The walk of a borrowed type is walked once, where the type is written,
 /// however often the type is read: a walk that lands nowhere says the walk's
 /// own refusal once and nothing about the field, and a field the table
