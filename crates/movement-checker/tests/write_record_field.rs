@@ -425,6 +425,66 @@ fn a_function_written_above_the_node_reads_its_borrowed_record_field_as_text_for
     assert_eq!(codes(right), ["MOV_GRAPH_FIELD_TYPE", "MOV_TEXT_HAS_NO_FIELDS"]);
 }
 
+/// The codes `rest` gets, written below `c = connect crm`, where `crm`'s
+/// deal (`tblDeal`, showing `Deal`, collected as `Deals`) holds a `money`
+/// (`tblMoney`) in its `Value` and is written with its `Name` and `Value`.
+fn codes_below_the_connection(rest: &str) -> Vec<String> {
+    let money = r#"{"kind":"record","position":{"kind":"position","position":"tblMoney"}}"#;
+    let catalog = holder(money, MONEY_TYPE, "{}", &format!(r#"{{"Name":"text","Value":{money}}}"#)).unwrap();
+    let source = format!("import {{ crm }} from adapters\nc = connect crm\n{rest}");
+    check_source(&source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
+}
+
+/// The fourth round's I2: a function written above the node hands a text
+/// to a function written below it, which writes the node's borrowed record
+/// field into a deal's `Value`, or reads its `amount` as a number. Where a
+/// function is written does not change what the node's field is inside it,
+/// so the text is refused where it is given, and the record is not.
+#[test]
+fn a_function_written_above_a_node_holds_its_borrowed_record_field_to_the_record() {
+    let program = |given: &str, used: &str| {
+        format!(
+            "function m(deal: <c-[:Deals]->>) {{\n  g(deal, graph<N> {{ V: {given} }})\n}}\nnode N {{\n  V: <c-[:Deal]->.Value>\n}}\nfunction g(deal: <c-[:Deals]->>, n: <N>) {{\n  {used}\n}}\n"
+        )
+    };
+    for used in ["write c-[:Deals]-> { Name: deal.Name, Value: n.V }", "x: <number> = n.V.amount"] {
+        assert_eq!(codes_below_the_connection(&program("\"oops\"", used)), ["MOV_GRAPH_FIELD_TYPE"], "{used}");
+        assert_eq!(codes_below_the_connection(&program("deal.Value", used)), Vec::<String>::new(), "{used}");
+    }
+}
+
+/// A function written above the `type` it names, and above a node typed by
+/// that `type`, reads both as the record, as a function written below them
+/// does.
+#[test]
+fn a_function_written_above_an_alias_of_a_record_field_reads_it_as_the_record() {
+    let below = "type S = <c-[:Deal]->.Value>\nnode N {\n  V: <S>\n}\n";
+    for (body, refused) in [
+        ("  v: <S> = 7", vec!["MOV_BINDING_TYPE"]),
+        ("  v: <S> = deal.Value\n  x: <number> = v.amount", vec![]),
+        ("  g = graph<N> { V: 7 }", vec!["MOV_GRAPH_FIELD_TYPE"]),
+        ("  g = graph<N> { V: deal.Value }\n  x: <number> = g.V.amount", vec![]),
+    ] {
+        let function = format!("function m(deal: <c-[:Deals]->>) {{\n{body}\n}}\n");
+        assert_eq!(codes_below_the_connection(&format!("{function}{below}")), refused, "above: {body}");
+        assert_eq!(codes_below_the_connection(&format!("{below}{function}")), refused, "below: {body}");
+    }
+}
+
+/// A node that extends another, the two written in either order with a
+/// function between them: the function reads the base's borrowed record
+/// field as the record through either.
+#[test]
+fn two_nodes_one_extending_the_other_with_a_function_between_them_read_the_record_in_either_order() {
+    let base = "node A {\n  V: <c-[:Deal]->.Value>\n}\n";
+    let extended = "node B extends A {\n  W: <text>\n}\n";
+    let function = |given: &str| format!("function m(deal: <c-[:Deals]->>) {{\n  b = graph<B> {{ V: {given}, W: \"w\" }}\n  x: <number> = b.V.amount\n}}\n");
+    for (first, second) in [(base, extended), (extended, base)] {
+        assert_eq!(codes_below_the_connection(&format!("{first}{}{second}", function("7"))), ["MOV_GRAPH_FIELD_TYPE"], "{first}");
+        assert_eq!(codes_below_the_connection(&format!("{first}{}{second}", function("deal.Value"))), Vec::<String>::new(), "{first}");
+    }
+}
+
 /// A `money` fits it and reads back as a `money`.
 #[test]
 fn a_local_node_s_borrowed_record_field_takes_a_money_and_reads_it_as_one() {
