@@ -494,10 +494,28 @@ impl Parse {
         Js::Undefined
     }
 
+    /// One member of a record, held as the check types it. A node's own
+    /// field may come back as no value; a record's member may not, unless its
+    /// type says it may be absent, and a choice member is one of its choices.
+    fn member(&mut self, typed: Typed<'_>, value: &Js, ctx: &str) -> Js {
+        if value.is_nullish() && !takes_no_value(typed.type_) {
+            self.expected(expected_kind(typed.type_), value);
+            return Js::Undefined;
+        }
+        if let Some(options) = closed_choices(typed.type_)
+            && !value.is_nullish()
+            && match_option(value, options).is_none()
+        {
+            self.issue(format!("Invalid option: expected one of {}, received {}", options.join(" | "), received(value)));
+            return Js::Undefined;
+        }
+        self.value(Some(typed), value, ctx)
+    }
+
     /// A record held as a field's value: an object, each of its record's
-    /// members held to its type by the one rule every field is (`value`), a
-    /// member the record marks may be absent left out if it is, and any
-    /// other key passed through, as a call's record passes its own.
+    /// members held to its type (`member`), a member the record marks may be
+    /// absent left out if it is, and any other key passed through, as a
+    /// call's record passes its own.
     fn record(&mut self, held: Held<'_>, value: &Js, ctx: &str) -> Js {
         let Some(members) = held.records.positions.get(held.name) else {
             self.issue(format!("the check handed the run no members for the record `{}`", held.name));
@@ -517,7 +535,7 @@ impl Parse {
                 continue;
             }
             let typed = Typed { type_, records: held.records };
-            let parsed = self.at(PathKey::Key(member.clone()), |p| p.value(Some(typed), given.as_ref().unwrap_or(&Js::Undefined), ctx));
+            let parsed = self.at(PathKey::Key(member.clone()), |p| p.member(typed, given.as_ref().unwrap_or(&Js::Undefined), ctx));
             if given.is_some() || !matches!(parsed, Js::Undefined) {
                 out.set(member.clone(), parsed);
             }
@@ -528,6 +546,38 @@ impl Parse {
             }
         }
         Js::object(out)
+    }
+}
+
+/// Whether a type says its value may be absent or null.
+fn takes_no_value(type_: &FieldType) -> bool {
+    match type_ {
+        FieldType::Scalar(Scalar::Absent | Scalar::Json | Scalar::Never) => true,
+        FieldType::Composite(Composite::MaybeAbsent { .. }) => true,
+        FieldType::Composite(Composite::Branded { of, .. }) => takes_no_value(of),
+        FieldType::Composite(Composite::Union { of }) => of.iter().any(takes_no_value),
+        _ => false,
+    }
+}
+
+/// The options of a choice that admits no other text.
+fn closed_choices(type_: &FieldType) -> Option<&[String]> {
+    match type_ {
+        FieldType::Composite(Composite::Enum { options, open: None }) if !options.is_empty() => Some(options),
+        FieldType::Composite(Composite::MaybeAbsent { of } | Composite::Branded { of, .. }) => closed_choices(of),
+        _ => None,
+    }
+}
+
+/// What a missing value is named as expected, in zod's words.
+fn expected_kind(type_: &FieldType) -> &'static str {
+    match type_ {
+        FieldType::Scalar(Scalar::Number) => "number",
+        FieldType::Scalar(Scalar::Boolean) => "boolean",
+        FieldType::Composite(Composite::List { .. }) => "array",
+        FieldType::Composite(Composite::Record { .. }) => "object",
+        FieldType::Composite(Composite::Branded { of, .. }) => expected_kind(of),
+        _ => "string",
     }
 }
 
