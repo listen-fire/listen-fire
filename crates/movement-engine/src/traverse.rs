@@ -1378,7 +1378,9 @@ impl Run<'_> {
                         self.hold_one(held, step)?;
                     }
                 }
-                if stop_at.is_some_and(|stop_at| stop_at.reached(&kept)) {
+                if let Some(stop_at) = stop_at
+                    && stop_at.reached(&kept)?
+                {
                     break;
                 }
             }

@@ -95,7 +95,10 @@ impl Run<'_> {
             'paths: for (scope, cursor) in &paths {
                 let room = stop_at.map(|n| StopAt { more: n - distinct.len(), seen: &distinct, hop: Some(hop) });
                 let fetched = self.walk_until(cursor, &step, scope, &span, room).await.map_err(Stop::Thrown)?;
-                for landed in fetched.into_iter().filter(|landed| of_member(hop, &landed.position())) {
+                for landed in fetched {
+                    if !of_member(hop, &landed).map_err(Stop::Thrown)? {
+                        continue;
+                    }
                     // Counted by the record it is: two paths may land on one.
                     if stop_at.is_some() && !distinct.insert(record_of(&landed.position())) {
                         continue;
@@ -157,15 +160,20 @@ impl StopAt<'_> {
 
     /// Whether `kept` holds the records it waits for. Counting a record
     /// once, it never stops before `kept` holds `more` rows.
-    pub(crate) fn reached(&self, kept: &[Rc<Landed>]) -> bool {
-        let fresh: BTreeSet<String> = kept
-            .iter()
-            .map(|landed| landed.position())
-            .filter(|position| self.hop.is_none_or(|hop| of_member(hop, position)))
-            .map(|position| record_of(&position))
-            .filter(|record| !self.seen.contains(record))
-            .collect();
-        fresh.len() >= self.more
+    pub(crate) fn reached(&self, kept: &[Rc<Landed>]) -> Result<bool, Failure> {
+        let mut fresh = BTreeSet::new();
+        for landed in kept {
+            if let Some(hop) = self.hop
+                && !of_member(hop, landed)?
+            {
+                continue;
+            }
+            let record = record_of(&landed.position());
+            if !self.seen.contains(&record) {
+                fresh.insert(record);
+            }
+        }
+        Ok(fresh.len() >= self.more)
     }
 }
 
@@ -182,10 +190,16 @@ fn record_of(position: &Js) -> String {
 /// Whether a record `hop` lands on is one its traversal watches: on a hop
 /// of one member's traversal of a union (`memberOf`), only a record of that
 /// member's type is, since the union's other members each have a traversal
-/// of their own. A record that states no type is no member's, or every
-/// member's traversal would watch it.
-fn of_member(hop: &PlanHop, position: &Js) -> bool {
-    hop.member_of.is_none() || crate::traverse::record_type(position).is_some_and(|stated| stated == hop.to)
+/// of their own. Its type is what its stamp means (crate::stamp), as an
+/// arrival's is: a module not yet released for 0.18.2 stamps the name the
+/// member shows, not its key. A record that states no type is no member's,
+/// or every member's traversal would watch it.
+fn of_member(hop: &PlanHop, landed: &Landed) -> Result<bool, Failure> {
+    if hop.member_of.is_none() {
+        return Ok(true);
+    }
+    let Some(stamp) = crate::traverse::record_type(&landed.position()) else { return Ok(false) };
+    Ok(crate::stamp::stamp_key(landed.read.graph.schema.as_ref(), &stamp)? == hop.to)
 }
 
 /// The hop as a walk's step: its edge, outgoing (a listen's hops are the
