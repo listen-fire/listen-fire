@@ -906,6 +906,9 @@ fn a_where_on_a_type_only_written_to_reads_no_field() {
         assert_eq!(codes(&found), ["MOV_UNKNOWN_PROPERTY"], "{field}: {found:#?}");
         assert!(found[0].message.contains(&format!("'{field}'")), "{field}: {found:#?}");
     }
+    // A bare name reads no field of such a record either: it names nothing in scope, once.
+    let bare = borrowing(":Ops WHERE Note == \"x\"");
+    assert_eq!(codes(&bare), ["MOV_NAME_UNRESOLVED"], "{bare:#?}");
     for clean in [":Ops", "o:Ops"] {
         let found = borrowing(clean);
         assert_eq!(codes(&found), CLEAN, "{clean}: {found:#?}");
