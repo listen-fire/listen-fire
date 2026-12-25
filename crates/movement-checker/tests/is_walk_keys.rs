@@ -18,6 +18,9 @@ const PRELUDE: &str = "import { pipeline as pipeline_module } from adapters\npip
 const OPS: &str = "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->";
 const TRACKER: &str = "pipeline-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->-[:Deals]->";
 
+const OPS_IN_EU: &str = "-[b:Bases WHERE b.Name == \"Ops\" && b.Region == \"EU\"]->";
+const OPS_IN_US: &str = "-[b:Bases WHERE b.Name == \"Ops\" && b.Region == \"US\"]->";
+
 /// The key a host files a `Bases` hop's selection under.
 fn key_of(hop: &str) -> String {
     let Ok(Expression::Traverse { steps, .. }) = expression_of_text(&format!("__movement_path_root__{hop}.`__probe__`")) else { panic!("{hop}") };
@@ -29,9 +32,9 @@ fn catalog() -> CatalogSnapshot {
     let schema = json!({
         "positions": {
             "Workspace": { "properties": { "Name": "text" }, "edges": { "Bases": { "target": "Base" } } },
-            "Base": { "properties": { "Name": "text" }, "edges": {} },
+            "Base": { "properties": { "Name": "text", "Region": "text" }, "edges": {} },
             "Base \"Pipeline Tracker\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblA" } } },
-            "Base \"Ops\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblB" } } },
+            "Base \"Ops\"": { "properties": { "Name": "text", "Region": "text" }, "edges": { "Deals": { "target": "tblB" } } },
             "tblA": { "properties": { "Stage": "text" }, "edges": {}, "displayName": "Deals" },
             "tblB": { "properties": { "Amount": "text" }, "edges": { "Owner": { "target": "Party" } }, "displayName": "Deals" },
             "tblP": { "properties": { "Name": "text" }, "edges": {}, "displayName": "Person" },
@@ -39,10 +42,20 @@ fn catalog() -> CatalogSnapshot {
             "tblCo": { "properties": { "Name": "text", "Tier": "text" }, "edges": { "Deals": { "target": "tblA" } }, "displayName": "Companies" }
         },
         "unions": { "Party": ["tblP", "tblC"] },
-        "collections": { "Workspaces": { "target": "Workspace" }, "Bases": { "target": "Base" },"People": { "target": "tblP" }, "Companies": { "target": "tblCo" } },
+        "collections": { "Workspaces": { "target": "Workspace" }, "Bases": { "target": "Base" }, "People": { "target": "tblP" }, "Companies": { "target": "tblCo" } },
         "refinements": {
             key_of("-[b:Bases WHERE b.Name == \"Ops\"]->"): "Base \"Ops\"",
-            key_of("-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->"): "Base \"Pipeline Tracker\""
+            key_of("-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->"): "Base \"Pipeline Tracker\"",
+            key_of(OPS_IN_EU): "Base \"Ops\"",
+            key_of(OPS_IN_US): "Base \"Ops\""
+        },
+        // The parts of each WHERE the host's own data decided: a base's data
+        // holds its Name but not a Region, so the Region is no selection.
+        "selectedBy": {
+            key_of("-[b:Bases WHERE b.Name == \"Ops\"]->"): [0],
+            key_of("-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->"): [0],
+            key_of(OPS_IN_EU): [0],
+            key_of(OPS_IN_US): [0, 1]
         },
         "writableRoots": {}
     });
@@ -173,4 +186,23 @@ fn the_arm_of_a_walk_whose_last_hop_selects_a_member_is_typed_as_it_was() {
     let (outside, _) = checked(&base_test("z = 1", READ_DEALS));
     assert_eq!(errors(&inside), ["MOV_TRAVERSE_UNKNOWN_EDGE Base has no edge 'Deals'"]);
     assert_eq!(errors(&inside), errors(&outside));
+}
+
+/// An earlier hop's WHERE the host's selection of a base does not carry whole
+/// (the Region is no part of what picked the base) filters bases too, which
+/// the key cannot say: the test would hold of a Deal of an Ops base outside
+/// the region.
+#[test]
+fn an_earlier_hop_s_where_that_says_more_than_it_selects_is_refused_since_the_key_drops_the_rest() {
+    let (refused, lines) = refused_test(OPS_ROWS, &format!("pipeline{OPS_IN_EU}-[:Deals]->"));
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED "), "{refused:#?}");
+    assert!(refused[0].contains("'Bases'"), "the message names the hop whose WHERE it is: {refused:#?}");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+}
+
+#[test]
+fn an_earlier_hop_s_where_that_selects_by_every_part_stays_since_the_key_carries_all_of_it() {
+    let (accepted, _) = refused_test(OPS_ROWS, &format!("pipeline{OPS_IN_US}-[:Deals]->"));
+    assert_eq!(accepted, Vec::<String>::new());
 }
