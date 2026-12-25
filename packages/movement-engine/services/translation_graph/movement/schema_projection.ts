@@ -29,7 +29,7 @@
 // arrival's records by them before the judge reads them (`namedFields`).
 // A run still reads through the adapter.
 
-import { isArtificialEdge, unionDisplay, unionKey, unionVariants } from 'movement-lang';
+import { isArtificialEdge, unionDisplay, unionKey } from 'movement-lang';
 
 import type {
   CollectionSchema,
@@ -484,6 +484,15 @@ export function instanceSchemaFromDescriptors(input: {
   /** The type keys a reference can land on — one for an ordinary edge,
    *  several for a polymorphic one, de-duplicated and in declaration order. */
   const targetIdsOf = (reference: SchemaReferenceDescriptor): string[] => [...new Set(referenceTargetTypeIds(reference))];
+  /** A union's members in the one order a listen over it keeps each member's
+   *  state by: by the names they show, as 0.18.1 placed them, two showing one
+   *  name ordered by key. crates/lf schema.rs `in_shown_order` places them
+   *  alike (held equal by union_order.cases.json). */
+  const inShownOrder = (typeIds: readonly string[]): string[] => {
+    const byUnits = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
+    const shown = typeIds.map((typeId) => ({ typeId, name: displayOf(typeId) ?? typeId }));
+    return shown.sort((a, b) => byUnits(a.name, b.name) || byUnits(a.typeId, b.typeId)).map(({ typeId }) => typeId);
+  };
   /** The key with the name it shows, where the two differ: a key equal to its
    *  name shows nothing more, so such a module's catalog is what it was. */
   const shownAs = (typeId: string, name: string): { displayName?: string } => (name !== typeId ? { displayName: name } : {});
@@ -765,7 +774,7 @@ export function instanceSchemaFromDescriptors(input: {
       const polymorphic = targetIds.length > 1;
       const target = polymorphic ? unionKey(targetIds) : targetIds[0];
       if (polymorphic) {
-        unions[target] = unionVariants(targetIds);
+        unions[target] = inShownOrder(targetIds);
         unionDisplayNames[target] = unionDisplay(targetIds.map((id) => displayOf(id) ?? id));
       }
       // The reserved `_resources` reference targets the engine's synthetic
