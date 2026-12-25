@@ -151,7 +151,7 @@ struct BorrowedInText<'a> {
 
 /// The record type a borrowed type's field is read off: its address alone,
 /// written where the borrowed type's address is.
-fn borrowed_record(reference: &TypeRef, field: &BorrowedField) -> TypeRef {
+pub(crate) fn borrowed_record(reference: &TypeRef, field: &BorrowedField) -> TypeRef {
     TypeRef { field: None, nullable: None, span: field.record, ..reference.clone() }
 }
 
