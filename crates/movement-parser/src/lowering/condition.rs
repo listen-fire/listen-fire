@@ -85,7 +85,8 @@ impl Lowering {
         Ok(MovementCondition::Expr { expr: self.lower(expr, TOP)? })
     }
 
-    /// An IS marker: `<graph>`, `<graph-[:position]->>` (one plain hop), or
+    /// An IS marker: `<graph>`, `<graph-[:…]->>` (one plain hop, its name the
+    /// `position`), or
     /// an ADDRESS kept as its raw hop text for `eventAddressOfHops`.
     fn is_type(&self, type_: &TypeExpr) -> Lowered<IsType> {
         if let TypeExpr::Named { array: true, at, .. } = type_ {
