@@ -384,6 +384,13 @@ fn a_closure_s_typed_variable_s_walk_that_lands_nowhere_is_refused_where_it_is_w
     refused_where_written(&format!("function read(d: <{OPS}>) {{\n  pick = (x: <{OPS}>) => {{\n    e: <UNSELECTED> = x\n    return e\n  }}\n  return pick(d)\n}}\n"));
 }
 
+/// A listen's landing is a declared node's name: no walk is written there.
+#[test]
+fn a_listen_s_landing_written_as_a_walk_is_refused_by_the_parser() {
+    let refusal = refused_to_parse("function f(d: <text>) {\n  return 1\n}\nlisten to pipeline-[:Bases]-><pipeline-[:Bases]->-[:Deals]->> fire f\n");
+    assert!(refusal.starts_with("A type address ('<pipeline-[:…]->>') doesn't fit here"), "{refusal}");
+}
+
 /// One code per diagnostic, sorted, so two lists compare as multisets: a
 /// refusal reported twice is not the refusal reported once.
 fn sorted_codes(found: &[Diagnostic]) -> Vec<String> {
