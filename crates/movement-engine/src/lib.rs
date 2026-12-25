@@ -95,6 +95,8 @@ mod write_warnings_tests;
 mod stamp_tests;
 #[cfg(test)]
 mod is_where_tests;
+#[cfg(test)]
+mod union_link_tests;
 
 use serde_json::Value as Json;
 #[cfg(test)]
