@@ -269,12 +269,18 @@ fn answers_that_differ(held: &Project, released: &Project, programs: &[&str], re
 /// A hidden type that is also a variant of a write: a discriminated write
 /// whose variant `money` is the type `Value` holds. The handle a write of the
 /// variant gives back stood on the written type on 0.18.1, whose catalog
-/// held no position for `money`; holding `Value` to it must not move it.
+/// held no position for `money`; holding `Value` to it must not move it,
+/// whether `money` is keyed by its name or by an id of its own.
 #[test]
-#[ignore = "finding A: a write of a hidden variant gives a money handle where 0.18.1 gave a Deal handle"]
 fn a_hidden_type_that_is_a_write_variant_gives_back_the_handle_it_gave_on_0_18_1() {
-    let held = Project::new(serve(Deals { discriminated: true, ..Deals::default() }));
-    let released = Project::new(serve(Deals { discriminated: true, value_is_text: true, ..Deals::default() }));
+    for hidden_keyed in [false, true] {
+        a_hidden_write_variant_gives_back(hidden_keyed);
+    }
+}
+
+fn a_hidden_write_variant_gives_back(hidden_keyed: bool) {
+    let held = Project::new(serve(Deals { discriminated: true, hidden_keyed, ..Deals::default() }));
+    let released = Project::new(serve(Deals { discriminated: true, value_is_text: true, hidden_keyed, ..Deals::default() }));
     let write = "r = write d-[:Deal]-> { Name: \"a\", Kind: \"money\", amount: 7, currency: \"USD\" }";
     let programs: Vec<String> = [
         "",
@@ -290,7 +296,7 @@ fn a_hidden_type_that_is_a_write_variant_gives_back_the_handle_it_gave_on_0_18_1
     .collect();
     let programs: Vec<&str> = programs.iter().map(String::as_str).collect();
     let differ = answers_that_differ(&held, &released, &programs, false);
-    assert!(differ.is_empty(), "{}\n{}", differ.join("\n"), held.catalog());
+    assert!(differ.is_empty(), "keyed by an id of its own: {hidden_keyed}\n{}\n{}", differ.join("\n"), held.catalog());
 }
 
 /// A hidden type that is writable has a root collection, so a program has a
