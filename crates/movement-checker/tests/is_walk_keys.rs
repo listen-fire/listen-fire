@@ -29,7 +29,16 @@ fn key_of(hop: &str) -> String {
 }
 
 fn catalog() -> CatalogSnapshot {
-    let schema = json!({
+    loaded(schema())
+}
+
+fn loaded(schema: Json) -> CatalogSnapshot {
+    let catalog = json!({ "adapters": { "pipeline": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
+    CatalogSnapshot::load(&catalog.to_string()).unwrap()
+}
+
+fn schema() -> Json {
+    json!({
         "positions": {
             "Workspace": { "properties": { "Name": "text" }, "edges": { "Bases": { "target": "Base" }, "Entries": { "target": "Entry" } } },
             "Entry": { "properties": { "listName": { "kind": "enum", "options": ["A", "B"] } }, "edges": {} },
@@ -67,18 +76,20 @@ fn catalog() -> CatalogSnapshot {
             "discriminated": { "discriminant": "listName", "variants": {
                 "A": { "fields": { "listName": "text" }, "resultShape": { "externalId": "text" }, "position": "Entry A", "requiredFields": ["listName"] },
                 "B": { "fields": { "listName": "text" }, "resultShape": { "externalId": "text" }, "position": "Entry B", "requiredFields": ["listName"] } } } } }
-    });
-    let catalog = json!({ "adapters": { "pipeline": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
-    CatalogSnapshot::load(&catalog.to_string()).unwrap()
+    })
 }
 
 /// The check of `body` (after the connection): its diagnostics, and each
 /// `isKeys` stamp as `(path, entries)`. Every stamp must be placed.
 fn checked(body: &str) -> (Vec<Diagnostic>, Vec<(String, Json)>) {
+    checked_against(&catalog(), body)
+}
+
+fn checked_against(catalog: &CatalogSnapshot, body: &str) -> (Vec<Diagnostic>, Vec<(String, Json)>) {
     let source = format!("{PRELUDE}{body}");
     let program = movement_parser::stmt::parse_program(&form_of_text(&source), false).unwrap_or_else(|e| panic!("{source}: {}", e.message));
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    let answer = check_answer(&program, &catalog(), options);
+    let answer = check_answer(&program, catalog, options);
     assert_eq!(answer.unplaced, Vec::<String>::new());
     let keyed = answer.stamps.iter().filter_map(|stamp| Some((stamp["path"].as_str()?.to_string(), stamp.get("isKeys")?.clone()))).collect();
     (answer.diagnostics, keyed)
@@ -139,8 +150,12 @@ const TRACKER_ROWS_OF_COMPANIES: &str = "pipeline-[c:Companies]->-[d:Deals]->";
 /// The one test of `walk` in an arm off the Deals `subject` walks to, and the
 /// check's errors of it with the line each is reported at.
 fn refused_test(subject: &str, walk: &str) -> (Vec<String>, Vec<usize>) {
+    refused_test_against(&catalog(), subject, walk)
+}
+
+fn refused_test_against(catalog: &CatalogSnapshot, subject: &str, walk: &str) -> (Vec<String>, Vec<usize>) {
     let body = format!("function go() {{\n  {subject} {{\n    if (d is <{walk}>) {{\n      x = 1\n    }}\n  }}\n}}\n");
-    let (found, _) = checked(&body);
+    let (found, _) = checked_against(catalog, &body);
     let lines = found.iter().filter(|d| d.is_error()).map(|d| d.span.start.line).collect();
     (errors(&found), lines)
 }
@@ -224,4 +239,50 @@ fn an_earlier_hop_s_where_that_pins_a_member_and_says_more_is_refused_one_that_o
     assert!(refused[0].contains("'Entries'"), "{refused:#?}");
     let (accepted, _) = refused_test(OPS_ROWS, "pipeline-[:Workspaces]->-[e:Entries WHERE e.listName == \"A\"]->-[:Items]->");
     assert_eq!(accepted, Vec::<String>::new());
+}
+
+/// `schema()` with each of `targets` (a position, its edge) landing on `tblA`,
+/// the type a module gives one id wherever it is held.
+fn sharing_tbl_a(targets: &[(&str, &str)]) -> CatalogSnapshot {
+    let mut schema = schema();
+    for (position, edge) in targets {
+        schema["positions"][position]["edges"][edge]["target"] = json!("tblA");
+    }
+    loaded(schema)
+}
+
+const TRACKER_ROWS: &str = "pipeline-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->-[d:Deals]->";
+
+/// Two bases whose `Deals` tables the module gives one id: a record of
+/// either is stamped with it, so the key cannot say which base a test picks.
+/// With an id each, the same test is exact.
+#[test]
+fn an_earlier_hop_s_selection_whose_type_another_member_shares_is_refused_naming_both() {
+    let shared = sharing_tbl_a(&[("Base \"Ops\"", "Deals")]);
+    let (refused, lines) = refused_test_against(&shared, TRACKER_ROWS, OPS);
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED "), "{refused:#?}");
+    for named in ["Base \"Ops\"", "Base \"Pipeline Tracker\"", "'Bases'", "`d is <T> && d.Field == value`"] {
+        assert!(refused[0].contains(named), "the message names {named}: {refused:#?}");
+    }
+    assert_eq!(lines.len(), 1, "{lines:?}");
+
+    let body = format!("function go() {{\n  {OPS_ROWS} {{\n    if (d is <{OPS}>) {{\n      x = 1\n    }}\n  }}\n}}\n");
+    let (found, keyed) = checked(&body);
+    assert_eq!(errors(&found), Vec::<String>::new());
+    let entries: Vec<&Json> = keyed.iter().map(|(_, entries)| entries).collect();
+    assert_eq!(entries, [&json!([{ "type": walked(OPS.strip_prefix("pipeline").unwrap()), "keys": ["tblB"] }])], "keyed by the Ops base's own table");
+}
+
+/// Every list's entries reaching one type: the pin of `listName` picks a
+/// list, and the key cannot say which.
+#[test]
+fn an_earlier_hop_s_pin_whose_type_another_value_shares_is_refused_naming_both() {
+    let shared = sharing_tbl_a(&[("Entry B", "Items")]);
+    let (refused, _) = refused_test_against(&shared, TRACKER_ROWS, "pipeline-[:Workspaces]->-[e:Entries WHERE e.listName == \"A\"]->-[:Items]->");
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED "), "{refused:#?}");
+    for named in ["Entry A", "Entry B", "'Entries'"] {
+        assert!(refused[0].contains(named), "the message names {named}: {refused:#?}");
+    }
 }
