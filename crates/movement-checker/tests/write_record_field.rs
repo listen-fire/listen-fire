@@ -396,7 +396,6 @@ fn codes_beside_a_local_node(body: &str) -> Vec<String> {
 /// A graph built from such a node is held to the `money` the field holds, as
 /// the field read off a walked deal is: a number is refused.
 #[test]
-#[ignore = "finding C: graph<N> { V: 7 } checks clean, a local node's borrowed record field reads as any data"]
 fn a_local_node_s_borrowed_record_field_refuses_a_number() {
     let none: Vec<String> = Vec::new();
     assert_eq!(codes_beside_a_local_node("  v: <number> = deal.Value.amount"), none, "the walked deal's money reads as a money");
@@ -406,7 +405,6 @@ fn a_local_node_s_borrowed_record_field_refuses_a_number() {
 
 /// A `money` fits it and reads back as a `money`.
 #[test]
-#[ignore = "finding C: g.V.amount off a graph built with a money is refused MOV_READ_THROUGH_FIELD"]
 fn a_local_node_s_borrowed_record_field_takes_a_money_and_reads_it_as_one() {
     let none: Vec<String> = Vec::new();
     assert_eq!(codes_beside_a_local_node("  g = graph<N> { V: deal.Value }\n  n: <number> = g.V.amount"), none);
