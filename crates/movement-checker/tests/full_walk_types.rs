@@ -867,6 +867,25 @@ fn a_borrowed_field_has_the_type_the_run_reads_it_as() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// An `IS` test of an alias whose type is a borrowed field says one thing,
+/// whatever record the borrow is off: a field's type is no record to test,
+/// said in the test's words, once. An alias whose borrow is itself refused
+/// says only that refusal, once, at the alias.
+#[test]
+fn an_is_test_of_an_alias_of_a_borrowed_field_says_one_refusal_whatever_the_record() {
+    let tested = |borrowed: &str| {
+        checked_against(&written_deals(), PRELUDE, &format!("type A = <{borrowed}>\nfunction f(x: <pipeline-[:Deals]->>) {{\n  if (x is <A>) {{\n    return 1\n  }}\n  return 2\n}}\n"))
+    };
+    let is_no_record = "'A' names text, and IS tests what record a value is: a connection's ('<crm>'), one of its record types ('<crm-[:Company]->>') or a declared node ('<Deal>') — compare a value instead ('x == \"Seed\"')";
+    for (row, borrowed) in [("a read type", "pipeline-[:Deals]->.Stage"), ("a type only written to", "pipeline-[:Ops]->.Note")] {
+        let found = tested(borrowed);
+        assert_eq!(codes(&found), ["MOV_UNKNOWN_TYPE_NAME"], "{row}: {found:#?}");
+        assert_eq!(found[0].message, is_no_record, "{row}");
+    }
+    let refused = tested("pipeline-[:Nope]->.Stage");
+    assert_eq!(codes(&refused), ["MOV_BORROW_UNKNOWN_ROOT"], "{refused:#?}");
+}
+
 /// The walk of a borrowed type is walked once, where the type is written,
 /// however often the type is read: a walk that lands nowhere says the walk's
 /// own refusal once and nothing about the field, and a field the table
