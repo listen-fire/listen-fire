@@ -91,12 +91,20 @@ pub(super) struct Given<'a> {
     /// What the host serves beyond the timer park.
     pub(super) serves: &'a [&'a str],
     pub(super) recording: Option<&'a str>,
+    /// The arrival's `Name`, where it is not "Osprey".
+    pub(super) named: Option<&'a str>,
+}
+
+/// The program `run_given` runs, so a test can put the same text to the
+/// check that the run is given.
+pub(super) fn program_source(prelude: &str, body: &str) -> String {
+    format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\n{prelude}function sync(c: <crm0-[:Deals]->>) {{\n{body}}}\n\nlisten to crm0-[:Deals]-> fire sync\n")
 }
 
 pub(super) fn run_given(catalog: &Json, stamp: &str, body: &str, given: Given) -> Ran {
-    let prelude = given.prelude;
-    let source = format!("import {{ crm }} from adapters\n\ncrm0 = connect crm\n\n{prelude}function sync(c: <crm0-[:Deals]->>) {{\n{body}}}\n\nlisten to crm0-[:Deals]-> fire sync\n");
-    let carried: Vec<(&str, Js)> = [("id", "deal-1"), ("Name", "Osprey")].into_iter().filter(|(field, _)| !given.unread.contains(field)).map(|(field, value)| (field, Js::str(value))).collect();
+    let source = program_source(given.prelude, body);
+    let name = given.named.unwrap_or("Osprey");
+    let carried: Vec<(&str, Js)> = [("id", "deal-1"), ("Name", name)].into_iter().filter(|(field, _)| !given.unread.contains(field)).map(|(field, value)| (field, Js::str(value))).collect();
     let mut landing = vec![("recordId", Js::str("deal-1")), ("recordType", Js::str(stamp)), ("fields", crate::env::object_of(carried))];
     if !given.unread.is_empty() {
         landing.push(("unknown", Js::array(given.unread.iter().map(|field| Js::str(*field)).collect())));
@@ -156,7 +164,7 @@ pub(super) fn run_given(catalog: &Json, stamp: &str, body: &str, given: Given) -
                 // as Airtable leaves out an empty one.
                 "getFieldValue" => match args["fieldId"].as_str() {
                     Some("id") => json!("deal-1"),
-                    Some("Name") => json!("Osprey"),
+                    Some("Name") => json!(name),
                     _ => Json::Null,
                 },
                 other => panic!("unexpected adapter method {other}"),

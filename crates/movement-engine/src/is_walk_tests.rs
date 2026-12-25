@@ -6,9 +6,15 @@
 //! Each run is an arrival on `crm0`'s `Deals` firing `sync(c)`
 //! (crate::stamp_tests).
 
+use movement_checker::CheckOptions;
+use movement_checker::slots::expression_of_text;
+use movement_parser::catalog::helpers::refinement_key;
+use movement_parser::catalog::types::CatalogSnapshot;
+use movement_parser::lowering::expression::{Expression, TraversalStep};
+use movement_parser::util::form::form_of_text;
 use serde_json::{Value as Json, json};
 
-use crate::stamp_tests::{Given, Ran, catalog, deals, run_given, stopped_naming_both};
+use crate::stamp_tests::{Given, Ran, catalog, deals, program_source, run_given, stopped_naming_both};
 
 const OPS: &str = "crm0-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->";
 
@@ -137,4 +143,61 @@ fn a_test_of_a_text_with_no_key_is_false_as_before() {
 #[test]
 fn a_test_of_the_arrival_against_another_connection_with_no_key_is_false_as_before() {
     assert_eq!(answered_with_no_key("crm1 = connect crm\n\n", "", "crm1-[:Deals]->"), [json!("no")]);
+}
+
+const OPS_BASE: &str = "crm0-[:Workspaces]->-[b:Bases WHERE b.Name == \"Ops\"]->";
+
+/// Workspaces hold bases. Every base's record is stamped `Base`; the host
+/// files the selection of the one called Ops under a position of its own,
+/// which only a check can see.
+fn workspaces() -> Json {
+    let selection = "-[b:Bases WHERE b.Name == \"Ops\"]->";
+    let Ok(Expression::Traverse { steps, .. }) = expression_of_text(&format!("__movement_path_root__{selection}.`__probe__`")) else { panic!("{selection}") };
+    let [TraversalStep::Edge(edge)] = steps.as_slice() else { panic!("{selection}") };
+    let key = refinement_key("Base", &serde_json::to_value(edge.expression_filter.as_deref().unwrap()).unwrap());
+    let mut catalog = catalog(&[deals("tblB", Some("Deals"))], "Base");
+    let schema = &mut catalog["adapters"]["crm"]["schemas"][""];
+    schema["positions"]["Base"] = json!({ "properties": { "id": "text", "Name": "text" }, "edges": {} });
+    schema["positions"]["Base \"Ops\""] = json!({ "properties": { "id": "text", "Name": "text" }, "edges": { "Deals": { "target": "tblB" } } });
+    schema["positions"]["Workspace"] = json!({ "properties": { "id": "text", "Name": "text" }, "edges": { "Bases": { "target": "Base" } } });
+    schema["collections"]["Workspaces"] = json!({ "target": "Workspace" });
+    schema["refinements"] = json!({ key: "Base \"Ops\"" });
+    catalog
+}
+
+/// The check's own answer on the test, not stamps written by hand.
+fn checked_stamps(catalog: &Json, tested: &str) -> Vec<Json> {
+    let body = test_body(tested);
+    let source = program_source("", &body);
+    let program = movement_parser::stmt::parse_program(&form_of_text(&source), false).unwrap_or_else(|e| panic!("{source}: {}", e.message));
+    let snapshot = CatalogSnapshot::load(&catalog.to_string()).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
+    let answer = movement_checker::answer::check_answer(&program, &snapshot, options);
+    // The scripted catalog announces no arrivals, which only the listen the
+    // harness writes is refused for.
+    let errors: Vec<_> = answer.diagnostics.iter().filter(|d| d.is_error() && !d.code.starts_with("MOV_LISTEN_")).map(|d| format!("{} {}", d.code, d.message)).collect();
+    assert_eq!(errors, Vec::<String>::new());
+    assert_eq!(answer.unplaced, Vec::<String>::new());
+    answer.stamps
+}
+
+fn test_body(tested: &str) -> String {
+    format!("  if (c is <{tested}>) {{\n    write c {{ Name: \"yes\" }}\n  }} else {{\n    write c {{ Name: \"no\" }}\n  }}\n")
+}
+
+/// What the test answers of an arrival stamped `stamp` and named `named`,
+/// given the check's own stamps.
+fn answered_by_the_check(catalog: &Json, stamp: &str, named: &str, tested: &str) -> Vec<Json> {
+    let stamps = checked_stamps(catalog, tested);
+    let ran = run_given(catalog, stamp, &test_body(tested), Given { stamps, named: Some(named), ..Given::default() });
+    assert!(ran.completed(), "{}", ran.done);
+    ran.names_written()
+}
+
+#[test]
+fn a_test_of_a_walk_whose_last_hop_selects_a_member_holds_of_the_record_the_hop_lands_on() {
+    let tested = |stamp: &str, named: &str| answered_by_the_check(&workspaces(), stamp, named, OPS_BASE);
+    assert_eq!(tested("Base", "Ops"), [json!("yes")], "the base the walk names");
+    assert_eq!(tested("Base", "Pipeline Tracker"), [json!("no")], "a base the last hop's WHERE leaves out");
+    assert_eq!(tested("tblB", "Ops"), [json!("no")], "a record of another type");
 }
