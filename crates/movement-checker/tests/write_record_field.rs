@@ -403,7 +403,26 @@ fn a_local_node_s_borrowed_record_field_refuses_a_number() {
     let none: Vec<String> = Vec::new();
     assert_eq!(codes_beside_a_local_node("  v: <number> = deal.Value.amount"), none, "the walked deal's money reads as a money");
     assert!(!codes_beside_a_local_node("  v: <number> = deal.Value").is_empty(), "the walked deal's money is not a number");
-    assert!(!codes_beside_a_local_node("  g = graph<N> { V: 7 }").is_empty(), "a number where a money is asked");
+    assert_eq!(codes_beside_a_local_node("  g = graph<N> { V: 7 }"), ["MOV_GRAPH_FIELD_TYPE"], "a number where a money is asked");
+}
+
+/// The node's statement written after the function that uses it. PINNED, not
+/// right: a function is checked at its statement, before the node below it
+/// settles, so it reads the borrowed field as text, and refuses the right
+/// program (on 0.18.1 as well). TypeScript reads a type wherever in the file
+/// it is declared; settling every node before any function is checked is on
+/// the 0.18.2 list. When it lands this test asserts the two orders agree.
+#[test]
+fn a_function_written_above_the_node_reads_its_borrowed_record_field_as_text_for_now() {
+    let money = r#"{"kind":"record","position":{"kind":"position","position":"tblMoney"}}"#;
+    let catalog = holder(money, MONEY_TYPE, "{}", r#"{"Name":"text"}"#).unwrap();
+    let codes = |body: &str| -> Vec<String> {
+        let source = format!("import {{ crm }} from adapters\nc = connect crm\nfunction m(deal: <c-[:Deals]->>) {{\n{body}\n}}\nnode N {{\n  V: <c-[:Deal]->.Value>\n}}\n");
+        check_source(&source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
+    };
+    let right = "  g = graph<N> { V: deal.Value }\n  n: <number> = g.V.amount";
+    assert_eq!(codes_beside_a_local_node(right), Vec::<String>::new());
+    assert_eq!(codes(right), ["MOV_GRAPH_FIELD_TYPE", "MOV_TEXT_HAS_NO_FIELDS"]);
 }
 
 /// A `money` fits it and reads back as a `money`.
@@ -510,15 +529,16 @@ fn codes_beside(adapters: &str, top: &str, source: &str) -> Vec<String> {
 /// A node an extraction is shaped by, whose field borrows a deal's `Value`:
 /// the extracted record's field is the record, so it reads as one and writes
 /// back into a deal's `Value`, as the deal's own `Value` does; a number is
-/// still not one.
+/// still not one. The field is bound to a name before it is read on, as any
+/// record's field is (MOV_READ_THROUGH_FIELD is that rule's, not this one's).
 #[test]
 fn an_extraction_s_node_field_that_borrows_a_record_field_is_the_record() {
     let program = |body: &str| {
-        format!("import {{ crm }} from adapters\nc = connect crm\nnode N: \"a deal's value\" {{\n  Value: <c-[:Deal]->.Value> \"its value\"\n}}\nfunction m(deal: <c-[:Deal]->>) {{\n  r = only(extract([deal.Name], N))\n{body}\n}}\n")
+        format!("import {{ crm }} from adapters\nc = connect crm\nnode N: \"a deal's value\" {{\n  Value: <c-[:Deal]->.Value> \"its value\"\n}}\nfunction m(deal: <c-[:Deal]->>) {{\n  r = only(extract([deal.Name], N))\n  v = r?.Value\n{body}\n}}\n")
     };
     let models = r#""models":["claude-opus-5"],"#;
-    assert_eq!(codes_beside("", models, &program("  n: <number | null> = r?.Value?.amount\n  write deal { Value: r?.Value ?? deal.Value }")), Vec::<String>::new());
-    assert_eq!(codes_beside("", models, &program("  n: <text | null> = r?.Value?.amount")), ["MOV_TYPE_ANNOTATION_MISMATCH"]);
+    assert_eq!(codes_beside("", models, &program("  n: <number | null> = v?.amount\n  write deal { Value: v ?? deal.Value }")), Vec::<String>::new());
+    assert_eq!(codes_beside("", models, &program("  n: <text | null> = v?.amount")), ["MOV_BINDING_TYPE"]);
 }
 
 /// A write's answer typed by a node whose field borrows a deal's `Value`:
@@ -530,6 +550,6 @@ fn an_answer_s_node_field_that_borrows_a_record_field_is_the_record() {
     let program = |body: &str| {
         format!("import {{ crm, forms as forms_module }} from adapters\nc = connect crm\nforms = connect forms_module\nnode Answer {{\n  Value: <c-[:Deal]->.Value>\n}}\nfunction m(deal: <c-[:Deal]->>) {{\n  f = write forms-[:Forms]-> {{ Title: \"How much?\", Fields: Answer }}\n  s = await f-[:Submissions]->\n{body}\n}}\n")
     };
-    assert_eq!(codes_beside(forms, "", &program("  n: <number> = s.Value.amount\n  write deal { Value: s.Value }")), Vec::<String>::new());
-    assert_eq!(codes_beside(forms, "", &program("  n: <text> = s.Value.amount")), ["MOV_TYPE_ANNOTATION_MISMATCH"]);
+    assert_eq!(codes_beside(forms, "", &program("  v = s.Value\n  n: <number> = v.amount\n  write deal { Value: s.Value }")), Vec::<String>::new());
+    assert_eq!(codes_beside(forms, "", &program("  v = s.Value\n  n: <text> = v.amount")), ["MOV_BINDING_TYPE"]);
 }
