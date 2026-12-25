@@ -89,3 +89,22 @@ fn each_type_test_s_condition_carries_the_key_its_type_resolved_to() {
         "a walk and one hop alike, each test of one condition its own entry"
     );
 }
+
+#[test]
+fn a_walk_landing_on_an_edge_of_several_types_carries_each_and_is_warned_of_as_one_hop_is() {
+    let walk = format!("{OPS}-[:Owner]->");
+    let body = format!(
+        "function go() {{\n  pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[d:Deals]->-[o:Owner]-> {{\n    if (o is <{walk}>) {{\n      x = 1\n    }}\n  }}\n}}\n"
+    );
+    let (found, keyed) = checked(&body);
+    assert_eq!(errors(&found), Vec::<String>::new());
+    let warned: Vec<&Diagnostic> = found.iter().filter(|d| d.code == "MOV_IS_UNION_MATCHES").collect();
+    assert_eq!(warned.len(), 1, "{found:#?}");
+    assert_eq!(
+        warned[0].message,
+        "Since 0.18.2 this test holds at run of a record of any member of Party (Person | Company); from 0.13.0 to 0.18.1 it held of none, so its arm never ran"
+    );
+    let hops = walk.strip_prefix("pipeline").unwrap();
+    assert_eq!(keyed.len(), 1, "{keyed:#?}");
+    assert_eq!(keyed[0].1, json!([{ "type": walked(hops), "keys": ["Party"] }]));
+}
