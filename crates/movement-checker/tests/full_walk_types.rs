@@ -179,3 +179,71 @@ fn every_place_a_type_is_written_takes_the_walk() {
     let untested = checked(&format!("function read(d: <{OPS} | {TRACKER}>) {{\n  return d.Amount\n}}\n"));
     assert!(!untested.is_empty(), "{untested:#?}");
 }
+
+/// Whether `found` starts inside `written`, on the first line of `body` that
+/// holds it.
+fn starts_inside(found: &Diagnostic, body: &str, written: &str) -> bool {
+    let (index, line) = body.lines().enumerate().find(|(_, line)| line.contains(written)).unwrap_or_else(|| panic!("{written}"));
+    let start = line.find(written).unwrap();
+    found.span.start.line == PRELUDE.lines().count() + index + 1 && (start..start + written.len()).contains(&found.span.start.col.saturating_sub(1))
+}
+
+/// A return type is a written type: a walk there that lands nowhere is
+/// refused where it is written, once however often the function is called,
+/// as the same walk written as a parameter's type is.
+#[test]
+fn a_return_type_s_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    let unselected = "<pipeline-[:Bases]->-[:Deals]->>";
+    let function = format!("function pick(d: <{OPS}>): {unselected} {{\n  return d\n}}\nfunction read(d: <{OPS}>) {{\n  x = pick(d).Nope\n  return pick(d).Nope\n}}\n");
+    let closure = format!("function read(d: <{OPS}>) {{\n  pick = (e: <{OPS}>): {unselected} => e\n  x = pick(d).Nope\n  return pick(d).Nope\n}}\n");
+    for body in [function, closure] {
+        let found = checked(&body);
+        assert_eq!(codes(&found), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{body}: {found:#?}");
+        assert!(found[0].message.starts_with("Base has no edge 'Deals'"), "{}", found[0].message);
+        assert!(starts_inside(&found[0], &body, unselected), "{body}: {found:#?}");
+    }
+}
+
+/// A call's result has the type its function's return type lands on, so a
+/// read off it is checked against that landing's fields.
+#[test]
+fn a_read_off_a_call_s_result_is_checked_against_where_its_return_type_lands() {
+    let function = format!("function pick(d: <{OPS}>): <{OPS}> {{\n  return d\n}}\nfunction read(d: <{OPS}>) {{\n  return pick(d).FIELD\n}}\n");
+    let closure = format!("function read(d: <{OPS}>) {{\n  pick = (e: <{OPS}>): <{OPS}> => e\n  return pick(d).FIELD\n}}\n");
+    for body in [function, closure] {
+        let reads = checked(&body.replace("FIELD", "Amount"));
+        assert_eq!(codes(&reads), CLEAN, "{body}: {reads:#?}");
+        let refused = checked(&body.replace("FIELD", "Stage"));
+        assert_eq!(codes(&refused), ["MOV_UNKNOWN_PROPERTY"], "{body}: {refused:#?}");
+        assert!(refused[0].message.starts_with("Deals has no field 'Stage'"), "{}", refused[0].message);
+    }
+}
+
+/// A return type is fixed when the program is checked, as a parameter's is,
+/// so its WHERE is held to the same rule.
+#[test]
+fn a_return_type_s_where_reads_only_its_hops_and_literals() {
+    let foreign = "<pipeline-[b:Bases WHERE b.Name == base]->-[:Deals]->>";
+    let function = format!("base = \"Ops\"\nfunction pick(d: <{OPS}>): {foreign} {{\n  return d\n}}\n");
+    let closure = format!("base = \"Ops\"\nfunction read(d: <{OPS}>) {{\n  pick = (e: <{OPS}>): {foreign} => e\n  return pick(d)\n}}\n");
+    for body in [function, closure] {
+        let found = checked(&body);
+        assert_eq!(codes(&found), ["MOV_TYPE_WHERE_NOT_LITERAL"], "{body}: {found:#?}");
+        assert!(found[0].message.contains("'base'"), "{}", found[0].message);
+    }
+}
+
+/// A return type of one hop naming a type the connection does not have gets
+/// what a parameter of that type gets, word for word.
+#[test]
+fn a_one_hop_return_type_naming_no_type_is_refused_as_a_parameter_s_is() {
+    let parameter = checked("function take(d: <pipeline-[:Nope]->>) {\n  return 1\n}\n");
+    assert_eq!(codes(&parameter), ["MOV_UNKNOWN_POSITION"], "{parameter:#?}");
+    let function = format!("function pick(d: <{OPS}>): <pipeline-[:Nope]->> {{\n  return d\n}}\n");
+    let closure = format!("function read(d: <{OPS}>) {{\n  pick = (e: <{OPS}>): <pipeline-[:Nope]->> => e\n  return pick(d)\n}}\n");
+    for body in [function, closure] {
+        let found = checked(&body);
+        assert_eq!(codes(&found), codes(&parameter), "{body}: {found:#?}");
+        assert_eq!(found[0].message, parameter[0].message);
+    }
+}
