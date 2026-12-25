@@ -2388,6 +2388,28 @@ impl crate::checker::Checker<'_> {
         landed
     }
 
+    /// The keys the run compares a record's stamp with for a type test's
+    /// walk. A module stamps a record as the type it lands on, whichever
+    /// selection of it the walk went through, and the run decides the last
+    /// hop's WHERE on the record itself, so the last hop's selection is
+    /// never part of the key: it is the member the hop's records carry where
+    /// the host filed one, else the type the hop lands on.
+    fn keys_a_tested_walk_s_records_carry(&self, walk: &crate::binding_types::WrittenWalk<'_>, landed: &Position, scope: ScopeId) -> Option<Vec<String>> {
+        let instance = self.graph_instance(walk.graph, scope)?;
+        let kept = landed_keys(&instance.schema, landed);
+        let mut steps = walk.steps()?;
+        let Some(last) = steps.iter().rposition(|step| matches!(step, TraversalStep::Edge(_))) else { return kept };
+        let TraversalStep::Edge(hop) = &mut steps[last] else { return kept };
+        let Some(filter) = hop.expression_filter.take() else { return kept };
+        let (Some(Position::Position(declared)), _) = self.walked_type_by(walk, &steps, scope) else { return kept };
+        let Some(selected) = crate::types::pinned_member::selected_member(&instance.schema, &declared.position, &filter) else { return kept };
+        match (selected.member, landed) {
+            (Some(member), _) => Some(vec![member]),
+            (None, Position::Union(_)) => kept,
+            (None, _) => Some(vec![declared.position]),
+        }
+    }
+
     /// The first earlier hop of a type test's walk whose WHERE the key the
     /// check hands the run does not carry: the walk lands on the same type
     /// without it, so it filters records, which only a walk can do. A WHERE
@@ -2583,7 +2605,8 @@ impl crate::checker::Checker<'_> {
             // narrows nothing: what only some offer stays refused.
             let walk = crate::binding_types::WrittenWalk { graph: &type_.graph, hops, span };
             let landed = self.report_tested_walk(&walk, scope);
-            if let Some(keys) = landed.as_ref().and_then(|landed| landed_keys(&instance.schema, landed)) {
+            let carried = landed.as_ref().and_then(|landed| self.keys_a_tested_walk_s_records_carry(&walk, landed, scope));
+            if let Some(keys) = carried {
                 self.stamp_is_keys(span, type_, keys);
             }
             match landed {
