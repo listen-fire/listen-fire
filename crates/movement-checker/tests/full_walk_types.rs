@@ -495,9 +495,13 @@ fn sorted_codes(found: &[Diagnostic]) -> Vec<String> {
 /// The codes `body` is refused with, sorted, and their messages, sorted; a
 /// program the parser refuses is the one code `parse`.
 fn refusals(body: &str) -> (Vec<String>, Vec<String>) {
-    let source = format!("{PRELUDE}{body}");
+    refusals_against(&two_bases(), PRELUDE, body)
+}
+
+fn refusals_against(catalog: &CatalogSnapshot, prelude: &str, body: &str) -> (Vec<String>, Vec<String>) {
+    let source = format!("{prelude}{body}");
     let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
-    match check_source(&source, &two_bases(), options) {
+    match check_source(&source, catalog, options) {
         Ok(found) => {
             let found: Vec<Diagnostic> = found.into_iter().filter(|d| d.severity.is_none()).collect();
             let mut messages: Vec<String> = found.iter().map(|d| d.message.clone()).collect();
@@ -695,6 +699,82 @@ fn a_field_s_type_is_not_borrowed_off_a_declared_node() {
         answers.push(messages);
     }
     assert_eq!(answers[0], answers[1]);
+}
+
+const CRM_PRELUDE: &str = "import { crm as crm_module } from adapters\ncrm = connect crm_module\n\n";
+
+fn crm(schema: serde_json::Value) -> CatalogSnapshot {
+    let catalog = json!({ "adapters": { "crm": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
+    CatalogSnapshot::load(&catalog.to_string()).unwrap()
+}
+
+/// A `Party` is a Person or a Company, each with a `Tier`; a Deal's `Owner` is
+/// a Party and the collection `Owners` holds Parties.
+fn parties() -> CatalogSnapshot {
+    let tier = json!({ "kind": "enum", "options": ["A", "B"] });
+    crm(json!({
+        "positions": {
+            "Person": { "properties": { "Name": "text", "Tier": tier }, "edges": {} },
+            "Company": { "properties": { "Name": "text", "Tier": tier }, "edges": {} },
+            "Deal": { "properties": { "Title": "text" }, "edges": { "Owner": { "target": "Party" } } }
+        },
+        "unions": { "Party": ["Person", "Company"] },
+        "collections": { "Owners": { "target": "Party" }, "Deals": { "target": "Deal" }, "Companies": { "target": "Company" } },
+        "writableRoots": {}
+    }))
+}
+
+/// A borrowed type reads a field of ONE record type. An address that lands on
+/// several (a union, a collection that holds one, a walk whose last edge
+/// lands on one) is refused in the words of a hop that names no record,
+/// whatever its spelling and wherever it is written, once; one type is lent.
+#[test]
+fn a_borrowed_type_names_one_record_type_so_an_address_naming_several_is_refused_however_it_is_spelled() {
+    let several = |address: &str| {
+        format!("'{address}' names several types (Person, Company) — a borrowed type reads a field of one record type: borrow from one of them, naming it")
+    };
+    let refused = |body: &str| refusals_against(&parties(), CRM_PRELUDE, body);
+    let spellings = [
+        "crm-[:Party]->",
+        "crm-[p:Party]->",
+        "crm-[p:Party WHERE p.Name == \"x\"]->",
+        "crm-[:Owners]->",
+        "crm-[o:Owners]->",
+        "crm-[:Deals]->-[:Owner]->",
+    ];
+    let mut wrong = Vec::new();
+    for address in spellings {
+        let said = (vec!["MOV_BORROW_UNKNOWN_ROOT".to_string()], vec![several(address)]);
+        for (place, body) in [
+            ("a typed variable", format!("s: <{address}.Tier> = \"A\"\n")),
+            ("a named type", format!("type V = <{address}.Tier>\nfunction f(x: <V>) {{\n  return x\n}}\n")),
+        ] {
+            let found = refused(&body);
+            if found != said {
+                wrong.push(format!("{address}, as {place}: {found:?}"));
+            }
+        }
+    }
+    // A node's field and an extraction's borrow through one plain hop, which a binder and a WHERE do not change.
+    for address in ["crm-[:Party]->", "crm-[:Owners]->"] {
+        let node = format!("node Found {{\n  Got: <{address}.Tier>\n}}\n");
+        let extracting = format!("{node}function main(t: <text>) {{\n  return extractOne([t], Found)?.Got\n}}\n");
+        for (place, body) in [("a node's field", node), ("an extraction's field", extracting)] {
+            let found = refused(&body);
+            if found != (vec!["MOV_BORROW_UNKNOWN_ROOT".to_string()], vec![several(address)]) {
+                wrong.push(format!("{address}, as {place}: {found:?}"));
+            }
+        }
+    }
+    let bound = refused("node Found {\n  Got: <crm-[p:Party]->.Tier>\n}\n");
+    if bound.0 != ["MOV_BORROW_UNKNOWN_ROOT"] {
+        wrong.push(format!("a bound hop, as a node's field: {bound:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    for address in ["crm-[:Company]->", "crm-[c:Company]->", "crm-[:Companies]->"] {
+        let found = refused(&format!("s: <{address}.Tier> = \"A\"\nnode Found {{\n  Got: <crm-[:Companies]->.Tier>\n}}\n"));
+        assert_eq!(found.0, Vec::<String>::new(), "{address}: {found:?}");
+    }
 }
 
 /// The walk of a borrowed type is walked once, where the type is written,
