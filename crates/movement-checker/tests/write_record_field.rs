@@ -348,12 +348,15 @@ fn a_record_field_of_a_union_with_a_member_the_catalog_does_not_describe_is_refu
 }
 
 /// A `type` alias of a record field's type, used as the type of a node's own
-/// field: right, as it was before the borrowed type was held to the record.
+/// field: right, as it was before the borrowed type was held to the record,
+/// and the field is held to the record's type, as one borrowed inline is.
 #[test]
-#[ignore = "finding D: the alias is refused MOV_UNKNOWN_TYPE_NAME as a node field's type (clean on 0.18.1)"]
 fn a_type_alias_of_a_record_field_types_a_node_s_field() {
-    let found = program_errors("import { crm } from adapters\nc = connect crm\ntype V = <c-[:Deal]->.Value>\nnode N {\n  v: <V>\n}\nfunction m() {\n  x = 1\n}\n");
+    let program = |body: &str| format!("import {{ crm }} from adapters\nc = connect crm\ntype V = <c-[:Deal]->.Value>\nnode N {{\n  v: <V>\n}}\nfunction m(deal: <c-[:Deal]->>) {{\n{body}\n}}\n");
+    let found = program_errors(&program("  x = 1"));
     assert!(found.is_empty(), "{found:#?}");
+    assert_eq!(program_codes(&program("  g = graph<N> { v: 7 }")), ["MOV_GRAPH_FIELD_TYPE"]);
+    assert_eq!(program_codes(&program("  g = graph<N> { v: deal.Value }\n  n: <number> = g.v.amount")), Vec::<String>::new());
 }
 
 /// The list fit rule (a list of records fits a list of held records member
