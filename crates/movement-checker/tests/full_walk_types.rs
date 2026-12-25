@@ -501,12 +501,9 @@ fn a_function_type_checks_every_parameter_after_one_it_cannot_type() {
     assert_eq!(codes, ["MOV_LIST_NEVER_ABSENT", "MOV_NAME_UNRESOLVED"], "{messages:?}");
 }
 
-/// An `IS` test's type is read by the test itself, which narrows its
-/// subject by it, not by the one method every other place calls; it lacks
-/// the adapter step. Left for the coordinator, with the lines, in the
-/// stage's report.
+/// An `IS` test naming the adapter where its connection belongs is
+/// refused as the same type as a parameter is, codes and words.
 #[test]
-#[ignore = "an IS test's type does not go through the one method: refused nowhere when it names the adapter"]
 fn an_is_test_naming_the_adapter_is_refused_as_a_parameter_s_type_is() {
     let parameter = refusals("function take(d: <pipeline_module-[:Bases]->>) {\n  return 1\n}\n");
     let tested = refusals(&format!("function read(d: <{OPS}>) {{\n  if (d is <pipeline_module-[:Bases]->>) {{\n    return 1\n  }}\n  return 2\n}}\n"));
@@ -532,12 +529,11 @@ fn every_place_a_type_is_written_gets_a_parameter_s_refusals() {
     // words; these cells are each place's stated difference.
     let not_tested = "an IS test tests one record type, so a union or a record of values is no test (written as an IS test of each member, or of a field)";
     let not_an_edge = "a node literal's edge lands on records of one address or one declared node, so a union or a record of values is no edge's type (written as an entry of each, or as a value entry)";
-    let differs: [(&str, &str, &[&str], &str); 5] = [
+    let differs: [(&str, &str, &[&str], &str); 4] = [
         ("an IS test", "a record of values naming no type", &["MOV_EXPR_PARSE"], not_tested),
         ("an IS test", "a union with one bad member", &["MOV_EXPR_PARSE"], not_tested),
         ("a node literal's edge", "a record of values naming no type", &["parse"], not_an_edge),
         ("a node literal's edge", "a union with one bad member", &["parse"], not_an_edge),
-        ("an IS test", "the adapter's name", &[], "not routed through the one method: see an_is_test_naming_the_adapter_is_refused_as_a_parameter_s_type_is"),
     ];
     let mut wrong = Vec::new();
     for (row, written, expected) in rows {
