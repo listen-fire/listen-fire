@@ -155,6 +155,19 @@ fn a_type_written_by_its_walk_checks_clean_with_no_body_walk_to_repeat_it() {
     assert!(!asked.iter().any(|hop| hop == "Base:b1" || hop == "Table:tblP"), "the tracker is not: {asked:?}");
 }
 
+/// A field's type borrowed off the walk to the `Ops` base's `Deals`: the
+/// tool asks for that base alone, and the field is that table's own.
+#[test]
+fn a_field_s_type_borrowed_off_a_walk_is_the_walked_table_s_field() {
+    let (code, out, asked) = checked("borrowed", &format!("s: <{OPS}.Amount> = \"1\"\n"));
+    assert_eq!(code, 0, "{out}");
+    assert!(asked.iter().any(|hop| hop == "Base:b2"), "the Ops base is described: {asked:?}");
+    assert!(!asked.iter().any(|hop| hop == "Base:b1" || hop == "Table:tblP"), "the tracker is not: {asked:?}");
+    let (code, out, _) = checked("borrowed-stage", &format!("s: <{OPS}.Stage> = \"1\"\n"));
+    assert_ne!(code, 0, "{out}");
+    assert!(out.contains("MOV_BORROW_UNKNOWN_FIELD") && out.contains("has no field 'Stage' — it has: Amount"), "{out}");
+}
+
 #[test]
 fn a_field_the_walked_table_lacks_is_refused_by_name() {
     let (code, out, asked) = checked("nope", &format!("function opsAmount(d: <{OPS}>) {{\n  return d.Nope\n}}\n"));
