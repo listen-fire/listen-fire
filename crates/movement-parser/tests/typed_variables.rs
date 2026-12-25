@@ -59,11 +59,11 @@ fn a_borrowed_field_type_takes_a_walk() {
 #[test]
 fn a_borrowed_field_type_names_one_field_right_after_its_address() {
     let refused = |written: &str| movement_parser::stmt::parse_program(&format!("s: <{written}> = \"1\"\n"), false).map(|_| ()).unwrap_err().message;
-    for written in ["pipeline-[:Deals]->.", "pipeline-[:Deals]-> .Amount", "pipeline-[:Deals]->. Amount"] {
-        refused(written);
-    }
-    let nested = refused("pipeline-[:Deals]->.Amount.Sub");
-    assert!(nested.starts_with("Expected '>' to close the type"), "{nested}");
+    let name_expected = |found: &str| format!("Expected the borrowed field name for the variable 's' (e.g. <text>, or a field's type by path, <crm-[:Company]->.Stage>), found '{found}'");
+    assert_eq!(refused("pipeline-[:Deals]->."), name_expected(">"));
+    assert_eq!(refused("pipeline-[:Deals]-> .Amount"), "Expected '>' to close the type '<pipeline', found '.'");
+    assert_eq!(refused("pipeline-[:Deals]->. Amount"), name_expected(" "));
+    assert_eq!(refused("pipeline-[:Deals]->.Amount.Sub"), "Expected '>' to close the type '<pipeline-[:Deals]->.Amount', found '.'");
 }
 
 #[test]
