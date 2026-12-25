@@ -649,6 +649,14 @@ pub(crate) mod tests {
         assert!(reason.contains("a record's type is 'Deals'"), "{reason}");
     }
 
+    /// A listen's name is its walk as written: a second type that shows
+    /// `Deals`, gained later by the connection (a copied base), leaves the
+    /// name, and so the state kept under it, as it was.
+    #[test]
+    fn a_listens_name_is_the_same_when_its_connection_gains_a_second_type_showing_the_name_its_hop_lands_on() {
+        assert_eq!(deals_listen("Deals").pipeline(), deals_listen("Stages").pipeline());
+    }
+
     /// Two types of one connection show `Deals`, and two listens differ only
     /// in which of them the hop lands on: their walks as written cannot
     /// tell them apart, so each name carries its type's key, and neither
