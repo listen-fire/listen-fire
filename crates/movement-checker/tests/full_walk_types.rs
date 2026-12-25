@@ -358,3 +358,46 @@ fn a_return_type_naming_an_adapter_is_refused_as_a_parameter_s_is() {
         assert!(starts_inside(&found[0], &body, &adapter[1..adapter.len() - 1]), "{body}: {found:#?}");
     }
 }
+
+/// One code per diagnostic, sorted, so two lists compare as multisets: a
+/// refusal reported twice is not the refusal reported once.
+fn sorted_codes(found: &[Diagnostic]) -> Vec<String> {
+    let mut codes: Vec<String> = found.iter().map(|d| d.code.clone()).collect();
+    codes.sort();
+    codes
+}
+
+/// One bad written type, at each place a function's type is written: the
+/// diagnostics are the same whichever place holds it, counts included. The
+/// expected codes are stated too, so a step lost from the one sequence fails
+/// every place at once rather than leaving them equal and wrong.
+#[test]
+fn a_parameter_s_type_and_a_return_type_get_the_same_refusals() {
+    let rows: [(&str, &str, &[&str]); 6] = [
+        ("a walk that lands nowhere", "pipeline-[:Bases]->-[:Deals]->", &["MOV_TRAVERSE_UNKNOWN_EDGE"]),
+        ("a one hop type the connection does not have", "pipeline-[:Nope]->", &["MOV_UNKNOWN_POSITION"]),
+        ("the adapter's name", "pipeline_module-[:Bases]->", &["MOV_ADAPTER_NOT_CONSTRUCTED"]),
+        ("a WHERE that reads a top level name", "pipeline-[b:Bases WHERE b.Name == base]->-[:Deals]->", &["MOV_TYPE_WHERE_NOT_LITERAL"]),
+        ("a record of values naming no type", "{ a: Nope }", &["MOV_UNKNOWN_TYPE_NAME"]),
+        ("a union with one bad member", "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]-> | pipeline-[:Bases]->-[:Deals]->", &["MOV_TRAVERSE_UNKNOWN_EDGE"]),
+    ];
+    let mut wrong = Vec::new();
+    for (row, written, expected) in rows {
+        let places = [
+            ("a parameter", format!("base = \"Ops\"\nfunction take(d: <{written}>) {{\n  return 1\n}}\n")),
+            ("a return", format!("base = \"Ops\"\nfunction make(t: <text>): <{written}> {{\n  return t\n}}\n")),
+            ("a closure's return", format!("base = \"Ops\"\nfunction read() {{\n  make = (t: <text>): <{written}> => t\n  return make(\"a\")\n}}\n")),
+        ];
+        let mut parameter_messages = None;
+        for (place, body) in &places {
+            let found = checked(body);
+            let mut messages: Vec<String> = found.iter().map(|d| d.message.clone()).collect();
+            messages.sort();
+            let parameter_messages = parameter_messages.get_or_insert_with(|| messages.clone());
+            if sorted_codes(&found) != expected.to_vec() || *parameter_messages != messages {
+                wrong.push(format!("{row}, as {place}: {:?} {messages:?}", sorted_codes(&found)));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
