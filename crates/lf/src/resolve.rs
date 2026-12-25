@@ -767,4 +767,46 @@ mod tests {
         assert_eq!(ResolveFailure::Read("feed: down".into()).line(&listen), "LISTEN_RESOLVE_FAILED: notes:a could not list the Boards it watches: feed: down");
         assert_eq!((counted(1, "Board"), counted(2, "Board"), counted(0, "Board")), ("1 Board".to_string(), "2 Boards".to_string(), "0 Boards".to_string()));
     }
+
+    /// A union's members, as the module describes them, whose ids sort the
+    /// other way from the names they show: `grpTeam` shows `Team`,
+    /// `tblPerson` shows `Person`. 0.18.1 kept each member's heads by the
+    /// member's place, the members placed by the names they show (its tool
+    /// printed this state for the `OWNERS` listen of `tests/listen_names.rs`):
+    /// after an upgrade each member reads the heads 0.18.1 kept for it.
+    #[test]
+    fn the_heads_0_18_1_kept_for_a_member_of_a_union_are_read_by_that_member() {
+        let js = |text: &str| Js::parse(text.as_bytes()).unwrap();
+        let entries = [
+            js(r#"{ "typeId": "tblCo", "displayName": "Company", "collectionName": "Companies", "readable": true, "membersChange": { "relistEverySeconds": 3600 } }"#),
+            js(r#"{ "typeId": "tblPerson", "displayName": "Person", "collectionName": "People", "readable": true }"#),
+            js(r#"{ "typeId": "grpTeam", "displayName": "Team", "collectionName": "Teams", "readable": true }"#),
+            js(r#"{ "typeId": "tblLead", "displayName": "Lead", "collectionName": "Leads", "readable": true }"#),
+            js(r#"{ "typeId": "tblPitch", "displayName": "Pitch", "collectionName": "Pitches", "readable": true }"#),
+        ];
+        let deals = |target: &str| format!(r#"{{ "fieldId": "Deals", "name": "Deals", "targetTypeId": "{target}", "listenable": true, "delivery": "polled", "pollEverySeconds": 60, "identity": "id" }}"#);
+        let described = |type_id: &str, shown: &str, references: &str| {
+            js(&format!(r#"{{ "typeId": "{type_id}", "displayName": "{shown}", "fields": [{{ "fieldId": "Name", "displayName": "Name", "kind": "string" }}], "references": [{references}] }}"#))
+        };
+        let owners = r#"{ "fieldId": "Owners", "name": "Owners", "targetTypeIds": ["grpTeam", "tblPerson"], "membersChange": { "relistEverySeconds": 3600 } }"#;
+        let descriptors: indexmap::IndexMap<String, Js> = [
+            ("tblCo".to_string(), described("tblCo", "Company", owners)),
+            ("tblPerson".to_string(), described("tblPerson", "Person", &deals("tblLead"))),
+            ("grpTeam".to_string(), described("grpTeam", "Team", &deals("tblPitch"))),
+            ("tblLead".to_string(), described("tblLead", "Lead", "")),
+            ("tblPitch".to_string(), described("tblPitch", "Pitch", "")),
+        ]
+        .into_iter()
+        .collect();
+        let schema = crate::schema::describe_external_schema("crm", &crate::schema::Introspected { entries: &entries, reached: &[], descriptors: &descriptors });
+        let catalog = js(&format!(r#"{{"adapters":{{"crm":{{"canFire":true,"constructionArgs":[],"schemas":{{"":{}}}}}}},"credentials":{{}},"plugins":{{}}}}"#, schema.to_json()));
+        let source = "import { crm } from adapters\n\nc = connect crm\n\nfunction f(x: <c-[:Leads]-> | c-[:Pitches]->>) {\n  return 1\n}\n\nlisten to c-[x:Companies]->-[o:Owners WHERE o.Name == \"Acme\"]->-[d:Deals]-> fire f\n";
+        let files = vec![crate::sources::MovementFile { name: "m".into(), path: std::path::PathBuf::from("m.mvt"), source: source.into(), version: None }];
+        let read = crate::routing::listens_across(&crate::sources::Parsed::each(&files, &[]), &catalog);
+        assert_eq!(read.unwatched, Vec::<String>::new());
+        let listen = &read.listens[0];
+        let kept = ListenState::from_js(&js(r#"{"heads":["p1","g1"],"resolvedAt":"2026-12-25T06:58:24.767Z","failure":null,"members":[{"heads":["p1"]},{"heads":["g1"]}],"paused":null,"held":0}"#)).unwrap();
+        let read_by: Vec<(String, Vec<String>)> = listen.plan.members.iter().enumerate().map(|(member, plan)| (shown_type(listen, &plan.hops[1].to), kept.resolution.watching(&listen.plan, member).heads)).collect();
+        assert_eq!(read_by, [("Person".to_string(), vec!["p1".to_string()]), ("Team".to_string(), vec!["g1".to_string()])]);
+    }
 }
