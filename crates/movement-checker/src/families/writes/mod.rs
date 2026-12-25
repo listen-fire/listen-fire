@@ -277,7 +277,7 @@ impl Checker<'_> {
             handle.as_ref().and_then(position_schema_of_ref).map(|schema| schema.edges.keys().cloned().collect());
         let mut omittable = 0;
         for field in &fields {
-            let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(|declared| write_field_type(handle.as_ref(), declared));
+            let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(|declared| write_field_type(handle.as_ref(), (&field.name, declared)));
             let schema = crate::types::position::instance_of_ref(handle.as_ref()).map(|instance| &*instance.schema);
             let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(|held| one_record_held(schema, held));
             if let Some(root) = &root
@@ -861,7 +861,7 @@ impl Checker<'_> {
         };
         let handle = Position::Local(crate::types::position::LocalNode {
             label: format!("a '{edge_name}' landing"),
-            reads: schema.properties.iter().map(|(k, v)| (k.clone(), Some(write_field_type(Some(landing), v)))).collect(),
+            reads: schema.properties.iter().map(|(k, v)| (k.clone(), Some(write_field_type(Some(landing), (k, v))))).collect(),
             edges: nested,
             run_built: Some(Box::new(landing.clone())),
             extracted: None,
@@ -1505,7 +1505,7 @@ impl Checker<'_> {
         let unique_by: &[UniqueClause] = if implied_identity { &[] } else { &matched.unique_by };
         self.check_identity(unique_by, root.as_ref(), &root_description, scope, local);
         for field in &fields {
-            let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(|declared| write_field_type(handle.as_ref(), declared));
+            let target_type = root.as_ref().and_then(|r| r.fields.get(&field.name)).map(|declared| write_field_type(handle.as_ref(), (&field.name, declared)));
             let schema = crate::types::position::instance_of_ref(handle.as_ref()).map(|instance| &*instance.schema);
             let one_record = root.as_ref().and_then(|r| r.fields.get(&field.name)).and_then(|held| one_record_held(schema, held));
             if let Some(root) = &root
@@ -1633,14 +1633,17 @@ struct FieldFit<'h> {
 /// A landing of a node this run built holds what the type it lands on
 /// declares, so its fields are typed in that type's graph. A handle with no
 /// graph (an extracted record) declares no record a type names.
-fn write_field_type(handle: Option<&Position>, declared: &SchemaFieldType) -> Ty {
+fn write_field_type(handle: Option<&Position>, (name, declared): (&str, &SchemaFieldType)) -> Ty {
     let written = match handle {
         Some(Position::Local(local)) => local.run_built.as_deref(),
         handle => handle,
     };
     let holder = written.and_then(position_schema_of_ref);
     match crate::types::position::instance_of_ref(written) {
-        Some(instance) => crate::types::position::field_in(instance, holder.as_deref(), declared),
+        Some(instance) => {
+            let key = written.and_then(crate::types::position::position_name);
+            crate::types::position::field_in(instance, crate::types::position::FieldOf { key, holder: holder.as_deref(), name, declared })
+        }
         None => Ty::from_schema(declared),
     }
 }

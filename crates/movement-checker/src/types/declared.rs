@@ -12,7 +12,7 @@ use movement_parser::catalog::helpers::parse_field_type_name;
 use movement_parser::catalog::types::{Composite, EdgeSchema, FieldType, InstanceSchema, JsMap, PositionSchema, Scalar, SchemaFieldType};
 
 use super::field::{Ty, spell_type, field_assignable, strip_absent};
-use super::position::{ExtractNode, Instance, InstanceRef, LocalNode, Position, field_in};
+use super::position::{ExtractNode, FieldOf, HeldFrom, Instance, InstanceRef, LocalNode, Position, field_in};
 
 /// `T | absent` as a schema spells it.
 pub fn schema_maybe_absent(of: SchemaFieldType) -> SchemaFieldType {
@@ -100,15 +100,7 @@ pub fn inherit_declaration(decl: &ShapeDeclaration, base: &ShapeDeclaration) -> 
 
 /// `inheritSchema`: X's own schema with Y's folded under X's name.
 pub fn inherit_schema(own: &InstanceSchema, name: &str, base_name: &str, base: &InstanceSchema) -> InstanceSchema {
-    let rekey = |key: &str| -> String {
-        if key == base_name {
-            name.to_string()
-        } else if let Some(rest) = key.strip_prefix(&format!("{base_name}.")) {
-            format!("{name}.{rest}")
-        } else {
-            key.to_string()
-        }
-    };
+    let rekey = |key: &str| inherited_key(key, name, base_name);
     let mut schema = empty_schema();
     for (key, position) in base.positions.iter() {
         let edges: JsMap<EdgeSchema> = position.edges.iter().map(|(edge, e)| (edge.clone(), EdgeSchema { target: rekey(&e.target), ..e.clone() })).collect();
@@ -126,15 +118,47 @@ pub fn inherit_schema(own: &InstanceSchema, name: &str, base_name: &str, base: &
     schema
 }
 
+/// A base's type key as the declaration that extends it holds it.
+fn inherited_key(key: &str, name: &str, base_name: &str) -> String {
+    if key == base_name {
+        name.to_string()
+    } else if let Some(rest) = key.strip_prefix(&format!("{base_name}.")) {
+        format!("{name}.{rest}")
+    } else {
+        key.to_string()
+    }
+}
+
+/// `inherit_schema`'s fold of where each borrowed record field reads its
+/// record: the base's under the keys it is folded in at, then X's own.
+pub fn inherit_held_from(own: &HeldFrom, name: &str, base_name: &str, base: &HeldFrom) -> HeldFrom {
+    let inherited = base.iter().map(|((key, field), origin)| ((inherited_key(key, name, base_name), field.clone()), origin.clone()));
+    inherited.chain(own.iter().map(|(at, origin)| (at.clone(), origin.clone()))).collect()
+}
+
+/// A node declaration as its statement settles it: its schema, and where
+/// each field that borrows a record field's type reads its record.
+pub struct DeclaredSchema {
+    pub schema: InstanceSchema,
+    pub held_from: HeldFrom,
+}
+
+impl From<InstanceSchema> for DeclaredSchema {
+    fn from(schema: InstanceSchema) -> Self {
+        DeclaredSchema { schema, held_from: HeldFrom::new() }
+    }
+}
+
 /// A declared node's own instance: its root is the position keyed by its name.
-pub fn declared_instance(name: &str, schema: InstanceSchema, symbol: crate::scope::SymbolId) -> InstanceRef {
-    Rc::new(Instance { name: name.to_string(), schema: Rc::new(schema), declared: Some(symbol), adapter: None, address: None })
+pub fn declared_instance(name: &str, declared: DeclaredSchema, symbol: crate::scope::SymbolId) -> InstanceRef {
+    let DeclaredSchema { schema, held_from } = declared;
+    Rc::new(Instance { name: name.to_string(), schema: Rc::new(schema), declared: Some(symbol), adapter: None, address: None, held_from })
 }
 
 /// A schema handed over on its own, as the instance its record fields are
 /// typed in: of no system and no declaration.
 pub fn schema_instance(name: &str, schema: InstanceSchema) -> InstanceRef {
-    Rc::new(Instance { name: name.to_string(), schema: Rc::new(schema), declared: None, adapter: None, address: None })
+    Rc::new(Instance { name: name.to_string(), schema: Rc::new(schema), declared: None, adapter: None, address: None, held_from: HeldFrom::new() })
 }
 
 /// A record type a catalog describes by its fields alone, with no position
@@ -143,7 +167,7 @@ pub fn schema_instance(name: &str, schema: InstanceSchema) -> InstanceRef {
 pub fn record_instance(name: &str, properties: JsMap<SchemaFieldType>, symbol: crate::scope::SymbolId) -> InstanceRef {
     let mut schema = empty_schema();
     put(&mut schema, name, position_schema(properties, JsMap::default()));
-    declared_instance(name, schema, symbol)
+    declared_instance(name, schema.into(), symbol)
 }
 
 /// `declaredRootPosition`: the record `<X>` denotes — X's root.
@@ -196,7 +220,11 @@ pub fn schema_surface<'a>(instance: &'a InstanceRef, position: &str) -> Option<S
     }
     let declared = declared?;
     Some(Surface {
-        properties: declared.properties.iter().map(|(k, v)| (k.clone(), Some(field_in(instance, Some(declared), v)))).collect(),
+        properties: declared
+            .properties
+            .iter()
+            .map(|(name, v)| (name.clone(), Some(field_in(instance, FieldOf { key: Some(position), holder: Some(declared), name, declared: v }))))
+            .collect(),
         edges: declared
             .edges
             .iter()
@@ -286,7 +314,7 @@ fn misfit_at(supplied: Option<&Surface>, instance: &InstanceRef, position: &str,
             return Some(format!("it has no {path}`{name}`"));
         };
         let Some(have) = have else { continue };
-        let want = field_in(instance, Some(required), want);
+        let want = field_in(instance, FieldOf { key: Some(position), holder: Some(required), name, declared: want });
         if !field_assignable(have, &want) {
             return Some(format!("its {path}`{name}` is {}, not {}{}", spell_type(have), spell_type(&want), text_repair(have, &want)));
         }

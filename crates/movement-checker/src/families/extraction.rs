@@ -397,8 +397,8 @@ impl Checker<'_> {
                 _ => return None,
             },
             ExtractCallShape::Inline { declaration, .. } => {
-                let schema = self.settled_schema_of(declaration, scope);
-                shape_extract_graph(&declaration.name, &declaration.root, &declaration.name, &schema)
+                let settled = self.settled_schema_of(declaration, scope);
+                shape_extract_graph(&declaration.name, &declaration.root, &declaration.name, &settled.schema)
             }
             ExtractCallShape::Computed { .. } => return None,
         })

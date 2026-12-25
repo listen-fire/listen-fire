@@ -154,7 +154,7 @@ pub struct EdgeCan {
 
 /// A connection's own root, from its schema alone.
 pub fn connection_root(name: impl Into<String>, schema: Rc<InstanceSchema>) -> Position {
-    Position::Meta { instance: Rc::new(Instance { name: name.into(), schema, declared: None, adapter: None, address: None }) }
+    Position::Meta { instance: Rc::new(Instance { name: name.into(), schema, declared: None, adapter: None, address: None, held_from: Default::default() }) }
 }
 
 /// Each record type a connection's schema holds, by the name its module shows,

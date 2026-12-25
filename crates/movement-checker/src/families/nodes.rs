@@ -23,7 +23,7 @@ use crate::checker::Checker;
 use crate::codes;
 use crate::families::walks::WalkUse;
 use crate::scope::{Resolution, ScopeId, SymbolId, SymbolKind};
-use crate::types::declared::{declared_instance, inherit_declaration, inherit_schema, schema_maybe_absent, schema_type_of, shape_to_schema};
+use crate::types::declared::{DeclaredSchema, declared_instance, inherit_declaration, inherit_held_from, inherit_schema, schema_maybe_absent, schema_type_of, shape_to_schema};
 use crate::types::position::InstanceRef;
 
 /// A node declaration as its uses read it: the instance its schema stands
@@ -94,22 +94,43 @@ pub enum TypeNameRefusal {
     Resolution(Resolution),
 }
 
-/// The type an annotation names: as a schema writes it, and, borrowed, the
-/// instance it is read from with the key of the type that holds it, so a
-/// record field types as the record's type there, as a walked record's does.
+/// The type an annotation names: as a schema writes it, and as a value has
+/// it, a record field typed as the record's type where the borrowed type
+/// was declared, as a walked record's is.
 pub struct NamedType {
     pub schema: SchemaFieldType,
-    borrowed_from: Option<(InstanceRef, String)>,
+    ty: Ty,
+    /// The instance the records `schema` names are read in, where it names
+    /// any: a node's field typed by it holds them as read there (`HeldFrom`).
+    pub held_in: Option<InstanceRef>,
 }
 
 impl NamedType {
+    /// A primitive or a declared set of choices, which names no record.
+    fn plain(schema: SchemaFieldType) -> NamedType {
+        NamedType { ty: Ty::from_schema(&schema), schema, held_in: None }
+    }
+
     pub fn ty(&self) -> Ty {
-        match &self.borrowed_from {
-            Some((instance, holder)) => crate::types::position::field_in(instance, instance.schema.positions.get(holder), &self.schema),
-            // A primitive or a declared type, which names no record.
-            None => Ty::from_schema(&self.schema),
+        self.ty.clone()
+    }
+}
+
+/// The one instance every record `ty` holds is read in, when it holds any
+/// and they agree.
+fn held_in(ty: &Ty) -> Option<InstanceRef> {
+    fn each(ty: &Ty, found: &mut Vec<InstanceRef>) {
+        match ty {
+            Ty::HeldRecord(held) => found.extend(crate::types::position::instance_of_ref(Some(&held.position)).cloned()),
+            Ty::MaybeAbsent(of) | Ty::List { of, .. } | Ty::Branded { of, .. } => each(of, found),
+            Ty::Union(members) => members.iter().for_each(|m| each(m, found)),
+            _ => {}
         }
     }
+    let mut found = Vec::new();
+    each(ty, &mut found);
+    let first = found.first()?;
+    found.iter().all(|other| crate::types::position::same_instance(first, other)).then(|| first.clone())
 }
 
 /// An annotation that is a path (`graph.root.field`) borrows the type of a
@@ -145,7 +166,7 @@ impl Checker<'_> {
             return;
         }
         let schema = self.schema_of_shape(shape, scope);
-        self.nodes.declared.insert(id, Declared { instance: declared_instance(&shape.name, schema, id), declaration: shape.clone() });
+        self.nodes.declared.insert(id, Declared { instance: declared_instance(&shape.name, schema.into(), id), declaration: shape.clone() });
         if fresh {
             self.nodes.local.insert(id, (shape.clone(), scope));
         }
@@ -200,15 +221,16 @@ impl Checker<'_> {
             return;
         }
         let own = self.schema_of_shape(shape, scope);
-        self.adopt_inheritance(id, shape, base, own);
+        self.adopt_inheritance(id, shape, base, own.into());
     }
 
     /// X takes the whole tree: its own schema with the base's folded in.
-    fn adopt_inheritance(&mut self, symbol: SymbolId, shape: &ShapeDeclaration, base: SymbolId, own: InstanceSchema) {
+    fn adopt_inheritance(&mut self, symbol: SymbolId, shape: &ShapeDeclaration, base: SymbolId, own: DeclaredSchema) {
         let Some(base) = self.nodes.declared.get(&base).cloned() else { return };
-        let schema = inherit_schema(&own, &shape.name, &base.declaration.name, &base.instance.schema);
+        let schema = inherit_schema(&own.schema, &shape.name, &base.declaration.name, &base.instance.schema);
+        let held_from = inherit_held_from(&own.held_from, &shape.name, &base.declaration.name, &base.instance.held_from);
         let declaration = inherit_declaration(shape, &base.declaration);
-        self.nodes.declared.insert(symbol, Declared { instance: declared_instance(&shape.name, schema, symbol), declaration });
+        self.nodes.declared.insert(symbol, Declared { instance: declared_instance(&shape.name, DeclaredSchema { schema, held_from }, symbol), declaration });
     }
 
     /// `settleShape`: a node declaration at its own statement — its field
@@ -230,14 +252,14 @@ impl Checker<'_> {
             if let Some(id) = symbol
                 && let Some(declared) = self.nodes.declared.get(&id).cloned()
             {
-                let mut schema = (*declared.instance.schema).clone();
-                self.resolve_shape_field_types(&shape.root, &shape.name, &mut schema, scope);
-                self.nodes.declared.insert(id, Declared { instance: declared_instance(&shape.name, schema, id), declaration: declared.declaration });
+                let mut settled = DeclaredSchema { schema: (*declared.instance.schema).clone(), held_from: declared.instance.held_from.clone() };
+                self.resolve_shape_field_types(&shape.root, &shape.name, &mut settled, scope);
+                self.nodes.declared.insert(id, Declared { instance: declared_instance(&shape.name, settled, id), declaration: declared.declaration });
             }
             self.check_shape_descriptions(&shape.root, scope);
             return;
         }
-        let mut own = self.schema_of_shape(shape, scope);
+        let mut own: DeclaredSchema = self.schema_of_shape(shape, scope).into();
         self.resolve_shape_field_types(&shape.root, &shape.name, &mut own, scope);
         self.check_shape_descriptions(&shape.root, scope);
         let Some(base) = self.settled_base(shape, scope) else {
@@ -337,9 +359,9 @@ impl Checker<'_> {
 
     /// `resolveShapeFieldTypes`: each field's annotation resolved where the
     /// declaration is written, patching the schema.
-    fn resolve_shape_field_types(&mut self, node: &ShapeNode, key: &str, schema: &mut InstanceSchema, scope: ScopeId) {
+    fn resolve_shape_field_types(&mut self, node: &ShapeNode, key: &str, settled: &mut DeclaredSchema, scope: ScopeId) {
         let mut refusals = Vec::new();
-        self.apply_shape_field_types(node, key, schema, scope, &mut refusals);
+        self.apply_shape_field_types(node, key, settled, scope, &mut refusals);
         for (refusal, span, written) in refusals {
             match refusal {
                 TypeNameRefusal::Report(code, message) => self.report(code, message, span),
@@ -352,17 +374,24 @@ impl Checker<'_> {
     }
 
     /// `resolveShapeFieldTypes`' reading: each field's annotation resolved
-    /// into the schema, and the ones that name no type collected in order.
-    fn apply_shape_field_types(&self, node: &ShapeNode, key: &str, schema: &mut InstanceSchema, scope: ScopeId, refusals: &mut Vec<(TypeNameRefusal, Span, String)>) {
+    /// into the schema, where each record it holds is read beside it, and the
+    /// ones that name no type collected in order.
+    fn apply_shape_field_types(&self, node: &ShapeNode, key: &str, settled: &mut DeclaredSchema, scope: ScopeId, refusals: &mut Vec<(TypeNameRefusal, Span, String)>) {
         for field in &node.fields {
-            let resolved = match self.named_type(&field.type_, scope) {
-                Ok(Some(resolved)) => resolved.schema,
+            let NamedType { schema: resolved, held_in, .. } = match self.named_type(&field.type_, scope) {
+                Ok(Some(resolved)) => resolved,
                 Ok(None) => continue,
                 Err(refusal) => {
                     refusals.push((refusal, field.span, field.type_.clone()));
                     continue;
                 }
             };
+            let at = (key.to_string(), field.name.clone());
+            match held_in {
+                Some(origin) => settled.held_from.insert(at, origin),
+                None => settled.held_from.remove(&at),
+            };
+            let schema = &mut settled.schema;
             if let Some(position) = schema.positions.get_mut(key) {
                 let resolved = if field.nullable == Some(true) { schema_maybe_absent(resolved) } else { resolved };
                 position.properties.insert(field.name.clone(), resolved.clone());
@@ -373,16 +402,16 @@ impl Checker<'_> {
             }
         }
         for child in &node.children {
-            self.apply_shape_field_types(child, &format!("{key}.{}", child.name), schema, scope, refusals);
+            self.apply_shape_field_types(child, &format!("{key}.{}", child.name), settled, scope, refusals);
         }
     }
 
     /// A declaration written in place (`extract(content, node X { … })`), as
     /// its statement would settle it, for typing alone.
-    pub fn settled_schema_of(&self, shape: &ShapeDeclaration, scope: ScopeId) -> InstanceSchema {
-        let mut schema = self.schema_of_shape(shape, scope);
-        self.apply_shape_field_types(&shape.root, &shape.name, &mut schema, scope, &mut Vec::new());
-        schema
+    pub fn settled_schema_of(&self, shape: &ShapeDeclaration, scope: ScopeId) -> DeclaredSchema {
+        let mut settled = self.schema_of_shape(shape, scope).into();
+        self.apply_shape_field_types(&shape.root, &shape.name, &mut settled, scope, &mut Vec::new());
+        settled
     }
 
     /// The schema a graph symbol carries: an instance's, or a node declaration's.
@@ -426,10 +455,10 @@ impl Checker<'_> {
     pub fn named_type(&self, written: &str, scope: ScopeId) -> Result<Option<NamedType>, TypeNameRefusal> {
         if !is_borrowed_type(written) {
             if let Some(primitive) = movement_parser::catalog::helpers::parse_field_type_name(Some(written)) {
-                return Ok(Some(NamedType { schema: primitive, borrowed_from: None }));
+                return Ok(Some(NamedType::plain(primitive)));
             }
             if let Some(declared) = self.declared_schema_type_in(written, scope) {
-                return Ok(Some(NamedType { schema: declared, borrowed_from: None }));
+                return Ok(Some(NamedType::plain(declared)));
             }
             if matches!(self.scopes.resolve(scope, written), crate::scope::Resolution::Found(id) if self.scopes.symbol(id).kind == crate::scope::SymbolKind::Type) {
                 return Err(TypeNameRefusal::Report(
@@ -508,9 +537,11 @@ impl Checker<'_> {
                 None => fields.push((name, ty)),
             }
         }
-        if let Some((_, ty)) = fields.iter().find(|(n, _)| n.as_str() == field) {
-            let borrowed_from = key.clone().map(|holder| (instance.clone(), holder));
-            return Ok(Some(NamedType { schema: (*ty).clone(), borrowed_from }));
+        if let Some((name, declared)) = fields.iter().find(|(n, _)| n.as_str() == field) {
+            let holder = key.as_deref();
+            let at = crate::types::position::FieldOf { key: holder, holder: holder.and_then(|k| schema.positions.get(k)), name, declared };
+            let ty = crate::types::position::field_in(&instance, at);
+            return Ok(Some(NamedType { schema: (*declared).clone(), held_in: held_in(&ty), ty }));
         }
         let listed = if fields.is_empty() { String::new() } else { format!(" — it has: {}", fields.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ")) };
         Err(TypeNameRefusal::Report(codes::BORROW_UNKNOWN_FIELD, format!("'{graph}.{root}' has no field '{field}'{listed}")))
@@ -1026,6 +1057,19 @@ impl Required {
     fn at(&self, position: &str) -> Required {
         Required { instance: self.instance.clone(), position: position.to_string() }
     }
+
+    /// The type the node declares `name` as, a record it holds typed as a
+    /// walked record's is (`field_in`).
+    fn field(&self, name: &str) -> Option<Ty> {
+        declared_field(&self.instance, &self.position, name)
+    }
+}
+
+/// A declared node's field `name` at `position`, typed by `field_in`.
+fn declared_field(instance: &InstanceRef, position: &str, name: &str) -> Option<Ty> {
+    let holder = instance.schema.positions.get(position)?;
+    let declared = holder.properties.get(name)?;
+    Some(crate::types::position::field_in(instance, crate::types::position::FieldOf { key: Some(position), holder: Some(holder), name, declared }))
 }
 
 /// `copyPlanOf`: what a spread copies into the declared node at `position`
@@ -1060,7 +1104,7 @@ fn declared_local_graph(instance: &InstanceRef, position: &str) -> LocalNode {
             LocalEdge { schema: local_edge_schema(name, edge.sequenced), target: target.map(run_built_landing), structural, deferred: false, references: false },
         );
     }
-    let reads = declared.map(|d| d.properties.iter().map(|(k, v)| (k.clone(), Some(Ty::from_schema(v)))).collect()).unwrap_or_default();
+    let reads = declared.map(|d| d.properties.keys().map(|name| (name.clone(), declared_field(instance, position, name))).collect()).unwrap_or_default();
     LocalNode { label: format!("a {} graph", describe_shape_node(position)), reads, edges: Some(edges), run_built: None, extracted: None }
 }
 
@@ -1237,9 +1281,9 @@ impl Checker<'_> {
         let Some(declared) = required.declared() else { return };
         let missing: Vec<(String, Ty)> = declared
             .properties
-            .iter()
-            .filter(|(name, _)| !reads.contains_key(*name))
-            .map(|(name, want)| (name.clone(), Ty::from_schema(want)))
+            .keys()
+            .filter(|name| !reads.contains_key(*name))
+            .filter_map(|name| Some((name.clone(), required.field(name)?)))
             .filter(|(_, want)| !is_maybe_absent(Some(want)))
             .collect();
         for (name, want) in missing {
@@ -1257,8 +1301,10 @@ impl Checker<'_> {
 
     /// `checkGraphField`: a field written in a body that has to satisfy `required`.
     fn check_graph_field(&mut self, name: &str, have: Option<&Ty>, required: &Required, span: Span, via: Option<&str>) {
-        let Some(declared) = required.declared() else { return };
-        let Some(want) = declared.properties.get(name).map(Ty::from_schema) else {
+        if required.declared().is_none() {
+            return;
+        }
+        let Some(want) = required.field(name) else {
             self.report_graph_unknown(name, required, span, false);
             return;
         };

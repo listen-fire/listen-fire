@@ -2619,12 +2619,15 @@ fn unselected_message(instance: &str, type_name: &str, members: &[String], edge:
 /// named position.
 fn holds_record(record: &Position, property: &str) -> bool {
     use movement_parser::catalog::types::{Composite, FieldType};
-    // A landing of a node this run built holds what the type it lands on declares.
+    // A landing of a node this run built holds what the type it lands on
+    // declares; a node the run builds otherwise (`graph<N> { … }`) holds a
+    // record where its field is typed as one, by its declaration's field
+    // (`field_in`) or by the record read into it.
     let record = match record {
         Position::MaybeEmpty(of) => of,
         Position::Local(local) => match local.run_built.as_deref() {
             Some(built) => built,
-            None => return false,
+            None => return matches!(local.reads.get(property), Some(Some(ty)) if matches!(strip_absent(ty), Ty::HeldRecord(_))),
         },
         other => other,
     };

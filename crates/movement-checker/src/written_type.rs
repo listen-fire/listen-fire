@@ -413,7 +413,7 @@ mod tests {
         use crate::types::position::{HandlePosition, Instance, Position, UnionPosition, WriteLanding};
 
         let schema = || Rc::new(serde_json::from_value(json!({ "positions": {}, "collections": {}, "writableRoots": {} })).unwrap());
-        let instance = |declared: Option<SymbolId>| Rc::new(Instance { name: "x".into(), schema: schema(), declared, adapter: None, address: None });
+        let instance = |declared: Option<SymbolId>| Rc::new(Instance { name: "x".into(), schema: schema(), declared, adapter: None, address: None, held_from: Default::default() });
         let union = |declared| {
             Position::Union(UnionPosition {
                 instance: instance(declared),

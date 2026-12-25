@@ -740,7 +740,14 @@ pub(crate) fn as_the_engine_addresses(position: &Position, catalog: &CatalogSnap
             return instance.clone();
         }
         let address = args.map(|args| SystemAddress { args, credential, ..address.clone() });
-        std::rc::Rc::new(Instance { name: instance.name.clone(), schema: instance.schema.clone(), declared: instance.declared, adapter: instance.adapter.clone(), address })
+        std::rc::Rc::new(Instance {
+            name: instance.name.clone(),
+            schema: instance.schema.clone(),
+            declared: instance.declared,
+            adapter: instance.adapter.clone(),
+            address,
+            held_from: instance.held_from.clone(),
+        })
     };
     match position {
         Position::Meta { instance } => Position::Meta { instance: rebuilt(instance) },

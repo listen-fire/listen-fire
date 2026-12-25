@@ -34,7 +34,18 @@ pub struct Instance {
     /// `None` when an argument is not a literal: the construction is then a
     /// system of its own.
     pub address: Option<SystemAddress>,
+    /// Empty but for a node declaration's own whose field borrows a record
+    /// field's type.
+    pub held_from: HeldFrom,
 }
+
+/// Where a node declaration's field that borrows a record field's type
+/// (`V: <c-[:Deal]->.Value>`) reads the record it holds, by the key of the
+/// node's type and the field's name: the instance the borrowed type was
+/// declared in, as TypeScript reads a type reference where it was written.
+/// A held record is that instance with its position, so it is never copied
+/// into the node, where two systems' types of one key would clash.
+pub type HeldFrom = BTreeMap<(String, String), InstanceRef>;
 
 /// `SystemAddress`: a constructed system's identity — its adapter, its
 /// credential and the values of its literal arguments (by name, sorted; each
@@ -1003,7 +1014,10 @@ pub fn lookup_property_type(position: Option<&Position>, property: &str) -> Opti
     match position? {
         Position::Position(p) => {
             let holder = p.instance.schema.positions.get(&p.position)?;
-            let declared = holder.properties.get(property).map(|t| field_in(&p.instance, Some(holder), t));
+            let declared = holder
+                .properties
+                .get(property)
+                .map(|declared| field_in(&p.instance, FieldOf { key: Some(&p.position), holder: Some(holder), name: property, declared }));
             let typed = match (declared, write_typed_field(p.write_typed.as_ref(), property)) {
                 (Some(declared), Some(written)) if is_maybe_absent(Some(&declared)) => maybe_absent(written.clone()),
                 (_, Some(written)) => written.clone(),
@@ -1024,13 +1038,19 @@ pub fn lookup_property_type(position: Option<&Position>, property: &str) -> Opti
                 return Some(from_shape.clone());
             }
             let holder = position_schema_of_ref(handle)?;
-            holder.properties.get(property).map(|t| field_in(&h.instance, Some(&holder), t))
+            holder
+                .properties
+                .get(property)
+                .map(|declared| field_in(&h.instance, FieldOf { key: h.position.as_deref(), holder: Some(&holder), name: property, declared }))
         }
         Position::Union(u) => {
             let types: Vec<Ty> = u
                 .variants
                 .iter()
-                .filter_map(|v| u.instance.schema.positions.get(v).and_then(|p| p.properties.get(property)).map(|t| field_in(&u.instance, None, t)))
+                .filter_map(|v| {
+                    let declared = u.instance.schema.positions.get(v)?.properties.get(property)?;
+                    Some(field_in(&u.instance, FieldOf { key: Some(v), holder: None, name: property, declared }))
+                })
                 .collect();
             if types.len() != u.variants.len() || types.is_empty() {
                 return None;
@@ -1048,12 +1068,24 @@ pub fn lookup_property_type(position: Option<&Position>, property: &str) -> Opti
     }
 }
 
+/// A field `field_in` types: its name and declared type, the key of the type
+/// that declares it, and that type's schema where a read off it has one.
+#[derive(Clone, Copy)]
+pub(crate) struct FieldOf<'a> {
+    pub key: Option<&'a str>,
+    pub holder: Option<&'a PositionSchema>,
+    pub name: &'a str,
+    pub declared: &'a movement_parser::catalog::types::FieldType,
+}
+
 /// A field's declared type, a record it holds typed by its position in the
-/// same instance; the live record is the one edge of `holder` landing on
-/// that position.
-pub(crate) fn field_in(instance: &InstanceRef, holder: Option<&PositionSchema>, declared: &movement_parser::catalog::types::FieldType) -> Ty {
-    Ty::from_schema_in(declared, &|name| {
-        let position = position_ref_in(instance, name)?;
+/// instance it was declared in (`held_origin`); the live record is the one
+/// edge of `holder` landing on that position.
+pub(crate) fn field_in(instance: &InstanceRef, field: FieldOf<'_>) -> Ty {
+    let origin = held_origin(instance, field.key, field.name);
+    let holder = field.holder.filter(|_| Rc::ptr_eq(origin, instance));
+    Ty::from_schema_in(field.declared, &|name| {
+        let position = position_ref_in(origin, name)?;
         let mut landing = holder.into_iter().flat_map(|h| h.edges.iter()).filter(|(_, edge)| edge.target == name).map(|(edge, _)| edge.clone());
         let live_edge = match (landing.next(), landing.next()) {
             (Some(one), None) => Some(one),
@@ -1063,12 +1095,19 @@ pub(crate) fn field_in(instance: &InstanceRef, holder: Option<&PositionSchema>, 
     })
 }
 
+/// The instance the records a field of the type keyed `key` holds are read
+/// in: where its borrowed type was declared (`HeldFrom`), else its own.
+pub(crate) fn held_origin<'i>(instance: &'i InstanceRef, key: Option<&str>, field: &str) -> &'i InstanceRef {
+    key.and_then(|key| instance.held_from.get(&(key.to_string(), field.to_string()))).unwrap_or(instance)
+}
+
 /// `fields`, each typed in `instance` as a field of the type keyed `holder`
 /// is (`field_in`): a record field as the record's type, read back off a
 /// written record as off a walked one.
 pub(crate) fn fields_typed_in(instance: &InstanceRef, holder: &str, fields: &JsMap<movement_parser::catalog::types::FieldType>) -> IndexMap<String, Ty> {
+    let key = Some(holder);
     let holder = instance.schema.positions.get(holder);
-    fields.iter().map(|(name, declared)| (name.clone(), field_in(instance, holder, declared))).collect()
+    fields.iter().map(|(name, declared)| (name.clone(), field_in(instance, FieldOf { key, holder, name, declared }))).collect()
 }
 
 /// The name a position's schema knows it by, when it has one.

@@ -408,4 +408,40 @@ fn a_local_node_s_borrowed_record_field_refuses_a_number() {
 fn a_local_node_s_borrowed_record_field_takes_a_money_and_reads_it_as_one() {
     let none: Vec<String> = Vec::new();
     assert_eq!(codes_beside_a_local_node("  g = graph<N> { V: deal.Value }\n  n: <number> = g.V.amount"), none);
+    assert_eq!(codes_beside_a_local_node("  b = node { V: deal.Value }\n  n: <number> = b.V.amount"), none, "a node built with the record holds it as the graph does");
+    assert!(!codes_beside_a_local_node("  g = graph<N> { V: deal.Value }\n  x = g.V.nonexistent").is_empty());
+}
+
+/// A field the graph leaves out is named with the record's type, not as data.
+#[test]
+fn a_local_node_s_missing_record_field_is_named_by_its_type() {
+    let catalog = holder(r#"{"kind":"record","position":{"kind":"position","position":"tblMoney"}}"#, MONEY_TYPE, "{}", r#"{"Name":"text"}"#).unwrap();
+    let source = "import { crm } from adapters\nc = connect crm\nnode N {\n  V: <c-[:Deal]->.Value>\n}\nfunction m() {\n  g = graph<N> {}\n}\n";
+    let found: Vec<Diagnostic> = check_source(source, &catalog, options()).unwrap().into_iter().filter(|d| d.severity.is_none()).collect();
+    assert_eq!(found.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_GRAPH_FIELD_MISSING"], "{found:#?}");
+    assert!(found[0].message.contains("`V` (money)"), "{}", found[0].message);
+}
+
+/// Two systems that each hold a type keyed `tblMoney`, one whose `amount`
+/// is a number and one whose is text: a node whose fields borrow each one's
+/// `Value` holds each field to its own system's type.
+#[test]
+fn a_local_node_holds_each_borrowed_record_to_its_own_system_s_type() {
+    let adapter = |amount: &str| {
+        format!(
+            r#"{{"canFire":true,"constructionArgs":[],"schemas":{{"":{{"positions":{{"tblDeal":{{"displayName":"Deal","properties":{{"Value":{{"kind":"record","position":{{"kind":"position","position":"tblMoney"}}}}}},"edges":{{}}}},"tblMoney":{{"displayName":"money","properties":{{"amount":"{amount}"}},"edges":{{}}}}}},"collections":{{"Deals":{{"target":"tblDeal"}}}},"writableRoots":{{}}}}}}}}"#
+        )
+    };
+    let json = format!(r#"{{"adapters":{{"crm":{},"ledger":{}}},"credentials":{{}},"plugins":{{}}}}"#, adapter("number"), adapter("text"));
+    let catalog = CatalogSnapshot::load(&json).unwrap_or_else(|e| panic!("{e:?}\n{json}"));
+    let codes = |body: &str| -> Vec<String> {
+        let source = format!(
+            "import {{ crm, ledger }} from adapters\nc = connect crm\ne = connect ledger\nnode N {{\n  V: <c-[:Deal]->.Value>\n  W: <e-[:Deal]->.Value>\n}}\nfunction m(deal: <c-[:Deals]->>, other: <e-[:Deals]->>) {{\n{body}\n}}\n"
+        );
+        check_source(&source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
+    };
+    let none: Vec<String> = Vec::new();
+    assert_eq!(codes("  g = graph<N> { V: deal.Value, W: other.Value }\n  n: <number> = g.V.amount\n  t: <text> = g.W.amount"), none);
+    assert_eq!(codes("  g = graph<N> { V: other.Value, W: deal.Value }"), ["MOV_GRAPH_FIELD_TYPE", "MOV_GRAPH_FIELD_TYPE"]);
+    assert_eq!(codes("  g = graph<N> { V: deal.Value, W: deal.Value }"), ["MOV_GRAPH_FIELD_TYPE"]);
 }
