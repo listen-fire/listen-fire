@@ -449,6 +449,30 @@ fn a_local_node_holds_each_borrowed_record_to_its_own_system_s_type() {
     assert_eq!(codes("  g = graph<N> { V: deal.Value, W: deal.Value }"), ["MOV_GRAPH_FIELD_TYPE"]);
 }
 
+/// A record field's record fits a field that asks for one of its shape
+/// wherever the asking type was written, as TypeScript relates two object
+/// types: a `money` of one system fits a node field borrowed from another
+/// system's `money` of the same members, and still not one whose `amount`
+/// is text.
+#[test]
+fn a_held_record_fits_a_field_asking_for_its_shape_whichever_system_the_type_was_written_on() {
+    let adapter = |amount: &str| {
+        format!(
+            r#"{{"canFire":true,"constructionArgs":[],"schemas":{{"":{{"positions":{{"tblDeal":{{"displayName":"Deal","properties":{{"Value":{{"kind":"record","position":{{"kind":"position","position":"tblMoney"}}}}}},"edges":{{}}}},"tblMoney":{{"displayName":"money","properties":{{"amount":"{amount}"}},"edges":{{}}}}}},"collections":{{"Deals":{{"target":"tblDeal"}}}},"writableRoots":{{}}}}}}}}"#
+        )
+    };
+    let json = format!(r#"{{"adapters":{{"crm":{},"ledger":{},"books":{}}},"credentials":{{}},"plugins":{{}}}}"#, adapter("number"), adapter("number"), adapter("text"));
+    let catalog = CatalogSnapshot::load(&json).unwrap_or_else(|e| panic!("{e:?}\n{json}"));
+    let codes = |body: &str| -> Vec<String> {
+        let source = format!(
+            "import {{ crm, ledger, books }} from adapters\nc = connect crm\ne = connect ledger\nb = connect books\nnode N {{\n  V: <c-[:Deal]->.Value>\n}}\nfunction m(other: <e-[:Deals]->>, worded: <b-[:Deals]->>) {{\n{body}\n}}\n"
+        );
+        check_source(&source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
+    };
+    assert_eq!(codes("  g = graph<N> { V: other.Value }\n  n: <number> = g.V.amount"), Vec::<String>::new());
+    assert_eq!(codes("  g = graph<N> { V: worded.Value }"), ["MOV_GRAPH_FIELD_TYPE"]);
+}
+
 /// The codes of a listen whose stated payload `P` has the field `V` of type
 /// `payload_v`, firing a function over `N`, whose `V` borrows a deal's
 /// `Value`; `hooks` lands a body its module never describes.
@@ -471,4 +495,41 @@ fn listen_codes(payload_v: &str) -> Vec<String> {
 fn a_listen_s_payload_is_held_to_a_node_field_that_borrows_a_record_field() {
     assert_eq!(listen_codes("<text>"), ["MOV_LISTEN_SHAPE_MISMATCH"]);
     assert_eq!(listen_codes("<c-[:Deal]->.Value>"), Vec::<String>::new());
+}
+
+/// The codes `source` gets against the deal's catalog (written as a root)
+/// with `adapters`, more adapters, and `top`, more of the catalog's top
+/// level (each ending in a comma).
+fn codes_beside(adapters: &str, top: &str, source: &str) -> Vec<String> {
+    let shape = format!(r#""writableRoots":{{"Deal":{{"fields":{FIELDS},"requiredFields":["Name"],"resultShape":{{"externalId":"text"}}}}}}"#);
+    let json = CATALOG.replacen(r#"{"adapters":{"#, &format!(r#"{{{top}"adapters":{{{adapters}"#), 1).replace("WRITES", &shape).replace("MONEY", MONEY).replace("CURRENCY", "\"text\"");
+    let catalog = CatalogSnapshot::load(&json).unwrap_or_else(|e| panic!("{e:?}\n{json}"));
+    check_source(source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
+}
+
+/// A node an extraction is shaped by, whose field borrows a deal's `Value`:
+/// the extracted record's field is the record, so it reads as one and writes
+/// back into a deal's `Value`, as the deal's own `Value` does; a number is
+/// still not one.
+#[test]
+fn an_extraction_s_node_field_that_borrows_a_record_field_is_the_record() {
+    let program = |body: &str| {
+        format!("import {{ crm }} from adapters\nc = connect crm\nnode N: \"a deal's value\" {{\n  Value: <c-[:Deal]->.Value> \"its value\"\n}}\nfunction m(deal: <c-[:Deal]->>) {{\n  r = only(extract([deal.Name], N))\n{body}\n}}\n")
+    };
+    let models = r#""models":["claude-opus-5"],"#;
+    assert_eq!(codes_beside("", models, &program("  n: <number | null> = r?.Value?.amount\n  write deal { Value: r?.Value ?? deal.Value }")), Vec::<String>::new());
+    assert_eq!(codes_beside("", models, &program("  n: <text | null> = r?.Value?.amount")), ["MOV_TYPE_ANNOTATION_MISMATCH"]);
+}
+
+/// A write's answer typed by a node whose field borrows a deal's `Value`:
+/// the answer's field is the record, read and written back as the deal's
+/// own `Value` is.
+#[test]
+fn an_answer_s_node_field_that_borrows_a_record_field_is_the_record() {
+    let forms = r#""forms":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{"Submission":{"properties":{"Id":"text"},"edges":{}}},"collections":{"Forms":{"target":"Form"}},"writableRoots":{"Form":{"fields":{"Title":"text","Fields":"json"},"requiredFields":["Title","Fields"],"resultShape":{"externalId":"text","Url":"text"},"edges":{"Submissions":{"target":"Submission","readable":false,"listenable":true,"identity":"Id","answerShapeFrom":"Fields"}}}}}}},"#;
+    let program = |body: &str| {
+        format!("import {{ crm, forms as forms_module }} from adapters\nc = connect crm\nforms = connect forms_module\nnode Answer {{\n  Value: <c-[:Deal]->.Value>\n}}\nfunction m(deal: <c-[:Deal]->>) {{\n  f = write forms-[:Forms]-> {{ Title: \"How much?\", Fields: Answer }}\n  s = await f-[:Submissions]->\n{body}\n}}\n")
+    };
+    assert_eq!(codes_beside(forms, "", &program("  n: <number> = s.Value.amount\n  write deal { Value: s.Value }")), Vec::<String>::new());
+    assert_eq!(codes_beside(forms, "", &program("  n: <text> = s.Value.amount")), ["MOV_TYPE_ANNOTATION_MISMATCH"]);
 }
