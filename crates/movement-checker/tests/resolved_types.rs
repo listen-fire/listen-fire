@@ -68,3 +68,22 @@ fn each_node_field_and_type_argument_carries_the_type_the_check_resolved_it_to()
     expected.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.to_string().cmp(&b.1.to_string())));
     assert_eq!(found, expected);
 }
+
+/// A root file and a library that each declare a node at the same lines and
+/// columns: each node's field carries its stamp (the run takes a field's type
+/// from it), the library's under its file.
+#[test]
+fn nodes_two_files_declare_at_the_same_position_both_carry_their_field_stamps() {
+    let lib = "type Kind = <\"a\" | \"b\">\ntype Other = <text>\nexport node Notes { Kind: <Kind> }\n";
+    let root = "type Kind = <\"a\" | \"b\">\nimport { Notes } from \"lib\"\nexport node Found { Kind: <Kind> }\n";
+    let catalog: CatalogSnapshot = serde_json::from_value(json!({ "adapters": {}, "credentials": {}, "plugins": {}, "files": { "lib": { "source": lib } } })).unwrap();
+    let program = movement_parser::stmt::parse_program(&form_of_text(root), false).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let answer = check_answer(&program, &catalog, options);
+    let errors: Vec<&str> = answer.diagnostics.iter().filter(|d| d.is_error()).map(|d| d.message.as_str()).collect();
+    assert!(errors.is_empty(), "{errors:#?}");
+    let choice = json!({ "kind": "enum", "options": ["a", "b"] });
+    let mut files: Vec<Option<String>> = answer.stamps.iter().filter(|s| s.get("resolvedType") == Some(&choice)).map(|s| s.get("file").and_then(|f| f.as_str()).map(str::to_string)).collect();
+    files.sort();
+    assert_eq!(files, [None, Some("lib".to_string())], "{:#?}", answer.stamps);
+}
