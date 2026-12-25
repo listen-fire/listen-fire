@@ -905,19 +905,15 @@ impl Checker<'_> {
         (self.declared_edge_address(type_, scope), false)
     }
 
-    /// `declaredEdgeAddress`: the hop chain of a declared edge's address, walked.
+    /// `declaredEdgeAddress`: the hop chain of a declared edge's address,
+    /// walked. The address is a written type, refused by the one method;
+    /// what it lands on is then read without saying it again.
     fn declared_edge_address(&mut self, type_: &TypeRef, scope: ScopeId) -> Option<Position> {
-        let id = self.resolve_name(&type_.graph, type_.span, scope)?;
-        let symbol = self.scopes.symbol(id);
-        if symbol.kind == SymbolKind::Adapter {
+        let id = self.report_written_type(&movement_parser::ast::ParamTypeRef::Name(type_.clone()), scope)?;
+        if self.scopes.symbol(id).kind == SymbolKind::Adapter {
             return None;
         }
-        if let Some(hops) = &type_.hops_raw {
-            self.report_meta_hops_in_type_ref(hops, type_.span);
-        }
-        let (landed, diagnostics) = self.walked_type(&crate::binding_types::WrittenWalk::of(type_), scope);
-        self.push_typed(diagnostics);
-        landed
+        self.walked_type(&crate::binding_types::WrittenWalk::of(type_), scope).0
     }
 
     /// `mergeLandings`: the one landing type a plural synthesised edge exposes
