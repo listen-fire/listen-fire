@@ -1067,6 +1067,10 @@ impl<'c> Checker<'c> {
                     self.check_expr_slot(&ExprSlot::plain(subject_raw.clone(), slot.span), scope);
                 }
                 self.resolve_name(&type_.graph, slot.span, scope);
+                // Refused where it is written, the alias names no type to test.
+                if self.names_refused_alias(&type_.graph, scope) {
+                    return;
+                }
                 match self.is_type_written_in_place(type_, scope) {
                     Ok(tested) => self.check_is_test(subject_raw, &tested, slot.span, scope, narrow_into),
                     Err(refusal) => self.report(crate::codes::UNKNOWN_TYPE_NAME, refusal, slot.span),
@@ -1237,10 +1241,12 @@ impl<'c> Checker<'c> {
             },
             _ => self.check_param_type(written, scope),
         };
-        if let (ParamTypeRef::Name(reference), false) = (written, crate::families::systems::is_value_param_type(self, written, scope)) {
-            self.check_param_source(reference, graph);
-        }
-        WrittenType { graph, ..self.report_param_position(written, scope, used) }
+        let adapter = match (written, crate::families::systems::is_value_param_type(self, written, scope)) {
+            (ParamTypeRef::Name(reference), false) => self.check_param_source(reference, graph),
+            _ => false,
+        };
+        let found = self.report_param_position(written, scope, used);
+        WrittenType { graph, refused: found.refused || adapter, ..found }
     }
 
     /// A parameter's type: a graph's name resolves; a value type names nothing.

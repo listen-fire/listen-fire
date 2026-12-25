@@ -2205,9 +2205,9 @@ impl crate::checker::Checker<'_> {
         let Resolution::Found(id) = self.scopes.resolve(scope, &reference.graph) else { return None };
         let mut unsaid = Unsaid::default();
         let symbol = self.scopes.symbol(id);
-        // Refused by the adapter step (`check_param_source`).
+        // Refused by the adapter step, which says why (`check_param_source`).
         if symbol.kind == crate::scope::SymbolKind::Adapter {
-            return Some(KeptAddress { landed: None, refused: false, unsaid: Some(unsaid) });
+            return Some(unsaid.refused());
         }
         if symbol.kind == crate::scope::SymbolKind::Shape {
             let graph = &reference.graph;
@@ -2753,7 +2753,7 @@ impl crate::checker::Checker<'_> {
         };
         let found = self.report_written_type(&movement_parser::ast::ParamTypeRef::Name(written), scope, &WalkUse::Test { subject });
         let Some(graph_id) = found.graph else { return };
-        if found.refused || self.scopes.symbol(graph_id).kind == crate::scope::SymbolKind::Adapter {
+        if found.refused {
             return;
         }
         if self.scopes.symbol(graph_id).kind == crate::scope::SymbolKind::Shape {

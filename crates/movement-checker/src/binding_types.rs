@@ -646,6 +646,28 @@ impl Checker<'_> {
         self.is_type_written_in_place(type_, scope).map(|written| self.is_type_by_key(written, scope))
     }
 
+    /// Whether `name` is an alias that comes, alias by alias, to an address
+    /// refused where it is written: it names no type, as TypeScript's alias
+    /// of an error names none, so nothing more is said of its use.
+    pub(crate) fn names_refused_alias(&self, name: &str, scope: ScopeId) -> bool {
+        let mut seen = HashSet::new();
+        let (mut name, mut scope) = (name.to_string(), scope);
+        loop {
+            let Resolution::Found(id) = self.scopes.resolve(scope, &name) else { return false };
+            if self.scopes.symbol(id).kind != SymbolKind::Type || !seen.insert(id) {
+                return false;
+            }
+            let Some((ParamTypeRef::Name(next), declared_in)) = self.aliases.get(&id) else { return false };
+            if next.hops_raw.is_some() {
+                return self.kept_address(next, *declared_in, true).refused;
+            }
+            if next.position.is_some() {
+                return false;
+            }
+            (name, scope) = (next.graph.clone(), *declared_in);
+        }
+    }
+
     /// `is_type_in_place` with its type name as written, for the one check
     /// that reads the name (`check_is_test`): a key read again as a name
     /// could stand for another type.

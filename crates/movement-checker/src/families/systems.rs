@@ -405,11 +405,11 @@ impl Checker<'_> {
 
     /// A movement parameter typed against an adapter rather than an instance
     /// (the parameter loop of `checkMovement`). `graph` is what the type's
-    /// name resolved to.
-    pub fn check_param_source(&mut self, type_: &TypeRef, graph: Option<SymbolId>) {
-        let Some(symbol) = graph.map(|id| self.scopes.symbol(id)) else { return };
+    /// name resolved to. Whether it refused the type.
+    pub fn check_param_source(&mut self, type_: &TypeRef, graph: Option<SymbolId>) -> bool {
+        let Some(symbol) = graph.map(|id| self.scopes.symbol(id)) else { return false };
         if symbol.kind != SymbolKind::Adapter {
-            return;
+            return false;
         }
         let adapter = symbol.imported_name.clone().unwrap_or_else(|| symbol.name.clone());
         let position = type_.position.clone().unwrap_or_else(|| if adapter == "cron" { "tick".into() } else { "invocation".into() });
@@ -419,6 +419,7 @@ impl Checker<'_> {
             self.construction_call(&adapter)
         );
         self.report(codes::ADAPTER_NOT_CONSTRUCTED, message, type_.span);
+        true
     }
 
     /// A bare adapter as a path's root (`checkPathHead`).
