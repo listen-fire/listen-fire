@@ -28,6 +28,7 @@ fn key_of(hop: &str) -> String {
 fn catalog() -> CatalogSnapshot {
     let schema = json!({
         "positions": {
+            "Workspace": { "properties": { "Name": "text" }, "edges": { "Bases": { "target": "Base" } } },
             "Base": { "properties": { "Name": "text" }, "edges": {} },
             "Base \"Pipeline Tracker\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblA" } } },
             "Base \"Ops\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblB" } } },
@@ -38,7 +39,7 @@ fn catalog() -> CatalogSnapshot {
             "tblCo": { "properties": { "Name": "text", "Tier": "text" }, "edges": { "Deals": { "target": "tblA" } }, "displayName": "Companies" }
         },
         "unions": { "Party": ["tblP", "tblC"] },
-        "collections": { "Bases": { "target": "Base" }, "People": { "target": "tblP" }, "Companies": { "target": "tblCo" } },
+        "collections": { "Workspaces": { "target": "Workspace" }, "Bases": { "target": "Base" },"People": { "target": "tblP" }, "Companies": { "target": "tblCo" } },
         "refinements": {
             key_of("-[b:Bases WHERE b.Name == \"Ops\"]->"): "Base \"Ops\"",
             key_of("-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->"): "Base \"Pipeline Tracker\""
@@ -142,4 +143,34 @@ fn a_last_hop_s_where_that_reads_an_earlier_hop_is_refused_since_the_record_alon
     assert_eq!(lines.len(), 1, "{lines:?}");
     let (accepted, _) = refused_test(OPS_ROWS, "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[k:Deals WHERE k.Amount == \"5\"]->");
     assert_eq!(accepted, Vec::<String>::new(), "a last hop's WHERE of its own record's fields stays");
+}
+
+const OPS_BASE: &str = "pipeline-[:Workspaces]->-[b:Bases WHERE b.Name == \"Ops\"]->";
+const READ_DEALS: &str = "x-[d:Deals]-> {\n        y = 1\n      }";
+
+fn base_test(inside: &str, outside: &str) -> String {
+    format!(
+        "function go() {{\n  pipeline-[:Workspaces]->-[x:Bases]-> {{\n    if (x is <{OPS_BASE}>) {{\n      {inside}\n    }}\n    {outside}\n  }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_walk_whose_last_hop_selects_a_member_is_keyed_by_the_type_that_hop_s_records_carry() {
+    let (found, keyed) = checked(&base_test("z = 1", ""));
+    assert_eq!(errors(&found), Vec::<String>::new());
+    assert_eq!(keyed.len(), 1, "{keyed:#?}");
+    let hops = OPS_BASE.strip_prefix("pipeline").unwrap();
+    assert_eq!(keyed[0].1, json!([{ "type": walked(hops), "keys": ["Base"] }]), "a base's record carries `Base`, not the selection's own position");
+}
+
+/// What the arm knows is not what the run is handed. A base `x` that is
+/// tested is no narrower inside the arm than outside it, before and after
+/// the key handed to the run changed: the selected base's own edge is not
+/// there in either.
+#[test]
+fn the_arm_of_a_walk_whose_last_hop_selects_a_member_is_typed_as_it_was() {
+    let (inside, _) = checked(&base_test(READ_DEALS, ""));
+    let (outside, _) = checked(&base_test("z = 1", READ_DEALS));
+    assert_eq!(errors(&inside), ["MOV_TRAVERSE_UNKNOWN_EDGE Base has no edge 'Deals'"]);
+    assert_eq!(errors(&inside), errors(&outside));
 }
