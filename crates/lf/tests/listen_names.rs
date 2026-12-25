@@ -267,6 +267,16 @@ fn a_lone_listen_through_one_of_two_types_showing_one_name_keeps_the_name_0_18_1
     assert_eq!(Project::new("two-deals", Some(port), ("c-[d:Deals]->", "c-[:Deals]->")).names(), ["listen:m:f:9bf38e1f"]);
 }
 
+/// A listen over a union whose members' ids sort otherwise than the names
+/// they show (`grpTeam` shows `Team`, `tblPerson` shows `Person`), off a hop
+/// the host resolves.
+const OWNERS: (&str, &str) = ("c-[x:Companies]->-[o:Owners WHERE o.Name == \"Acme\"]->-[d:Deals]->", "c-[:Leads]-> | c-[:Pitches]->");
+
+#[test]
+fn a_listen_over_a_union_whose_ids_sort_otherwise_than_its_names_keeps_the_name_0_18_1_gave_it() {
+    assert_eq!(kept_under("owners", Some(Sheets::Labelled), OWNERS), ["listen:m:f:baab49bd"]);
+}
+
 #[test]
 fn a_listen_on_a_plain_type_keeps_the_name_0_18_1_gave_it() {
     assert_eq!(kept_under("plain", Some(Sheets::Labelled), ("c-[d:Deals]->", "c-[:Deals]->")), ["listen:m:f:9bf38e1f"]);
