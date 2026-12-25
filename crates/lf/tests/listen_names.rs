@@ -6,7 +6,8 @@
 //! release's own tree), run on this file's own projects with `LF_BIN=<the
 //! 0.18.1 tool> cargo test --test listen_names`: the failing assertion
 //! printed the name its state file kept, and with the literals in place the
-//! same command passes. Without `LF_BIN` the test runs the tool this crate
+//! same command passes, but for the one test that says it is this crate's
+//! own tool's alone. Without `LF_BIN` the test runs the tool this crate
 //! builds. A narrowed member's listen is one listen whether or not its
 //! members carry type ids of their own, so it has one name.
 //!
@@ -242,6 +243,13 @@ impl Project {
         assert!(!names.is_empty(), "nothing kept under a listen's name: {said}");
         names.into_iter().collect()
     }
+
+    /// What each member of the listen's union watches, in the order its
+    /// state keeps them.
+    fn members(&self) -> Vec<String> {
+        let db = rusqlite::Connection::open(self.0.join(".lf/state.db")).unwrap();
+        db.prepare("select json_extract(state, '$.members') from listen_state").unwrap().query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+    }
 }
 
 impl Drop for Project {
@@ -275,6 +283,21 @@ const OWNERS: (&str, &str) = ("c-[x:Companies]->-[o:Owners WHERE o.Name == \"Acm
 #[test]
 fn a_listen_over_a_union_whose_ids_sort_otherwise_than_its_names_keeps_the_name_0_18_1_gave_it() {
     assert_eq!(kept_under("owners", Some(Sheets::Labelled), OWNERS), ["listen:m:f:baab49bd"]);
+}
+
+/// Each member's heads are kept by the member's place in the union, and
+/// read back by it: 0.18.1 placed the members by the names they show,
+/// Person before Team, and kept `[{"heads":["p1"]},{"heads":["g1"]}]` (its
+/// tool printed that for this listen with the module stamping each record
+/// by the name it shows, the only stamp 0.18.1 matches to a member). This
+/// module stamps by id, as one released for 0.18.2 does, which 0.18.1
+/// matches to no member: this test is this crate's own tool's alone.
+#[test]
+fn a_listen_over_a_union_whose_ids_sort_otherwise_keeps_each_members_heads_in_0_18_1_s_place() {
+    assert!(std::env::var("LF_BIN").is_err(), "0.18.1 matches no record this module stamps by id to a member");
+    let project = Project::new("owners-order", Some(serve(Shape { sheets: Sheets::Labelled, deals: Deals::One })), OWNERS);
+    project.names();
+    assert_eq!(project.members(), [r#"[{"heads":["p1"]},{"heads":["g1"]}]"#]);
 }
 
 #[test]
