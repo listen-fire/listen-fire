@@ -391,6 +391,13 @@ fn a_listen_s_landing_written_as_a_walk_is_refused_by_the_parser() {
     assert!(refusal.starts_with("A type address ('<pipeline-[:…]->>') doesn't fit here"), "{refusal}");
 }
 
+/// A write's explicit type is a name: no walk is written there.
+#[test]
+fn a_write_s_explicit_type_written_as_a_walk_is_refused_by_the_parser() {
+    let refusal = refused_to_parse("function go() {\n  write pipeline-[:Bases]-><pipeline-[:Bases]->-[:Deals]->> { Name: \"x\" }\n}\n");
+    assert!(refusal.starts_with("A type address ('<pipeline-[:…]->>') doesn't fit here"), "{refusal}");
+}
+
 /// One code per diagnostic, sorted, so two lists compare as multisets: a
 /// refusal reported twice is not the refusal reported once.
 fn sorted_codes(found: &[Diagnostic]) -> Vec<String> {
