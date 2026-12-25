@@ -2416,6 +2416,14 @@ impl crate::checker::Checker<'_> {
             }
             let (Some(Position::Position(declared)), _) = self.walked_type_by(walk, &prefix, scope) else { return None };
             let (_, deciding) = crate::types::pinned_member::selected_by(&instance.schema, &declared.position, filter)?;
+            // A host that filed a selection and named no part of it as
+            // deciding says nothing about the other parts, so none is refused.
+            let key = movement_parser::catalog::helpers::refinement_key(&declared.position, &serde_json::to_value(filter).ok()?);
+            let selection_filed = instance.schema.refinements.as_ref().is_some_and(|table| table.contains_key(&key));
+            let parts_filed = instance.schema.selected_by.as_ref().is_some_and(|table| table.contains_key(&key));
+            if selection_filed && !parts_filed {
+                return None;
+            }
             (deciding.len() < conjuncts(filter).len()).then(|| edge.edge_type_id.clone())
         })
     }

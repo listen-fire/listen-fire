@@ -31,7 +31,10 @@ fn key_of(hop: &str) -> String {
 fn catalog() -> CatalogSnapshot {
     let schema = json!({
         "positions": {
-            "Workspace": { "properties": { "Name": "text" }, "edges": { "Bases": { "target": "Base" } } },
+            "Workspace": { "properties": { "Name": "text" }, "edges": { "Bases": { "target": "Base" }, "Entries": { "target": "Entry" } } },
+            "Entry": { "properties": { "listName": { "kind": "enum", "options": ["A", "B"] } }, "edges": {} },
+            "Entry A": { "properties": { "listName": { "kind": "enum", "options": ["A"] }, "Region": "text" }, "edges": { "Items": { "target": "tblA" } } },
+            "Entry B": { "properties": { "listName": { "kind": "enum", "options": ["B"] }, "Region": "text" }, "edges": { "Items": { "target": "tblB" } } },
             "Base": { "properties": { "Name": "text", "Region": "text" }, "edges": {} },
             "Base \"Pipeline Tracker\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblA" } } },
             "Base \"Ops\"": { "properties": { "Name": "text", "Region": "text" }, "edges": { "Deals": { "target": "tblB" } } },
@@ -57,7 +60,13 @@ fn catalog() -> CatalogSnapshot {
             key_of(OPS_IN_EU): [0],
             key_of(OPS_IN_US): [0, 1]
         },
-        "writableRoots": {}
+        "writableRoots": {},
+        // Which entry a WHERE pins is the written value of `listName`: the
+        // pin selects, and a Region beside it only filters.
+        "createShapes": { "Entry": { "fields": { "listName": "text" }, "resultShape": { "externalId": "text" },
+            "discriminated": { "discriminant": "listName", "variants": {
+                "A": { "fields": { "listName": "text" }, "resultShape": { "externalId": "text" }, "position": "Entry A", "requiredFields": ["listName"] },
+                "B": { "fields": { "listName": "text" }, "resultShape": { "externalId": "text" }, "position": "Entry B", "requiredFields": ["listName"] } } } } }
     });
     let catalog = json!({ "adapters": { "pipeline": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
     CatalogSnapshot::load(&catalog.to_string()).unwrap()
@@ -204,5 +213,15 @@ fn an_earlier_hop_s_where_that_says_more_than_it_selects_is_refused_since_the_ke
 #[test]
 fn an_earlier_hop_s_where_that_selects_by_every_part_stays_since_the_key_carries_all_of_it() {
     let (accepted, _) = refused_test(OPS_ROWS, &format!("pipeline{OPS_IN_US}-[:Deals]->"));
+    assert_eq!(accepted, Vec::<String>::new());
+}
+
+#[test]
+fn an_earlier_hop_s_where_that_pins_a_member_and_says_more_is_refused_one_that_only_pins_stays() {
+    let (refused, _) = refused_test(OPS_ROWS, "pipeline-[:Workspaces]->-[e:Entries WHERE e.listName == \"A\" && e.Region == \"EU\"]->-[:Items]->");
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED "), "{refused:#?}");
+    assert!(refused[0].contains("'Entries'"), "{refused:#?}");
+    let (accepted, _) = refused_test(OPS_ROWS, "pipeline-[:Workspaces]->-[e:Entries WHERE e.listName == \"A\"]->-[:Items]->");
     assert_eq!(accepted, Vec::<String>::new());
 }
