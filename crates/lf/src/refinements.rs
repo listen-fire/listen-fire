@@ -1693,9 +1693,16 @@ mod tests {
             for verdict in [&alone, &project, &project_b_first] {
                 assert_eq!(verdict.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_TYPE_NAME_AMBIGUOUS"], "{a}: {verdict:?}");
                 let message = &verdict[0].1;
-                assert!(message.contains(r#"'Spreadsheet "Pipeline Sheet"' (fields: Stage)"#) && message.contains(r#"'Spreadsheet "Other Sheet"' (fields: Amount)"#), "{message}");
+                let walks = [r#"`<s-[m:Spreadsheet WHERE m.Title == "Pipeline Sheet"]->-[:Deals]->>`"#, r#"`<s-[m:Spreadsheet WHERE m.Title == "Other Sheet"]->-[:Deals]->>`"#];
+                assert!(walks.iter().all(|walk| message.contains(walk)), "{message}");
                 assert!(!message.contains("tbl"), "the refusal speaks in names: {message}");
             }
+        }
+        // Each walk the refusal prints checks in the name's place; its alias
+        // is not the connection's own name `s`, which it would hide.
+        for walk in ["<s-[m:Spreadsheet WHERE m.Title == \"Pipeline Sheet\"]->-[:Deals]->>", "<s-[m:Spreadsheet WHERE m.Title == \"Other Sheet\"]->-[:Deals]->>"] {
+            let pasted = format!("{header}function score(d: {walk}) {{\n  return 1\n}}\n");
+            assert_eq!(checked(&refined_clashing(&[&pasted]).0, &pasted), Vec::<(String, String)>::new(), "{walk}");
         }
         let walked_only = format!("{header}{walked}");
         assert_eq!(checked(&refined_clashing(&[&walked_only, &b]).0, &walked_only), Vec::<(String, String)>::new(), "a walk to one sheet's Deals reads its own fields");
