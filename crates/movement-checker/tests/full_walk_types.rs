@@ -892,6 +892,17 @@ fn an_is_test_of_an_alias_of_a_borrowed_field_says_one_refusal_whatever_the_reco
     assert_eq!(codes(&several), ["MOV_BORROW_UNKNOWN_ROOT"], "{several:#?}");
 }
 
+/// A field a borrow's record lacks is named with its address: as written in
+/// a typed variable, and by its hops without the name a hop binds in a
+/// node's field, where the name binds nothing.
+#[test]
+fn a_field_a_borrowed_record_lacks_is_refused_naming_its_address() {
+    let refused = |body: &str| refusals_against(&parties(), CRM_PRELUDE, body);
+    let unknown = |message: &str| (vec!["MOV_BORROW_UNKNOWN_FIELD".to_string()], vec![message.to_string()]);
+    assert_eq!(refused("s: <crm-[d:Deals]->.Nope> = \"x\"\n"), unknown("'crm-[d:Deals]->' has no field 'Nope' — it has: Title"));
+    assert_eq!(refused("node N {\n  X: <crm-[d:Deals]->.Nope>\n}\n"), unknown("'crm-[:Deals]->' has no field 'Nope' — it has: Title"));
+}
+
 /// A WHERE reads a record, and a type only written to has no field a program
 /// can read: every field its WHERE reads is refused as a field a record lacks
 /// is, once, whether or not a write has it. The plain hop and a hop that only
