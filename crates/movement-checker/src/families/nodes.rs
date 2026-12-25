@@ -575,9 +575,7 @@ impl Checker<'_> {
             ValueType::Branded { of, .. } | ValueType::Nullable { of, .. } => self.report_value_type(of, scope),
             ValueType::Choices { .. } => {}
             ValueType::RecordOf { of: RecordTypeRef::One(reference), .. } => {
-                let type_ = ParamTypeRef::Name(reference.clone());
-                self.check_param_type(&type_, scope);
-                self.report_param_position(&type_, scope);
+                self.report_written_type(&ParamTypeRef::Name(reference.clone()), scope);
             }
             // A union held in a list: a value among its members is refused in
             // the list's words, the rest as a union parameter's members are.
@@ -590,9 +588,7 @@ impl Checker<'_> {
                     }
                     None => true,
                 });
-                let type_ = ParamTypeRef::Union(records);
-                self.check_param_type(&type_, scope);
-                self.report_param_position(&type_, scope);
+                self.report_written_type(&ParamTypeRef::Union(records), scope);
             }
             ValueType::List { of, span } => {
                 if matches!(**of, ValueType::Closure { .. }) {
