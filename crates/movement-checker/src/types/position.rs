@@ -900,8 +900,10 @@ fn held_by_a_member<'s>(schema: &'s InstanceSchema, graph: &str, key: &str) -> O
         let (edge, _) = holder.edges.iter().find(|(_, e)| e.target == key)?;
         let (collection, _) = schema.collections.iter().find(|(_, c)| c.target == member.of)?;
         let of = shown_name(schema, &member.of);
-        // Any letter checks; the type's own initial reads as the walk in a body would.
-        let alias = of.chars().next().filter(char::is_ascii_alphabetic).map_or('m', |c| c.to_ascii_lowercase());
+        // The type's own initial reads as the walk in a body would; a letter
+        // that is the connection's own name would hide it in the WHERE.
+        let initial = of.chars().next().filter(char::is_ascii_alphabetic).map(|c| c.to_ascii_lowercase());
+        let alias = initial.into_iter().chain(['m', 'n', 'x']).find(|c| graph != c.to_string()).unwrap_or('m');
         let walk = format!(
             "<{}-[{alias}:{} WHERE {alias}.{} == {}]->-[:{}]->>",
             spell_name(graph),
