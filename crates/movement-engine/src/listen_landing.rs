@@ -372,38 +372,43 @@ mod tests {
         assert!(DeclaredPayload::of("Paid", &PayloadScope { scope: &scopes["hooks"], scopes: &HashMap::new(), types: None }).unwrap().is_none(), "an import whose file is not in the set names no node");
     }
 
-    /// What a landing reads a field as, from the source alone, for each form
-    /// a node's field type takes; beside it what the check types the same
-    /// field as where the movement reads it. Pinned as they stand: a host
-    /// builds this node before any check (`landing_node`), so a borrowed
-    /// field, in place or by an alias, reads as any value where the check
-    /// says a choice, and `N` is required where the check lets it be absent.
-    /// Those rows differ, and stay so until a ruling hands the landing the
-    /// check's types (the F4 report, fix round 3, second builder).
+    /// What a landing reads a field as from the source alone, handed no
+    /// check's types (`landing_node` of a program saved before 0.18.2), for
+    /// each form a node's field type takes: what the text decides is read as
+    /// before; a field whose type only a catalog decides (a borrowed field,
+    /// in place, by a `type`, or by a `type` of one) stops the read, naming
+    /// the node and the field, rather than read as any value where the check
+    /// says a choice. With the check's types handed, every row reads as the
+    /// check typed it (written_types_tests).
     #[test]
     fn a_landing_reads_each_form_of_a_field_type_from_the_source_alone() {
         let prelude = "type Kind = <\"A\" | \"B\">\ntype T = <text>\ntype S = <pipeline-[:Deals]->.Stage>\n\
             type A = <pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->.Stage>\ntype SS = <S>\ntype K2 = <Kind>\n\
-            type N = <pipeline-[:Deals]->.Stage | null>\n";
-        let stage = "a choice of Won, Lost";
-        // (form, the check, the landing's kind, the landing lets it be absent)
-        let rows = [
-            ("text", "text", "text", false),
-            ("Kind", "a choice of A, B", "one of \"A\", \"B\"", false),
-            ("pipeline-[:Deals]->.Stage", stage, "any value", false),
-            ("T", "text", "text", false),
-            ("S", stage, "any value", false),
-            ("A", stage, "any value", false),
-            ("SS", stage, "any value", false),
-            ("K2", "a choice of A, B", "one of \"A\", \"B\"", false),
-            ("text | null", "text, may be absent", "text", true),
-            ("S | null", "a choice of Won, Lost, may be absent", "any value", true),
-            ("N", "a choice of Won, Lost, may be absent", "any value", false),
+            type N = <pipeline-[:Deals]->.Stage | null>\nnode Note {\n  Text: <text>\n}\n";
+        let stops = |written: &str| {
+            Err(format!(
+                "the field 'Stage' of 'Found' is typed <{written}>, which only the check resolves, and the program was read without the check's types — save it again under this release so its types are kept"
+            ))
+        };
+        // (form, the landing's kind and whether it may be absent, or why the read stops)
+        let rows: [(&str, Result<(&str, bool), String>); 12] = [
+            ("text", Ok(("text", false))),
+            ("Kind", Ok(("one of \"A\", \"B\"", false))),
+            ("Note", Ok(("any value", false))),
+            ("pipeline-[:Deals]->.Stage", stops("pipeline-[:Deals]->.Stage")),
+            ("T", Ok(("text", false))),
+            ("S", stops("S")),
+            ("A", stops("A")),
+            ("SS", stops("SS")),
+            ("K2", Ok(("one of \"A\", \"B\"", false))),
+            ("text | null", Ok(("text", true))),
+            ("S | null", stops("S")),
+            ("N", stops("N")),
         ];
-        for (written, _check, kind, absent) in rows {
-            let declared = landing_node(&format!("{prelude}node Found {{\n  Stage: <{written}>\n}}\n"), "Found").unwrap();
-            let field = &declared.node.fields[0];
-            assert_eq!((field.kind.describe(), field.nullable), (kind.to_string(), absent), "<{written}>");
+        for (written, read) in rows {
+            let declared = landing_node(&format!("{prelude}node Found {{\n  Stage: <{written}>\n}}\n"), "Found");
+            let landed = declared.map(|declared| (declared.node.fields[0].kind.describe(), declared.node.fields[0].nullable));
+            assert_eq!(landed, read.map(|(kind, absent)| (kind.to_string(), absent)), "<{written}>");
         }
     }
 
