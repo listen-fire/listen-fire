@@ -65,7 +65,7 @@ named in [`RELEASING.md`](RELEASING.md).
 
 ### Fixed
 
-- A written type's list of text choices breaks across lines wherever TypeScript's union may, as 0.16 let it. `type Stage = <` then `| "Seed"` then `| "Series A"` then `>`, each on its own line, was refused in 0.18.1 (`Expected a type name inside '<…>'`, found end of line); it parses again, as a break before `>`, before a `|`, or before `| null`, a leading `|` and a `#` comment line between choices do, in a `type`, a parameter, a return type, a typed variable and a closure type. No program that parsed stops parsing.
+- A written type's members break across lines wherever TypeScript's union may, whatever the members are (quoted text, a type's name, a walk, `null`), as 0.16 let them. `type Stage = <` then `| "Seed"` then `| "Series A"` then `>`, each on its own line, was refused in 0.18.1 (`Expected a type name inside '<…>'`, found end of line); so were `<` then `Deal` then `| Company` then `>`, `<number` then `| null` then `>`, and `<"A" | "B" |` then `null>`. They parse again, in a `type`, a parameter, a return type, a typed variable, a closure type and a record type's field. What is new for quoted text: a break after `<`, before `>`, before `| null` and between `|` and `null`, and a leading `|`; a break before a `|`, a break after a `|` before quoted text and a `#` comment line between choices already parsed in 0.18.1. For a type's name, a walk, and `null` after them, every one of these layouts is new. A record type's field may also start on the line after its `:`. No program that parsed stops parsing.
 
 ## [0.18.1] - 2026-12-24
 
