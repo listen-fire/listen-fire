@@ -286,6 +286,11 @@ fn a_closure_type_s_walk_that_lands_nowhere_is_refused_where_it_is_written() {
     refused_where_written("function apply(f: <(d: <UNSELECTED>) => <text>>) {\n  return 1\n}\n");
 }
 
+#[test]
+fn a_closure_type_s_return_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    refused_where_written("function apply(f: <(t: <text>) => <UNSELECTED>>) {\n  return 1\n}\n");
+}
+
 /// A return type written as a record of values, one naming no type, gets
 /// what a parameter of that type gets, word for word.
 #[test]
