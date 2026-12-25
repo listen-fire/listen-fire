@@ -274,6 +274,21 @@ fn an_earlier_hop_s_selection_whose_type_another_member_shares_is_refused_naming
     assert_eq!(entries, [&json!([{ "type": walked(OPS.strip_prefix("pipeline").unwrap()), "keys": ["tblB"] }])], "keyed by the Ops base's own table");
 }
 
+/// A host that files its selections and names no part as deciding: a WHERE
+/// of one part is decided by it, and one of several parts may be filtering
+/// the picked base by the rest, which the key cannot say.
+#[test]
+fn with_no_parts_filed_a_where_of_one_part_selects_and_one_of_several_is_refused() {
+    let mut schema = schema();
+    schema.as_object_mut().unwrap().remove("selectedBy");
+    let unfiled = loaded(schema);
+    let (refused, _) = refused_test_against(&unfiled, OPS_ROWS, &format!("pipeline{OPS_IN_EU}-[:Deals]->"));
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED ") && refused[0].contains("'Bases'"), "{refused:#?}");
+    let (accepted, _) = refused_test_against(&unfiled, OPS_ROWS, OPS);
+    assert_eq!(accepted, Vec::<String>::new());
+}
+
 /// Every list's entries reaching one type: the pin of `listName` picks a
 /// list, and the key cannot say which.
 #[test]
