@@ -733,6 +733,37 @@ mod tests {
         assert_eq!(call(landing_node, &json!({ "source": source, "node": "Refund" }).to_string()), (ERROR, json!({ "error": { "message": "landing_node: the source declares no node Refund" } })));
     }
 
+    /// A node whose field is typed by a `type` that borrows a choice is read
+    /// by the check's types a host hands with the source (`types`, the
+    /// `resolvedType` stamps of the check's answer, as the embed keeps them
+    /// at save); handed none, the read stops, saying to save it again.
+    #[test]
+    fn a_declared_node_is_read_by_the_check_s_types_its_host_hands_with_it() {
+        let call = |export: unsafe extern "C" fn(*const u8, u32, *mut usize, *mut usize) -> u32, text: &str| {
+            let (ptr, len) = input(text);
+            let (mut out_ptr, mut out_len) = (0usize, 0usize);
+            let status = unsafe { export(ptr, len, &mut out_ptr, &mut out_len) };
+            unsafe { dealloc(ptr, len) };
+            (status, output(out_ptr, out_len))
+        };
+        let source = format!("{}node Found {{\n  Stage: <S>\n}}\n", crate::written_types_tests::PRELUDE);
+        let file = crate::program::parse(&source).unwrap();
+        let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
+        let answer = movement_checker::answer::check_answer(&file.program, &crate::written_types_tests::catalog(), options).to_json();
+        let types: Vec<serde_json::Value> = answer["stamps"].as_array().unwrap().iter().filter(|stamp| stamp.get("resolvedType").is_some()).cloned().collect();
+        let (status, node) = call(landing_node, &json!({ "source": source, "node": "Found", "types": types }).to_string());
+        assert_eq!(status, OK, "{node}");
+        let misfits = |landing: serde_json::Value| call(landing_misfits, &json!({ "declared": node["declared"], "landing": landing }).to_string());
+        let pending = (OK, json!({ "node": "Found", "misfits": ["`Stage` is text, not one of \"Won\", \"Lost\""] }));
+        assert_eq!(misfits(json!({ "Stage": "Pending" })), pending);
+        assert_eq!(misfits(json!({ "Stage": "Won" })), (OK, json!({ "node": "Found", "misfits": [] })));
+        assert_eq!(call(landing_misfits, &json!({ "source": source, "node": "Found", "types": types, "landing": { "Stage": "Pending" } }).to_string()), pending);
+        let unsaved = "the field 'Stage' of 'Found' has a type only the check resolves, and the program was read without the check's types — save it again under this release so its types are kept";
+        assert_eq!(call(landing_node, &json!({ "source": source, "node": "Found" }).to_string()), (ERROR, json!({ "error": { "message": format!("landing_node: {unsaved}") } })));
+        let unfit = call(landing_node, &json!({ "source": source, "node": "Found", "types": [{ "path": "/statements/0", "resolvedType": null }] }).to_string());
+        assert!(unfit.0 == ERROR && unfit.1["error"]["message"].as_str().unwrap().starts_with("landing_node: the types handed with the source do not fit it: "), "{unfit:?}");
+    }
+
     #[test]
     fn waiting_fires_answers_over_the_wire_and_refuses_what_does_not_read() {
         let call = |text: &str| {
