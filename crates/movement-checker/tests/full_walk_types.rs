@@ -379,6 +379,11 @@ fn an_extracted_node_s_field_type_through_a_walk_that_lands_nowhere_is_refused()
     assert!(one_hop[0].message.starts_with("'pipeline' has no 'Nope' to borrow from"), "{}", one_hop[0].message);
 }
 
+#[test]
+fn a_closure_s_typed_variable_s_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    refused_where_written(&format!("function read(d: <{OPS}>) {{\n  pick = (x: <{OPS}>) => {{\n    e: <UNSELECTED> = x\n    return e\n  }}\n  return pick(d)\n}}\n"));
+}
+
 /// One code per diagnostic, sorted, so two lists compare as multisets: a
 /// refusal reported twice is not the refusal reported once.
 fn sorted_codes(found: &[Diagnostic]) -> Vec<String> {
