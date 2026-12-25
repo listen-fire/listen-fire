@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::{Arc, Mutex};
 
 use module_kit::*;
 use serde_json::Value;
@@ -31,6 +32,13 @@ struct Deals {
     discriminated: bool,
     /// The hidden `money` keyed by an id of its own, as a readable one is.
     hidden_keyed: bool,
+    /// Each deal a run writes, its fields as JSON.
+    written: Arc<Mutex<Vec<String>>>,
+}
+
+/// The one deal the module holds: its `Value` is 5 EUR.
+fn held_deal() -> Obj {
+    obj! { "Name" => Js::str("a"), "Flag" => Js::Bool(true), "Value" => Js::from(obj! { "amount" => Js::Num(5usize.into()), "currency" => Js::str("EUR") }) }
 }
 
 impl Deals {
@@ -82,6 +90,22 @@ impl Adapter for Deals {
             _ => None,
         })
     }
+
+    async fn get_field_value(&self, _: &Ctx, request: GetFieldValue) -> Answer<Js> {
+        Ok(request.position.field(&request.field_id).cloned().unwrap_or(Js::Null))
+    }
+
+    async fn get_related(&self, _: &Ctx, request: GetRelated) -> Answer<Vec<Related>> {
+        Ok(match request.field_id.as_str() {
+            "Deal" => vec![request.related(Position::stable("deals", "Deal", "d1", held_deal()))],
+            _ => Vec::new(),
+        })
+    }
+
+    async fn create_record(&self, _: &Ctx, request: CreateRecord) -> Answer<Written> {
+        self.written.lock().unwrap().push(Js::Obj(request.fields.clone()).to_json());
+        Ok(Written { record: RecordRef { adapter_type: "deals".into(), external_id: "d2".into(), record_type: "Deal".into(), data: request.fields, url: None }, events: None })
+    }
 }
 
 /// The module host on a loopback port of its own thread; its port.
@@ -124,7 +148,11 @@ impl Project {
     /// Each error `listen-fire check` gives `functions` beside the connection
     /// `d`, by its code and its message.
     fn said(&self, functions: &str) -> Vec<(String, String)> {
-        let movement = format!("import {{ deals }} from adapters\nd = connect deals\n\n{functions}\n");
+        self.said_of(&format!("import {{ deals }} from adapters\nd = connect deals\n\n{functions}\n"))
+    }
+
+    /// Each error `listen-fire check` gives the file `movement`.
+    fn said_of(&self, movement: &str) -> Vec<(String, String)> {
         std::fs::write(self.0.join("movements/m.mvt"), movement).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(["check", "--json"]).current_dir(&self.0).output().unwrap();
         let out = String::from_utf8_lossy(&out.stdout);
@@ -132,6 +160,25 @@ impl Project {
         let diagnostics = checked["diagnostics"].as_array().unwrap_or_else(|| panic!("no diagnostics: {checked}"));
         let text = |d: &Value, key: &str| d[key].as_str().unwrap_or_default().to_string();
         diagnostics.iter().filter(|d| d["severity"] == "error").map(|d| (text(d, "code"), text(d, "message"))).collect()
+    }
+
+    /// `functions` beside the connection `c` and a manual listen that fires
+    /// `g`: the errors `listen-fire check` gives, then what `listen-fire run g`
+    /// says, its runs and every run they fired, as `listen-fire runs show`
+    /// shows each.
+    fn checked_and_ran(&self, functions: &str) -> (Vec<(String, String)>, Vec<Value>) {
+        let checked = self.said_of(&format!("import {{ deals }} from adapters\nc = connect deals\n\n{functions}\n\nlisten to manual-[:Invocations]-> fire g\n"));
+        let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(["run", "g", "--json"]).current_dir(&self.0).output().unwrap();
+        let ran: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("not JSON ({e}): {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+        let mut runs: Vec<Value> = vec![ran.clone()];
+        let mut ids: Vec<String> = ran["runs"].as_array().into_iter().flatten().filter_map(|run| run["runId"].as_str().or(run["id"].as_str()).map(String::from)).collect();
+        while let Some(id) = ids.pop() {
+            let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(["runs", "show", &id, "--json"]).current_dir(&self.0).output().unwrap();
+            let shown: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&out.stdout).into_owned()));
+            ids.extend(shown["fired"]["runs"].as_array().into_iter().flatten().filter_map(|run| run["id"].as_str().or(run["runId"].as_str()).map(String::from)));
+            runs.push(shown);
+        }
+        (checked, runs)
     }
 
     /// What `listen-fire catalog` shows of the project, each line that
@@ -329,4 +376,18 @@ fn a_record_field_of_a_type_the_module_never_lists_stops_the_project_as_the_cata
     assert!(unnamed[0].1.contains("declares no 'record.typeId'"), "{unnamed:?}");
     // The run stops before it starts, the catalog unread, either way.
     assert_eq!([unlisted[0].0, unlisted[1].0, unnamed[0].0, unnamed[1].0], [Some(1); 4], "{unlisted:?} {unnamed:?}");
+}
+
+/// A node whose `Value` borrows a deal's `Value` takes a deal read off the
+/// connection: the check says so, and the run's fire of it starts the run,
+/// which reads the amount off the deal's `Value` (C1 of the fourth round).
+#[test]
+fn a_fire_hands_a_deal_to_a_node_whose_field_borrows_its_record_field_and_the_run_agrees_with_the_check() {
+    let deals = Deals::default();
+    let project = Project::new(serve(deals.clone()));
+    let functions = "node N {\n  Value: <c-[:Deal]->.Value>\n}\n\nfunction f(n: <N>) {\n  write c-[:Deal]-> { Name: \"fired\", Flag: n.Value.amount == 5 }\n}\n\nfunction g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    fire f(d)\n  }\n}";
+    let (checked, runs) = project.checked_and_ran(functions);
+    assert_eq!(checked, Vec::<(String, String)>::new(), "{}", project.catalog());
+    let written = deals.written.lock().unwrap().clone();
+    assert_eq!(written, [r#"{"Name":"fired","Flag":true}"#], "{runs:#?}");
 }
