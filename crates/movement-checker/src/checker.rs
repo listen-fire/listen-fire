@@ -1314,16 +1314,12 @@ impl<'c> Checker<'c> {
             if param.type_.is_none() && index >= supplied && !left_out {
                 self.report_param_needs_type(&param.name, param.span, label);
             }
-            if let Some(ParamTypeRef::Value(value)) = &param.type_ {
-                self.report_value_type(value, scope);
-            }
             if let Some(type_) = &param.type_ {
-                self.report_absent_over_aliases(type_, scope);
+                self.report_written_type(type_, scope);
             }
             let is_closure = param.type_.as_ref().is_some_and(is_closure_type);
             self.declare_param(body, &param.name, param.span, is_closure);
             if let Some(type_) = &param.type_ {
-                self.report_param_position(type_, scope);
                 self.type_param(body, param, scope, &crate::binding_types::ParamOf::closure(closure, self_name));
                 self.note_closure_undescribed_event(body, &param.name, type_, scope);
             } else if let Some(given) = types.get(index).cloned().or_else(|| left_out.then(|| never_handed(param))) {
