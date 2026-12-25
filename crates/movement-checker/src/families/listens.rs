@@ -376,26 +376,28 @@ impl Checker<'_> {
             return;
         }
         let mut visited = HashSet::new();
-        self.conform_shape_node(&declared.schema, &declared.name, &payload.schema, &payload.name, statement, &mut visited, "");
+        self.conform_shape_node(&declared, &declared.name, &payload, &payload.name, statement, &mut visited, "");
     }
 
     /// `conformShapeNode`: every field and nested node the declaration
-    /// requires, present on the instance's position and assignable.
+    /// requires, present on the instance's position and assignable, each
+    /// field typed in its own declaration's instance (`field_in`).
     #[allow(clippy::too_many_arguments)]
     fn conform_shape_node(
         &mut self,
-        shape: &movement_parser::catalog::types::InstanceSchema,
+        shape: &crate::types::position::InstanceRef,
         node_name: &str,
-        schema: &movement_parser::catalog::types::InstanceSchema,
+        payload: &crate::types::position::InstanceRef,
         position_name: &str,
         statement: &ListenDeclaration,
         visited: &mut HashSet<String>,
         path: &str,
     ) {
+        use crate::types::position::{FieldOf, field_in};
         if !visited.insert(format!("{node_name}::{position_name}")) {
             return;
         }
-        let (Some(node), Some(position)) = (shape.positions.get(node_name), schema.positions.get(position_name)) else { return };
+        let (Some(node), Some(position)) = (shape.schema.positions.get(node_name), payload.schema.positions.get(position_name)) else { return };
         if surface_not_enumerated(position) {
             return;
         }
@@ -410,13 +412,15 @@ impl Checker<'_> {
                 self.report(codes::LISTEN_SHAPE_MISMATCH, message, statement.span);
                 continue;
             };
-            if !crate::types::field::field_assignable(&crate::types::field::Ty::from_schema(source), &crate::types::field::Ty::from_schema(declared)) {
-                let describe = movement_parser::catalog::written_type::spell_field_type;
+            let given = field_in(payload, FieldOf { key: Some(position_name), holder: Some(position), name: field, declared: source });
+            let asked = field_in(shape, FieldOf { key: Some(node_name), holder: Some(node), name: field, declared });
+            if !crate::types::field::field_assignable(&given, &asked) {
+                let describe = crate::types::field::spell_type;
                 let message = format!(
                     "'{instance}'{}`{field}` ({}) doesn't fit declared field `{field}` ({})",
                     if path.is_empty() { ".".to_string() } else { format!(" {path}") },
-                    describe(source),
-                    describe(declared)
+                    describe(&given),
+                    describe(&asked)
                 );
                 self.report(codes::LISTEN_SHAPE_MISMATCH, message, statement.span);
             }
@@ -432,7 +436,7 @@ impl Checker<'_> {
                 continue;
             };
             let child_path = format!("{path}{child} → ");
-            self.conform_shape_node(shape, &shape_edge.target, schema, &edge.target, statement, visited, &child_path);
+            self.conform_shape_node(shape, &shape_edge.target, payload, &edge.target, statement, visited, &child_path);
         }
     }
 
