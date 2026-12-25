@@ -198,6 +198,11 @@ const PING: &str = "import { ping as ping_module } from adapters\nping = connect
 /// The catalog, the Hiring connection's `Table` narrowed to Candidates by
 /// `t.Id == "tblCAND01"` under the key a check of that WHERE looks up.
 fn catalog() -> CatalogSnapshot {
+    catalog_edited(|text| text)
+}
+
+/// `catalog()`, its text changed by `edit` before it loads.
+fn catalog_edited(edit: impl Fn(String) -> String) -> CatalogSnapshot {
     use movement_parser::lowering::expression::{Expression, TraversalStep};
     let Ok(Expression::Traverse { steps, .. }) = movement_checker::slots::expression_of_text("__movement_path_root__-[t:Tables WHERE t.Id == \"tblCAND01\"]->.`__probe__`") else { panic!() };
     let [TraversalStep::Edge(edge)] = steps.as_slice() else { panic!() };
@@ -207,7 +212,7 @@ fn catalog() -> CatalogSnapshot {
         .replace("__HELD_ROW__", &held("Row"))
         .replace("__HELD_CANDIDATES__", &held("Candidates"))
         .replace("\"__CANDIDATES_KEY__\"", &serde_json::to_string(&key).unwrap());
-    CatalogSnapshot::load(&text).unwrap()
+    CatalogSnapshot::load(&edit(text)).unwrap()
 }
 
 fn checked(source: &str, pin: Option<&str>) -> Vec<Diagnostic> {
@@ -394,6 +399,21 @@ fn a_field_compared_by_identity_is_rewritten_unsafely_and_says_why() {
         "listen to hiring-[t:Tables WHERE t.Id == \"tblCAND01\"]->-[c:Changes WHERE (exists(c.Current) AND exists(c.Previous) AND c.Current.Files != c.Previous.Files) OR (exists(c.Current) AND NOT exists(c.Previous)) OR (NOT exists(c.Current) AND exists(c.Previous))]-> fire moved"
     );
     assert_rechecks_clean(&text);
+}
+
+/// A field compared by identity that holds a record is named in the note by
+/// the type it shows (`Person`), never as data nor by its key.
+#[test]
+fn a_record_field_compared_by_identity_is_named_by_its_type_in_the_note() {
+    let catalog = catalog_edited(|text| {
+        text.replacen(r#""Files":{"kind":"list","of":"file"}}"#, r#""Files":{"kind":"list","of":"file"},"Owner":{"kind":"record","position":{"kind":"position","position":"tblPerson"}}}"#, 1)
+            .replacen(r#""Candidates":{"#, r#""tblPerson":{"displayName":"Person","properties":{"Name":"text"},"edges":{}},"Candidates":{"#, 1)
+    });
+    let source = format!("{HIRING}function moved(c: <hiring-[:`Record Change`]->>) {{ return 1 }}\nlisten to hiring {{ table: \"tblCAND01\", field: \"Owner\" }} fire moved\n");
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let d = check_source(&source, &catalog, options).unwrap_or_else(|e| panic!("{source}: {e:?}"));
+    let told = retired(&d);
+    assert!(told.message.contains("`Owner` holds Person, which a listen compares by identity"), "{}", told.message);
 }
 
 #[test]
