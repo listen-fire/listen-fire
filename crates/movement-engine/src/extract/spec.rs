@@ -310,8 +310,9 @@ fn primitive(name: &str) -> Option<FieldType> {
 /// `resolveBorrowedField`: the root's writable field, else the position's
 /// property of that name (writable wins: select options live there), an
 /// update's write shape counting as the root's. The written root is program
-/// text, read as the check reads a borrowed type's root: the name a type
-/// shows, a type only written to by its key.
+/// text, read by the rule the check reads a borrowed type's hop by
+/// (`type_borrowed_by`): the name a type shows, a type only written to by
+/// its key, else a root collection's name for the record it holds.
 pub fn borrowable_field(schema: &InstanceSchema, root: &str, field: &str) -> Option<FieldType> {
     // The check refuses a root that stands for no one type; a run handed one
     // anyway finds no field.
@@ -358,5 +359,27 @@ mod tests {
         let read = read_call_reply(&spec, true, &reply).unwrap_or_else(|issues| panic!("{issues:?}"));
         assert!(read.coercions.values.is_empty(), "{:?}", read.coercions);
         assert!(format!("{:?}", read.value).contains("6\\\" nails"), "{:?}", read.value);
+    }
+
+    /// The run reads a borrowed type's hop as the check does: a type's
+    /// shown name, a type only written to, or a root collection's name for
+    /// the record it holds; the write shape's field winning.
+    #[test]
+    fn a_borrowed_field_is_read_off_the_type_its_hop_names_as_the_check_reads_it() {
+        let root = |fields: serde_json::Value| json!({ "fields": fields, "requiredFields": [], "resultShape": { "externalId": "text" } });
+        let schema: InstanceSchema = serde_json::from_value(json!({
+            "positions": {
+                "Base": { "properties": { "Name": "text" }, "edges": {} },
+                "tblB": { "properties": { "Stage": { "kind": "enum", "options": ["Won", "Lost"] } }, "edges": {}, "displayName": "Deals" }
+            },
+            "collections": { "Bases": { "target": "Base" } },
+            "writableRoots": { "tblB": root(json!({ "Stage": "text" })), "Ops": root(json!({ "Note": "text" })) }
+        }))
+        .unwrap();
+        let text = Some(FieldType::Scalar(Scalar::Text));
+        assert_eq!(borrowable_field(&schema, "Bases", "Name"), text);
+        assert_eq!(borrowable_field(&schema, "Deals", "Stage"), text);
+        assert_eq!(borrowable_field(&schema, "Ops", "Note"), text);
+        assert_eq!(borrowable_field(&schema, "Bases", "Nope"), None);
     }
 }
