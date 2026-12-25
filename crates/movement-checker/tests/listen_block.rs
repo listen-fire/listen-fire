@@ -169,6 +169,56 @@ fn the_named_form_still_fires_a_function() {
     assert_eq!(codes("function vote(i: <chat-[:Interaction]->>) { return i.Value }\nlisten to chat-[:Channels]->-[:Messages]->-[:Interactions]-> fire vote\n"), NONE);
 }
 
+/// `chat` with a message's `Author`, which may be absent, and its `Count`;
+/// and a host's pure function `isMember(claim: <text>)`, imported as `team`.
+fn with_host_function() -> CatalogSnapshot {
+    let catalog = CATALOG
+        .replace(r#""Topic":"text","Text":"text"}"#, r#""Topic":"text","Text":"text","Author":{"kind":"maybeAbsent","of":"text"},"Count":"number"}"#)
+        .replace(
+            r#""plugins":{}"#,
+            r#""plugins":{"@acme/team/isMember":{"package":"@acme/team","name":"isMember","args":["claim"],"requiredArgs":["claim"],"argTypes":{"claim":"text"},"priced":false,"pure":true,"effects":{},"output":{"kind":"value","type":"boolean"}}}"#,
+        );
+    CatalogSnapshot::load(&catalog).unwrap()
+}
+
+fn host_function_codes(source: &str) -> Vec<String> {
+    let source = format!("import {{ `@acme/team` as team }} from plugins\n{PRELUDE}{source}");
+    movement_checker::check_source(&source, &with_host_function(), options())
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .filter(|d| d.is_error())
+        .map(|d| d.code)
+        .collect()
+}
+
+/// The block's parameter is typed by the path, filter and all. The host
+/// function in the filter is the listen's walk's to judge, so the block's
+/// type must not type the filter again and leave its call unjudged.
+#[test]
+fn a_block_s_listen_may_hand_a_tested_field_to_a_host_function() {
+    let listen = "listen to chat-[:Channels]->-[m:Messages WHERE m.Author != null AND team.isMember(m.Author)]-> fire Took {\n  return m.Id\n}\n";
+    assert_eq!(host_function_codes(listen), NONE);
+}
+
+/// The call in the filter is held to the function's signature, as the same
+/// call in a body is, and said once.
+#[test]
+fn a_host_function_in_a_block_s_listen_filter_is_judged_as_a_function_call() {
+    let in_body = host_function_codes("function g(n: <number>): <boolean> {\n  return team.isMember(n)\n}\n");
+    assert_eq!(in_body.len(), 1, "{in_body:?}");
+    let listen = "listen to chat-[:Channels]->-[m:Messages WHERE team.isMember(m.Count)]-> fire Took {\n  return m.Id\n}\n";
+    assert_eq!(host_function_codes(listen), in_body);
+}
+
+/// A parameter's type written as a walk may hold the same call in its
+/// WHERE: it is judged once, where the type is written.
+#[test]
+fn a_host_function_in_a_written_type_s_where_is_judged_as_a_function_call() {
+    let in_body = host_function_codes("function g(n: <number>): <boolean> {\n  return team.isMember(n)\n}\n");
+    let typed = "function took(m: <chat-[:Channels]->-[m:Messages WHERE team.isMember(m.Count)]->>) {\n  return m.Id\n}\n";
+    assert_eq!(host_function_codes(typed), in_body);
+}
+
 /// The graph draws the listen firing its block, as it draws one firing a
 /// declared function: the block is that function, by its name.
 #[test]
