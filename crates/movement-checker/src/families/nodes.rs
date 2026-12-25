@@ -44,8 +44,9 @@ pub struct NodeState {
     /// The declarations this file wrote, with the scope each was declared in
     /// (`localShapes`).
     local: HashMap<SymbolId, (ShapeDeclaration, ScopeId)>,
-    /// Declarations settled at their statement, by where they are written.
-    settled: Vec<Span>,
+    /// Declarations settled at their statement, by the file and the place in
+    /// it where they are written (a place is a fact inside one file).
+    settled: Vec<(Option<String>, Span)>,
     /// Record types the checker built for this file from what a catalog
     /// describes (a refused write's kinds), whose records the run holds as
     /// data, as it holds a local declaration's.
@@ -332,7 +333,7 @@ impl Checker<'_> {
     pub(crate) fn settle_shapes_ahead(&mut self, statements: &[movement_parser::ast::Statement], scope: ScopeId) {
         for statement in statements {
             let movement_parser::ast::Statement::Shape(shape) = statement else { continue };
-            if self.nodes.settled.contains(&shape.span) || self.reads_a_name_bound_below(shape, scope, &mut Vec::new()) {
+            if self.nodes.settled.contains(&(self.current_file(), shape.span)) || self.reads_a_name_bound_below(shape, scope, &mut Vec::new()) {
                 continue;
             }
             self.settle_shape(shape, scope);
@@ -365,10 +366,11 @@ impl Checker<'_> {
     /// types resolved (a borrowed one's graph is bound by then), its words
     /// checked, and an `extends` resolved and refused where it is wrong.
     pub fn settle_shape(&mut self, shape: &ShapeDeclaration, scope: ScopeId) {
-        if self.nodes.settled.contains(&shape.span) {
+        let settled_at = (self.current_file(), shape.span);
+        if self.nodes.settled.contains(&settled_at) {
             return;
         }
-        self.nodes.settled.push(shape.span);
+        self.nodes.settled.push(settled_at);
         let symbol = self
             .scopes
             .scope(scope)
