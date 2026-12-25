@@ -312,12 +312,12 @@ pub fn listens_across(parsed: &[Rc<crate::sources::Parsed>], catalog: &Js) -> Li
     let mut snapshot = None;
     let mut read = Listens::default();
     for (file, program) in &programs {
-        let (plans, unplanned) = match program.statements.iter().any(|s| matches!(s, Statement::Listen(_))) {
+        let (planned, unplanned) = match program.statements.iter().any(|s| matches!(s, Statement::Listen(_))) {
             true => plans_of(file, program, snapshot.get_or_insert_with(|| catalog_snapshot(catalog)).as_ref()),
-            false => (Vec::new(), Vec::new()),
+            false => (Planned { plans: Vec::new(), types: Err("the file has no listen".into()) }, Vec::new()),
         };
         read.unwatched.extend(unplanned);
-        listens_of(file, program, &scopes, plans, &mut read);
+        listens_of(file, program, &scopes, planned, &mut read);
     }
     for listen in &mut read.listens {
         listen.adapter = crate::catalog::adapter_named(catalog, &listen.adapter);
@@ -363,10 +363,18 @@ fn listen_at(file: &crate::sources::Parsed, at: movement_parser::ast::Loc) -> St
     format!("{}:{}:{}", file.path.display(), at.line, at.col)
 }
 
+/// What one file's check says of its listens: how it plans each, and the
+/// check joined to the file, which a listen's stated landing is read by
+/// (Err, why the check's answer is not there to read).
+struct Planned {
+    plans: Vec<(ListenPlan, TriggerAwaits)>,
+    types: Result<movement_engine::program::Checked, String>,
+}
+
 /// How the checker plans each `listen to <traversal>` of `file`, in source
 /// order, and a line for each listen it plans none for, naming where it is
 /// written: one in the settings form is never planned.
-fn plans_of(file: &crate::sources::Parsed, program: &movement_parser::ast::Program, catalog: Result<&CatalogSnapshot, &String>) -> (Vec<(ListenPlan, TriggerAwaits)>, Vec<String>) {
+fn plans_of(file: &crate::sources::Parsed, program: &movement_parser::ast::Program, catalog: Result<&CatalogSnapshot, &String>) -> (Planned, Vec<String>) {
     let traversals = || {
         program.statements.iter().filter_map(|s| match s {
             Statement::Listen(listen) if listen.path.is_some() => Some(listen),
@@ -391,18 +399,20 @@ fn plans_of(file: &crate::sources::Parsed, program: &movement_parser::ast::Progr
         Ok(catalog) => catalog,
         Err(why) => {
             let lines = traversals().map(|listen| unwatched(listen.span, &format!("is not planned, as the catalog does not load ({why})")));
-            return (Vec::new(), lines.chain(settings).collect());
+            return (Planned { plans: Vec::new(), types: Err(format!("the catalog does not load ({why})")) }, lines.chain(settings).collect());
         }
     };
     // The file's own parse is checked: lf parses with every slot marked for
     // the eager export (`ExprSlot::eager`), which the checker never reads.
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
     let answer = movement_checker::answer::check_answer(program, catalog, options);
-    let planned = answer.listens.iter().map(|plan| {
+    let plans = answer.listens.iter().map(|plan| {
         let awaits = trigger_awaits_of(program, &answer, plan);
         (plan.clone(), awaits)
     });
-    (planned.collect(), answer.unwatched.iter().map(|at| unwatched(*at, "does not check")).chain(settings).collect())
+    let plans = plans.collect();
+    let types = movement_engine::program::join_check(movement_engine::program::File::of_parse(file.source(), program.clone()), &answer.to_json());
+    (Planned { plans, types }, answer.unwatched.iter().map(|at| unwatched(*at, "does not check")).chain(settings).collect())
 }
 
 /// The edges the check stamps on the parameter of the function `plan` fires,
@@ -477,7 +487,8 @@ fn import_originals(program: &movement_parser::ast::Program) -> HashMap<String, 
 /// The listens of one file into `read`, one for each of `plans`. One whose
 /// instance is neither a connection the file makes nor a host unit is named
 /// in `read.unwatched` instead.
-fn listens_of(file: &crate::sources::Parsed, program: &movement_parser::ast::Program, scopes: &HashMap<String, FileScope<'_>>, plans: Vec<(ListenPlan, TriggerAwaits)>, read: &mut Listens) {
+fn listens_of(file: &crate::sources::Parsed, program: &movement_parser::ast::Program, scopes: &HashMap<String, FileScope<'_>>, planned: Planned, read: &mut Listens) {
+    let Planned { plans, types } = planned;
     let constructions = constructions_of(program);
     let scope = &scopes[&file.name];
     let connection = |instance: &str, at: movement_parser::ast::Loc, fires: &str| {
@@ -505,8 +516,11 @@ fn listens_of(file: &crate::sources::Parsed, program: &movement_parser::ast::Pro
         };
         // The node the listen states its untyped landing is: what lands
         // reaches it only when it fits.
-        let reading = PayloadScope { scope, scopes, types: None };
-        let payload = match plan.landing.as_deref().map(|name| DeclaredPayload::of(name, &reading)).transpose() {
+        let read_landing = |name: &str| {
+            let types = types.as_ref().map_err(|why| format!("the check of its file does not join it: {why}"))?;
+            DeclaredPayload::of(name, &PayloadScope { scope, scopes, types: Some(types) })
+        };
+        let payload = match plan.landing.as_deref().map(read_landing).transpose() {
             Ok(payload) => payload.flatten(),
             Err(why) => {
                 read.unwatched.push(format!("{} the listen that fires {} states a landing it cannot read ({why}), so nothing would fire it", listen_at(file, written.unwrap_or(movement_parser::ast::Loc { line: 1, col: 1 })), plan.movement));

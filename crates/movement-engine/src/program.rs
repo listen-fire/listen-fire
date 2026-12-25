@@ -413,10 +413,19 @@ pub fn parse(source: &str) -> Result<File, Json> {
         return Ok(kept);
     }
     let program = movement_parser::stmt::parse_program(source, false).map_err(|e| json!(e))?;
-    let tree = serde_json::to_value(&program).expect("an AST is always JSON");
-    let file = File { program, tree, stamps: BTreeMap::new(), hash: crate::recording::file_hash(source).into() };
+    let file = File::of_parse(source, program);
     KEPT.with(|kept| kept.borrow_mut().keep(source, &file));
     Ok(file)
+}
+
+impl File {
+    /// `program` as a host parsed it from `text`, with no stamps: what the
+    /// check of that same parse is joined to (`join_check`), when the host
+    /// parses in a form of its own.
+    pub fn of_parse(text: &str, program: ast::Program) -> File {
+        let tree = serde_json::to_value(&program).expect("an AST is always JSON");
+        File { program, tree, stamps: BTreeMap::new(), hash: crate::recording::file_hash(text).into() }
+    }
 }
 
 /// Keep up to `capacity` parsed files on this thread, by their text, for a

@@ -242,42 +242,60 @@ pub fn check_answer(program: &Program, catalog: &CatalogSnapshot, options: Check
 
 /// `check_answer`, with what `asked` asks for (`bindings?`, `resume?`, `functions?`).
 pub fn check_answer_with(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions, asked: Asked<'_>) -> Answer {
-    let noting = crate::Noting { story: asked.functions, walks: true, bindings: asked.bindings, resume: asked.resume, fires: None };
-    let (diagnostics, mut checker) = crate::run_check_with(program, catalog, options, noting);
-    checker.stamp_wait_entries();
-    let listens = checker.listens.take_plans();
-    checker.stamp_carried_awaits(program, &listens);
-    let link = checker.imports.link();
-    let root = serde_json::to_value(program).expect("an AST is always JSON");
-    let mut library_trees: std::collections::HashMap<&str, Json> = std::collections::HashMap::new();
-    if let Some(link) = link {
-        for (path, file) in &link.files {
-            library_trees.insert(path.as_str(), serde_json::to_value(&file.program).expect("an AST is always JSON"));
-        }
+    Ran::of(program, catalog, options, asked).answer(program, catalog, asked)
+}
+
+/// A check run for its answer, before the answer is made: what else a
+/// caller reads of the same check is read from `checker` first.
+pub(crate) struct Ran<'c> {
+    diagnostics: Vec<Diagnostic>,
+    pub(crate) checker: Checker<'c>,
+}
+
+impl<'c> Ran<'c> {
+    pub(crate) fn of(program: &Program, catalog: &'c CatalogSnapshot, options: CheckOptions<'c>, asked: Asked<'_>) -> Ran<'c> {
+        let noting = crate::Noting { story: asked.functions, walks: true, bindings: asked.bindings, resume: asked.resume, fires: None };
+        let (diagnostics, checker) = crate::run_check_with(program, catalog, options, noting);
+        Ran { diagnostics, checker }
     }
-    let mut stamps = Vec::new();
-    let mut unplaced = Vec::new();
-    for recorded in &checker.stamps.recorded {
-        let site = &recorded.site;
-        let tree = match &site.file {
-            None => Some(&root),
-            Some(path) => library_trees.get(path.as_str()),
-        };
-        match tree.and_then(|tree| place(tree, &site.nested, &site.span, &recorded.kind)) {
-            Some(path) => stamps.push(stamp_json(recorded, path)),
-            None => unplaced.push(format!("{:?} at {:?} in {:?} (nested {:?})", recorded.kind, site.span, site.file, site.nested)),
+
+    pub(crate) fn answer(self, program: &Program, catalog: &CatalogSnapshot, asked: Asked<'_>) -> Answer {
+        let Ran { diagnostics, mut checker } = self;
+        checker.stamp_wait_entries();
+        let listens = checker.listens.take_plans();
+        checker.stamp_carried_awaits(program, &listens);
+        let link = checker.imports.link();
+        let root = serde_json::to_value(program).expect("an AST is always JSON");
+        let mut library_trees: std::collections::HashMap<&str, Json> = std::collections::HashMap::new();
+        if let Some(link) = link {
+            for (path, file) in &link.files {
+                library_trees.insert(path.as_str(), serde_json::to_value(&file.program).expect("an AST is always JSON"));
+            }
         }
+        let mut stamps = Vec::new();
+        let mut unplaced = Vec::new();
+        for recorded in &checker.stamps.recorded {
+            let site = &recorded.site;
+            let tree = match &site.file {
+                None => Some(&root),
+                Some(path) => library_trees.get(path.as_str()),
+            };
+            match tree.and_then(|tree| place(tree, &site.nested, &site.span, &recorded.kind)) {
+                Some(path) => stamps.push(stamp_json(recorded, path)),
+                None => unplaced.push(format!("{:?} at {:?} in {:?} (nested {:?})", recorded.kind, site.span, site.file, site.nested)),
+            }
+        }
+        let link = link.map(|link| link_json(link, catalog));
+        let unwatched = checker.listens.take_unwatched();
+        let walks = crate::walk_list::function_walks(program, checker.walks.as_deref().unwrap_or_default());
+        let bindings = checker.bindings_json();
+        let functions = asked.functions.then(|| {
+            let rows = checker.story.as_deref().map(|recording| crate::story::movement_rows(&checker, recording, crate::story::Rows::FunctionList)).unwrap_or_default();
+            let has_errors = diagnostics.iter().any(crate::Diagnostic::is_error);
+            crate::functions::function_list(&checker, program, &rows, has_errors)
+        });
+        Answer { diagnostics, stamps, link, listens, walks, bindings, functions, unwatched, unplaced }
     }
-    let link = link.map(|link| link_json(link, catalog));
-    let unwatched = checker.listens.take_unwatched();
-    let walks = crate::walk_list::function_walks(program, checker.walks.as_deref().unwrap_or_default());
-    let bindings = checker.bindings_json();
-    let functions = asked.functions.then(|| {
-        let rows = checker.story.as_deref().map(|recording| crate::story::movement_rows(&checker, recording, crate::story::Rows::FunctionList)).unwrap_or_default();
-        let has_errors = diagnostics.iter().any(crate::Diagnostic::is_error);
-        crate::functions::function_list(&checker, program, &rows, has_errors)
-    });
-    Answer { diagnostics, stamps, link, listens, walks, bindings, functions, unwatched, unplaced }
 }
 
 /// What `check_answer` answers.

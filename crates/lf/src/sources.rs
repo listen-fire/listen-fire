@@ -40,6 +40,11 @@ impl Parsed {
         Parsed { name: file.name.clone(), path: file.path.clone(), source: file.source.clone(), program }
     }
 
+    /// The text the file was read from.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
     /// Each file read, in order: `held`'s reading of a file kept while its
     /// name and text are the ones it was read from.
     pub fn each(files: &[MovementFile], held: &[Rc<Parsed>]) -> Vec<Rc<Parsed>> {

@@ -665,6 +665,19 @@ pub fn record_arg_fit(arg: &Position, param: &Position) -> Option<Result<(), Rec
 /// them; `None` when the program declares no such function.
 pub fn function_params(program: &Program, catalog: &CatalogSnapshot, options: crate::CheckOptions, function: &str) -> Option<Vec<ClosureParam>> {
     let (_, checker) = crate::run_check(program, catalog, options);
+    declared_params(&checker, function)
+}
+
+/// `function_params`, beside the check's answer for the same program, from
+/// one check: a node a fire hands data to is read by the types it stamps.
+pub fn function_params_answered(program: &Program, catalog: &CatalogSnapshot, options: crate::CheckOptions, function: &str) -> (Option<Vec<ClosureParam>>, crate::answer::Answer) {
+    let asked = crate::answer::Asked::default();
+    let ran = crate::answer::Ran::of(program, catalog, options, asked);
+    let params = declared_params(&ran.checker, function);
+    (params, ran.answer(program, catalog, asked))
+}
+
+fn declared_params(checker: &crate::checker::Checker<'_>, function: &str) -> Option<Vec<ClosureParam>> {
     let Resolution::Found(id) = checker.scopes.resolve(ScopeId(0), function) else { return None };
     if checker.scopes.symbol(id).kind != crate::scope::SymbolKind::Movement || checker.movement_declaration(id).is_none_or(|(movement, _)| movement.listen_handler) {
         return None;

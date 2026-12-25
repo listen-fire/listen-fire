@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use movement_parser::ast::{ALIAS_CHAIN_LIMIT, AliasChainTooLong, FireStatement, ImportSource, MovementParam, ParamTypeRef, Program, RValue, Statement, TypeRef, UnionTypeRef, ValueType, ValueTypeKey, follow_aliases};
-use movement_checker::families::arg_fit::{RecordMisfit, function_params, record_arg_fit};
+use movement_checker::families::arg_fit::{RecordMisfit, function_params_answered, record_arg_fit};
 use movement_checker::families::imports::ProgramLink;
 use movement_checker::types::field::{Ty, held_record, strip_absent};
 use movement_checker::types::position::{Instance, InstanceRef, PlaneType, Position, describe_position, display_name_of};
@@ -136,8 +136,8 @@ pub struct FireTarget<'a> {
 pub fn fire_fits(target: &FireTarget, catalog: &CatalogSnapshot, args: &[Json]) -> Result<(), FireRefusal> {
     let name = target.function;
     // The text from outside, in the form the parser reads, as a library's is.
-    let program = movement_parser::stmt::parse_program(&form_of_text(target.source), false)
-        .map_err(|e| FireRefusal::Missing(format!("{name}'s file does not parse: {}", e.message)))?;
+    let text = form_of_text(target.source);
+    let program = movement_parser::stmt::parse_program(&text, false).map_err(|e| FireRefusal::Missing(format!("{name}'s file does not parse: {}", e.message)))?;
     let declared = |handler: bool| {
         program.statements.iter().find_map(|s| match s {
             Statement::Movement(m) if m.name == name && m.listen_handler == handler => Some(m),
@@ -157,12 +157,14 @@ pub fn fire_fits(target: &FireTarget, catalog: &CatalogSnapshot, args: &[Json]) 
         return Err(FireRefusal::Misfit(format!("{name} takes {} arguments, and {} arrived", crate::call::takes(&function.params), args.len())));
     }
     let link = movement_checker::families::imports::link_imports(&program, catalog);
-    let file = DeclaringFile::of(&program, &link, catalog);
     // What a record argument stands for is the checker's to say: the
     // parameters as it types them where they are declared, which a call's
-    // arguments are held to.
+    // arguments are held to; and a node's fields, as the same check typed them.
     let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
-    let Some(checked) = function_params(&program, catalog, options, name) else {
+    let (checked, answer) = function_params_answered(&program, catalog, options, name);
+    let types = crate::program::join_check(crate::program::File::of_parse(&text, program.clone()), &answer.to_json());
+    let file = DeclaringFile::of(&program, &link, catalog, types);
+    let Some(checked) = checked else {
         return Err(FireRefusal::Misfit(format!("{name}'s parameters cannot be judged: the checker finds no function {name} in its file")));
     };
     for ((param, checked), arg) in function.params.iter().zip(&checked).zip(args) {
@@ -202,10 +204,13 @@ struct DeclaringFile<'p> {
     /// The aliases `wanted_name` is inside, first to last: a bound where the
     /// checker did not refuse an alias that names itself.
     aliases_followed: std::cell::RefCell<Vec<String>>,
+    /// The check of the file, joined to it: what a node's fields are read
+    /// by. Err, why the check's answer does not join.
+    types: Result<crate::program::Checked, String>,
 }
 
 impl<'p> DeclaringFile<'p> {
-    fn of(program: &'p Program, link: &'p ProgramLink, catalog: &'p CatalogSnapshot) -> DeclaringFile<'p> {
+    fn of(program: &'p Program, link: &'p ProgramLink, catalog: &'p CatalogSnapshot, types: Result<crate::program::Checked, String>) -> DeclaringFile<'p> {
         let mut originals = HashMap::new();
         for statement in &program.statements {
             if let Statement::Import(import) = statement
@@ -219,7 +224,7 @@ impl<'p> DeclaringFile<'p> {
             }
         }
         let scopes = link.files.iter().map(|(path, linked)| (path.clone(), FileScope::of(&linked.program))).collect();
-        DeclaringFile { program, scope: FileScope::of(program), link, scopes, catalog, originals, aliases_followed: Default::default() }
+        DeclaringFile { program, scope: FileScope::of(program), link, scopes, catalog, originals, aliases_followed: Default::default(), types }
     }
 
     /// Why the node `name`, as `file` reads it (None: the declaring file),
@@ -397,10 +402,13 @@ impl<'p> DeclaringFile<'p> {
                 Some(options) => Wanted::Value(ValueKind::OneOf(options.to_vec())),
                 None => match self.unresolved_node(name, None, 0) {
                     Some(reason) => Wanted::Unjudged(format!("takes `{name}`, which {reason}")),
-                    None => match DeclaredPayload::of(name, &PayloadScope { scope: &self.scope, scopes: &self.scopes, types: None }) {
-                        Ok(Some(node)) => Wanted::Node(node, checked.record()),
-                        Ok(None) => Wanted::Unjudged(format!("takes `{name}`, which its file does not declare")),
-                        Err(why) => Wanted::Unjudged(format!("takes `{name}`: {why}")),
+                    None => match &self.types {
+                        Err(why) => Wanted::Unjudged(format!("takes `{name}`, whose fields cannot be typed: {why}")),
+                        Ok(types) => match DeclaredPayload::of(name, &PayloadScope { scope: &self.scope, scopes: &self.scopes, types: Some(types) }) {
+                            Ok(Some(node)) => Wanted::Node(node, checked.record()),
+                            Ok(None) => Wanted::Unjudged(format!("takes `{name}`, which its file does not declare")),
+                            Err(why) => Wanted::Unjudged(format!("takes `{name}`: {why}")),
+                        },
                     },
                 },
             },
