@@ -1034,7 +1034,10 @@ pub fn same_starting_point(a: &Position, b: &Position) -> bool {
 pub fn position_schema_of_ref(position: &Position) -> Option<std::borrow::Cow<'_, PositionSchema>> {
     use std::borrow::Cow;
     match position {
-        Position::Position(p) => p.instance.schema.positions.get(&p.position).map(Cow::Borrowed),
+        Position::Position(p) => p.instance.schema.positions.get(&p.position).map(Cow::Borrowed).or_else(|| {
+            // A type only written to has no position to read: it declares no field a program can read, so a read of one is refused as a read of any record lacking it.
+            borrowed_write_shape(&p.instance.schema, &p.position).map(|_| Cow::Owned(empty_position_schema()))
+        }),
         Position::Handle(HandlePosition { instance, position: Some(name), .. }) => instance.schema.positions.get(name).map(Cow::Borrowed),
         Position::Meta { instance } => {
             let schema = &instance.schema;

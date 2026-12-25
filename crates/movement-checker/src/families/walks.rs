@@ -955,7 +955,8 @@ fn report_read(typing: &mut Typing, position: &Position, property: &str) {
             );
         }
         Position::Position(p) => {
-            let Some(schema) = p.instance.schema.positions.get(&p.position) else { return };
+            let Some(schema) = position_schema_of_ref(position) else { return };
+            let schema = &*schema;
             if schema.properties.contains_key(property) {
                 report_ambiguous_property(typing, position, schema, property);
                 return;
