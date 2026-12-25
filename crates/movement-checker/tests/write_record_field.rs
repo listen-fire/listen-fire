@@ -406,14 +406,12 @@ fn a_local_node_s_borrowed_record_field_refuses_a_number() {
     assert_eq!(codes_beside_a_local_node("  g = graph<N> { V: 7 }"), ["MOV_GRAPH_FIELD_TYPE"], "a number where a money is asked");
 }
 
-/// The node's statement written after the function that uses it. PINNED, not
-/// right: a function is checked at its statement, before the node below it
-/// settles, so it reads the borrowed field as text, and refuses the right
-/// program (on 0.18.1 as well). TypeScript reads a type wherever in the file
-/// it is declared; settling every node before any function is checked is on
-/// the 0.18.2 list. When it lands this test asserts the two orders agree.
+/// The node's statement written after the function that uses it: the
+/// function reads the borrowed field as the record, as one written below the
+/// node does, since every node settles before a function's body is checked,
+/// as TypeScript reads a type wherever in the file it is declared.
 #[test]
-fn a_function_written_above_the_node_reads_its_borrowed_record_field_as_text_for_now() {
+fn a_function_written_above_the_node_reads_its_borrowed_record_field_as_the_record() {
     let money = r#"{"kind":"record","position":{"kind":"position","position":"tblMoney"}}"#;
     let catalog = holder(money, MONEY_TYPE, "{}", r#"{"Name":"text"}"#).unwrap();
     let codes = |body: &str| -> Vec<String> {
@@ -422,7 +420,7 @@ fn a_function_written_above_the_node_reads_its_borrowed_record_field_as_text_for
     };
     let right = "  g = graph<N> { V: deal.Value }\n  n: <number> = g.V.amount";
     assert_eq!(codes_beside_a_local_node(right), Vec::<String>::new());
-    assert_eq!(codes(right), ["MOV_GRAPH_FIELD_TYPE", "MOV_TEXT_HAS_NO_FIELDS"]);
+    assert_eq!(codes(right), Vec::<String>::new());
 }
 
 /// The codes `rest` gets, written below `c = connect crm`, where `crm`'s

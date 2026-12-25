@@ -269,6 +269,35 @@ impl Bound {
     }
 }
 
+/// Whether checking `statement`, written at a file's top, checks a
+/// function's body: a function's own, or a listen's, which checks the
+/// function it fires.
+fn checks_a_body(statement: &Statement) -> bool {
+    match statement {
+        Statement::Movement(movement) => !movement.listen_handler,
+        Statement::Listen(_) => true,
+        Statement::Import(_)
+        | Statement::Assign(_)
+        | Statement::Shape(_)
+        | Statement::Type(_)
+        | Statement::Write(_)
+        | Statement::Match(_)
+        | Statement::Call(_)
+        | Statement::Fire(_)
+        | Statement::Block(_)
+        | Statement::Link(_)
+        | Statement::Unlink(_)
+        | Statement::Delete(_)
+        | Statement::Refresh(_)
+        | Statement::If(_)
+        | Statement::Await(_)
+        | Statement::Combinator(_)
+        | Statement::Collection(_)
+        | Statement::Return(_)
+        | Statement::Error(_) => false,
+    }
+}
+
 /// A slot by its span and its text (`Span` is not hashable).
 type HoistedKey = ((usize, usize, usize, usize), String);
 
@@ -407,7 +436,11 @@ impl<'c> Checker<'c> {
     pub fn check_statement_list(&mut self, statements: &[Statement], scope: ScopeId) {
         self.hoist_declarations(statements, scope);
         self.prescan_pending(statements, scope);
+        let at_file = self.scopes.scope(scope).parent.is_none();
         for statement in statements {
+            if at_file && checks_a_body(statement) {
+                self.settle_shapes_ahead(statements, scope);
+            }
             self.check_statement_framed(statement, scope);
         }
     }

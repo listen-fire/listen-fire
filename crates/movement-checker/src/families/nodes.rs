@@ -323,8 +323,46 @@ impl Checker<'_> {
         self.nodes.declared.insert(symbol, Declared { instance: declared_instance(&shape.name, DeclaredSchema { schema, held_from }, symbol), declaration });
     }
 
-    /// `settleShape`: a node declaration at its own statement — its field
-    /// types resolved here (a borrowed one's graph is bound by now), its words
+    /// Each node `statements` declares that has not settled, settled now,
+    /// ahead of a function's body: where a function is written does not
+    /// change what a node means inside it, as TypeScript reads a declaration
+    /// hoisted. A node whose fields read a name the file binds further down
+    /// (its connection, written below the function) needs that name bound,
+    /// so it still settles at its own statement.
+    pub(crate) fn settle_shapes_ahead(&mut self, statements: &[movement_parser::ast::Statement], scope: ScopeId) {
+        for statement in statements {
+            let movement_parser::ast::Statement::Shape(shape) = statement else { continue };
+            if self.nodes.settled.contains(&shape.span) || self.reads_a_name_bound_below(shape, scope, &mut Vec::new()) {
+                continue;
+            }
+            self.settle_shape(shape, scope);
+        }
+    }
+
+    /// Whether `shape`'s fields, or the fields of a node it extends, name a
+    /// type through a name the file binds further down: read as the
+    /// statement would read them, with nothing reported or stamped.
+    fn reads_a_name_bound_below(&self, shape: &ShapeDeclaration, scope: ScopeId, seen: &mut Vec<Span>) -> bool {
+        if seen.contains(&shape.span) {
+            return false;
+        }
+        seen.push(shape.span);
+        let mut readings = FieldReadings::default();
+        let mut read: DeclaredSchema = self.schema_of_shape(shape, scope).into();
+        self.apply_shape_field_types(&shape.root, &shape.name, &mut read, scope, &mut readings);
+        if readings.refusals.iter().any(|(refusal, ..)| matches!(refusal, TypeNameRefusal::Resolution(Resolution::Pending))) {
+            return true;
+        }
+        let base = shape.extends.as_ref().and_then(|base| match self.scopes.resolve(scope, &base.name) {
+            Resolution::Found(id) => self.nodes.local.get(&id).cloned(),
+            _ => None,
+        });
+        base.is_some_and(|(base, base_scope)| self.reads_a_name_bound_below(&base, base_scope, seen))
+    }
+
+    /// `settleShape`: a node declaration settled once, at its own statement
+    /// or ahead of a function's body (`settle_shapes_ahead`) — its field
+    /// types resolved (a borrowed one's graph is bound by then), its words
     /// checked, and an `extends` resolved and refused where it is wrong.
     pub fn settle_shape(&mut self, shape: &ShapeDeclaration, scope: ScopeId) {
         if self.nodes.settled.contains(&shape.span) {
