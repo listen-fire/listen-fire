@@ -180,12 +180,12 @@ fn every_place_a_type_is_written_takes_the_walk() {
     assert!(!untested.is_empty(), "{untested:#?}");
 }
 
-/// Whether `found` starts inside `written`, on the first line of `body` that
-/// holds it.
+/// Whether `found` starts inside `written` or at the `<` before it, on the
+/// first line of `body` that holds it.
 fn starts_inside(found: &Diagnostic, body: &str, written: &str) -> bool {
     let (index, line) = body.lines().enumerate().find(|(_, line)| line.contains(written)).unwrap_or_else(|| panic!("{written}"));
     let start = line.find(written).unwrap();
-    found.span.start.line == PRELUDE.lines().count() + index + 1 && (start..start + written.len()).contains(&found.span.start.col.saturating_sub(1))
+    found.span.start.line == PRELUDE.lines().count() + index + 1 && (start.saturating_sub(1)..start + written.len()).contains(&found.span.start.col.saturating_sub(1))
 }
 
 /// A return type is a written type: a walk there that lands nowhere is
@@ -231,6 +231,59 @@ fn a_return_type_s_where_reads_only_its_hops_and_literals() {
         assert_eq!(codes(&found), ["MOV_TYPE_WHERE_NOT_LITERAL"], "{body}: {found:#?}");
         assert!(found[0].message.contains("'base'"), "{}", found[0].message);
     }
+}
+
+/// A walk that lands nowhere, written where `body` writes `UNSELECTED`, is
+/// refused by the walk's own error, once, where it is written; never passed
+/// as untyped.
+fn refused_where_written(body: &str) {
+    refused_inside(body, "UNSELECTED");
+}
+
+/// As `refused_where_written`, the refusal starting inside `at`.
+fn refused_inside(body: &str, at: &str) {
+    let unselected = "pipeline-[:Bases]->-[:Deals]->";
+    let (body, at) = (body.replace("UNSELECTED", unselected), at.replace("UNSELECTED", unselected));
+    let found = checked(&body);
+    assert_eq!(codes(&found), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{body}: {found:#?}");
+    assert!(found[0].message.starts_with("Base has no edge 'Deals'"), "{}", found[0].message);
+    assert!(starts_inside(&found[0], &body, &at), "{body}: {found:#?}");
+}
+
+#[test]
+fn a_parameter_s_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    refused_where_written("function read(d: <UNSELECTED>) {\n  return d.Nope\n}\n");
+}
+
+#[test]
+fn a_typed_variable_s_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    refused_where_written(&format!("function read(d: <{OPS}>) {{\n  e: <UNSELECTED> = d\n  return e.Amount\n}}\n"));
+}
+
+#[test]
+fn a_type_alias_s_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    refused_where_written("type Unselected = <UNSELECTED>\nfunction read(d: <Unselected>) {\n  return d.Nope\n}\n");
+}
+
+#[test]
+fn a_union_member_s_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    refused_where_written(&format!("function read(d: <{OPS} | UNSELECTED>) {{\n  return d.Amount\n}}\n"));
+}
+
+#[test]
+fn a_list_of_records_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    refused_where_written("function read(ds: <UNSELECTED[]>) {\n  return map(ds, (d) => d.Nope)\n}\n");
+}
+
+#[test]
+fn an_is_test_s_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    // An `IS` test's diagnostics stand on the whole test, as a one hop test's do.
+    refused_inside(&format!("function read(d: <{OPS}>) {{\n  if (d is <UNSELECTED>) {{\n    return d.Amount\n  }}\n  return \"\"\n}}\n"), "d is <UNSELECTED>");
+}
+
+#[test]
+fn a_closure_type_s_walk_that_lands_nowhere_is_refused_where_it_is_written() {
+    refused_where_written("function apply(f: <(d: <UNSELECTED>) => <text>>) {\n  return 1\n}\n");
 }
 
 /// A return type of one hop naming a type the connection does not have gets
