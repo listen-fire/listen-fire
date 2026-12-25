@@ -2385,7 +2385,39 @@ impl crate::checker::Checker<'_> {
             self.report(codes::IS_WALK_WHERE_UNDECIDED, message, walk.span);
             return None;
         }
+        if let WalkUse::Test = used
+            && landed.is_some()
+            && !refused
+            && let Some(edge) = self.earlier_where_that_says_more_than_it_selects(walk, scope)
+        {
+            let message = format!(
+                "this test's walk filters '{edge}' by a WHERE of which only some parts select the base or member, and a run cannot apply the other parts to the record the test is of, so the test would hold of records the WHERE leaves out: write only what selects there, or test the record's own fields in the last hop's WHERE"
+            );
+            self.report(codes::IS_WALK_WHERE_UNDECIDED, message, walk.span);
+            return None;
+        }
         landed
+    }
+
+    /// The first earlier hop of a type test's walk whose WHERE selects a
+    /// member by only some of its parts. The host files what selected the
+    /// member; every other part still filters the records of that member in
+    /// a walk, which the key cannot say.
+    fn earlier_where_that_says_more_than_it_selects(&self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId) -> Option<String> {
+        let instance = self.graph_instance(walk.graph, scope)?;
+        let steps = walk.steps()?;
+        let last = steps.iter().rposition(|step| matches!(step, TraversalStep::Edge(_)))?;
+        steps[..last].iter().enumerate().find_map(|(at, step)| {
+            let TraversalStep::Edge(edge) = step else { return None };
+            let filter = edge.expression_filter.as_deref()?;
+            let mut prefix = steps[..=at].to_vec();
+            if let TraversalStep::Edge(unfiltered) = &mut prefix[at] {
+                unfiltered.expression_filter = None;
+            }
+            let (Some(Position::Position(declared)), _) = self.walked_type_by(walk, &prefix, scope) else { return None };
+            let (_, deciding) = crate::types::pinned_member::selected_by(&instance.schema, &declared.position, filter)?;
+            (deciding.len() < conjuncts(filter).len()).then(|| edge.edge_type_id.clone())
+        })
     }
 
     /// The keys the run compares a record's stamp with for a type test's
