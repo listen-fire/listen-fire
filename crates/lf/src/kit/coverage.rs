@@ -132,17 +132,18 @@ impl Coverage {
             failures.push(format!("link {} of {} was never followed: {}", unfollowed.link, unfollowed.type_name, unfollowed.why));
         }
 
-        let created: BTreeSet<&str> = clean
+        let created: BTreeSet<String> = clean
             .writes
             .iter()
             .filter_map(|run| run.result.as_ref().ok())
             .flat_map(|result| &result.write_records)
             .filter(|record| Js::is_true(record.get("committed")) && record.get("action").and_then(Js::as_str) == Some("create"))
             .filter_map(|record| record.get("recordType").and_then(Js::as_str))
+            .flat_map(|stamp| plan.refusals.spellings_of_stamp(stamp))
             .collect();
         let mut writes_done = 0;
         for writable in &plan.writable {
-            if created.contains(writable.as_str()) {
+            if created.contains(writable) {
                 writes_done += 1;
             } else {
                 failures.push(format!("nothing created a {writable}: add a program to {}", clean.writes_folder));
@@ -283,7 +284,7 @@ mod tests {
     use crate::kit::compare::tests::run_returning;
     use crate::kit::compare::NoRun;
     use crate::kit::passes::tests::{exchange, passed};
-    use crate::kit::programs::{read_plan_of_module, CollectionRead, LinkRead, NestedRead};
+    use crate::kit::programs::{read_plan_of_module, CollectionRead, LinkRead, NestedRead, Refusals};
 
     const THINGS: &str = r#"{"schema":{"source":"module"},
         "collections":[{"name":"Things","target":"Thing","readable":true},{"name":"People","target":"Person","readable":true}],
@@ -421,6 +422,18 @@ mod tests {
     fn a_writable_type_nothing_created_fails_by_name() {
         let failures = failures(&clean(ALL_READ, paging(), vec![]));
         assert!(failures.contains(&"nothing created a Thing: add a program to kit-writes".to_string()), "{failures:?}");
+    }
+
+    /// `modules show` names a writable type by the name it shows; the engine stamps a created record with the type's key, or, from a module not yet released for ids, with the name.
+    #[test]
+    fn a_create_stamped_with_the_types_key_or_its_name_covers_the_writable_type_shown_by_that_name() {
+        let schema = r#"{"positions":{"kit_fixture:thing":{"displayName":"Thing","properties":{},"edges":{}}},"collections":{},"writableRoots":{},"refusals":{}}"#;
+        let keyed = ReadPlan { refusals: Refusals::of_schema(movement_parser::catalog::types::read_catalog(schema).unwrap()), ..plan() };
+        for stamp in ["kit_fixture:thing", "Thing"] {
+            let result = RunResult { write_records: vec![Js::parse(format!(r#"{{"recordType":"{stamp}","action":"create","committed":true}}"#).as_bytes()).unwrap()], ..run_returning("null") };
+            let coverage = Coverage::of(&keyed, &clean(ALL_READ, paging(), vec![program("create_thing", result, vec![])]));
+            assert_eq!((coverage.writes.done, coverage.writes.of), (1, 1), "stamped {stamp}: {:?}", coverage.failures);
+        }
     }
 
     #[test]

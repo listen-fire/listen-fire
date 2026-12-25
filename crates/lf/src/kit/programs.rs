@@ -75,6 +75,17 @@ impl Refusals {
         if declared { Declaration::Declared } else { Declaration::Undeclared { shown: shown_name(schema, key).to_string() } }
     }
 
+    /// What a record stamped `stamp` is known by: the stamp, and, read as the engine reads one, its type's key and the name that type shows. `modules show` names a writable type by the name it shows and the catalog by its key, so a plan made from either finds it. A stamp two types show is only itself.
+    pub fn spellings_of_stamp(&self, stamp: &str) -> Vec<String> {
+        let mut spellings = vec![stamp.to_string()];
+        if let Some(schema) = &self.schema
+            && let Stamped::Key(key) = stamped(schema, stamp)
+        {
+            spellings.extend([key.to_string(), shown_name(schema, key).to_string()]);
+        }
+        spellings
+    }
+
     pub fn is_empty(&self) -> bool {
         self.schema.as_ref().and_then(|schema| schema.refusals.as_ref()).is_none_or(|refusals| refusals.0.values().all(Vec::is_empty))
     }
