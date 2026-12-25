@@ -1839,6 +1839,25 @@ mod tests {
         assert_eq!(asked, ["meta:", "Spreadsheet:sh1", "Table:tblE", "Note:nE", "Table:tblL", "Spreadsheet:sh2", "Table:tblD", "Note:nD"], "{source}");
     }
 
+    /// The same pin with nothing to hide an extra ask: no name only a member
+    /// holds is searched in a signature, so a chain the visitor sent that the
+    /// body's walk did not would describe a member this list lacks. The body's
+    /// walk selects one sheet; the types are written by one hop names only,
+    /// among them a name only a member holds in a place that never searched
+    /// for it.
+    #[test]
+    fn a_program_whose_only_walk_selects_one_sheet_asks_for_that_sheet_alone() {
+        let source = format!(
+            "{HEADER}function f(c: <s-[:Spreadsheet]->>) {{\n  \
+               v: <s-[:Log]->[]> = []\n  \
+               o = {OTHER_DEALS} {{ return e.Amount }}\n  \
+               return o\n\
+             }}\n"
+        );
+        let (_, asked) = refined_clashing(&[&source]);
+        assert_eq!(asked, ["meta:", "Spreadsheet:sh2", "Table:tblD", "Note:nD"], "{source}");
+    }
+
     const OTHER_TYPE: &str = "s-[y:Spreadsheet WHERE y.Title == \"Other Sheet\"]->-[:Deals]->";
     const PIPELINE_TYPE: &str = "s-[x:Spreadsheet WHERE x.Title == \"Pipeline Sheet\"]->-[:Deals]->";
 
