@@ -650,6 +650,47 @@ fn members_lists_the_choices_the_check_typed_its_type_as_however_it_is_written()
     }
 }
 
+/// A value built as `graph<D>` from a map nobody could type is judged by
+/// the type the check gave `D`'s field, whatever form that type is written
+/// in: none at all fits only where the check lets the field be absent, and
+/// a number is refused only where the check typed the field as text. One
+/// row per form the check accepts in a node's field.
+#[test]
+fn a_built_graph_judges_a_field_by_the_type_the_check_gave_it_whatever_its_form() {
+    let declared = "type T = <text>\ntype SS = <S>\ntype K2 = <Kind>\ntype BN = <game-[:Bases]->.Name>\ntype N = <game-[:Deals]->.Stage | null>\n";
+    // (form, the check lets it be absent, the check typed it as text)
+    let forms = [
+        ("text", false, true),
+        ("Kind", false, false),
+        ("game-[:Deals]->.Stage", false, false),
+        ("game-[:Bases]->.Name", false, true),
+        ("T", false, true),
+        ("S", false, false),
+        ("A", false, false),
+        ("SS", false, false),
+        ("K2", false, false),
+        ("BN", false, true),
+        ("text | null", true, true),
+        ("Kind | null", true, false),
+        ("game-[:Deals]->.Stage | null", true, false),
+        ("S | null", true, false),
+        ("N", true, false),
+    ];
+    let mut differ = Vec::new();
+    for (written, absent, text) in forms {
+        let node = format!("{declared}node D {{\n  Stage: <{written}>\n}}\nfunction build(v: <json>) {{\n  return graph<D> {{ ...v }}\n}}\n");
+        for (given, fits) in [("{ }", absent), ("{ Stage: 5 }", !text)] {
+            let source = staged(&node, &format!("  d = build({given})\n  write game-[:notes]-> {{ Title: \"built\" }}\n"));
+            let mut model = Model { reply: Data::from(json!({})), calls: Vec::new() };
+            let (titles, outcome) = staged_titles(&source, &mut model);
+            if (titles == ["built"]) != fits {
+                differ.push(format!("<{written}> given {given}: the check says it {}, the run: {outcome}", if fits { "fits" } else { "does not fit" }));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "{differ:#?}");
+}
+
 /// Plain JSON as the eval wire writes it, for scripting a JSON host.
 fn wire(value: Json) -> Json {
     match value {
