@@ -486,10 +486,13 @@ const INTROSPECTIONS: Record<string, unknown> = {
     entries: [entry('tblNote', 'Notes', { readable: false })],
     descriptors: [['tblNote', { typeId: 'tblNote', displayName: 'Notes', fields: [field('title', 'string', { displayName: 'Title', writable: true })], references: [] }]],
   },
+  // The ids sort the other way from the names (`Note` before `Task`, `tbl2`
+  // after `tbl1`), so a union key made from names, or a display made from
+  // ids, differs between the two projections.
   'a union whose members\' ids are not their names': {
     adapterType: 'linking',
     supportsInPlaceUpdate: false,
-    entries: [entry('tblDeal', 'Deal'), entry('tblNote', 'Note', { readable: false, writable: false }), entry('tblTask', 'Task', { writable: false })],
+    entries: [entry('tblDeal', 'Deal'), entry('tbl2', 'Note', { readable: false, writable: false }), entry('tbl1', 'Task', { writable: false })],
     descriptors: [
       [
         'tblDeal',
@@ -497,12 +500,20 @@ const INTROSPECTIONS: Record<string, unknown> = {
           typeId: 'tblDeal',
           displayName: 'Deal',
           fields: [field('name', 'string', { displayName: 'Name', writable: true })],
-          references: [{ fieldId: 'about', name: 'About', targetTypeId: 'tblNote', targetTypeIds: ['tblNote', 'tblTask'], cardinality: 'many', direction: 'outgoing', writable: true }],
+          references: [{ fieldId: 'about', name: 'About', targetTypeId: 'tbl2', targetTypeIds: ['tbl2', 'tbl1'], cardinality: 'many', direction: 'outgoing', writable: true }],
         },
       ],
-      ['tblNote', { typeId: 'tblNote', displayName: 'Note', fields: [field('text', 'string', { displayName: 'Text', writable: true })], references: [] }],
-      ['tblTask', { typeId: 'tblTask', displayName: 'Task', fields: [field('title', 'string', { displayName: 'Title', writable: true })], references: [] }],
+      ['tbl2', { typeId: 'tbl2', displayName: 'Note', fields: [field('text', 'string', { displayName: 'Text', writable: true })], references: [] }],
+      ['tbl1', { typeId: 'tbl1', displayName: 'Task', fields: [field('title', 'string', { displayName: 'Title', writable: true })], references: [] }],
     ],
+  },
+  // A type no describe answered shows its name beside its held-only mark: the
+  // one position that writes both, in the order the two projections must agree on.
+  'a record field that holds a type nothing described, whose id is not its name': {
+    adapterType: 'holding',
+    supportsInPlaceUpdate: false,
+    entries: [entry('tblDeal', 'Deal'), entry('tblMoney', 'money', { readable: false, writable: false })],
+    descriptors: [['tblDeal', { typeId: 'tblDeal', displayName: 'Deal', fields: [field('value', 'record', { displayName: 'Value', writable: true, record: { typeId: 'tblMoney' } })], references: [] }]],
   },
   'a record field that holds a type whose id is not its name': {
     adapterType: 'holding',
@@ -556,7 +567,8 @@ const EXERCISES: Record<string, { members: string[]; notes: number }> = {
   'a type only written to, whose id is its name': { members: ['writableRoots'], notes: 0 },
   'two types of one connection that share a name': { members: ['tblA', 'tblB', 'Pipeline Deals', 'Ops Deals', 'displayName'], notes: 0 },
   'a type only written to, whose id is not its name': { members: ['tblNote', 'displayName'], notes: 0 },
-  'a union whose members\' ids are not their names': { members: ['unions', 'unionDisplayNames', 'createShapes', 'tblNote', 'tblTask', 'displayName'], notes: 0 },
+  'a union whose members\' ids are not their names': { members: ['unions', 'unionDisplayNames', 'createShapes', 'tbl1', 'tbl2', 'displayName'], notes: 0 },
+  'a record field that holds a type nothing described, whose id is not its name': { members: ['tblMoney', 'undescribed', 'heldOnly', 'displayName'], notes: 0 },
   'a record field that holds a type whose id is not its name': { members: ['tblMoney', 'heldOnly', 'displayName'], notes: 0 },
   'record fields that hold types marked not readable, and a union with a member marked not readable': { members: ['money', 'fx', 'unions', 'heldOnly'], notes: 0 },
   'a write whose variants name types whose ids are not their names': { members: ['discriminated', 'A', 'B', 'Extra', 'Other'], notes: 1 },
