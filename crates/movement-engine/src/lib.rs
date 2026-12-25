@@ -98,6 +98,8 @@ mod is_where_tests;
 #[cfg(test)]
 mod is_walk_tests;
 #[cfg(test)]
+mod written_types_tests;
+#[cfg(test)]
 mod union_link_tests;
 
 use serde_json::Value as Json;

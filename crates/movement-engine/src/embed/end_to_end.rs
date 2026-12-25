@@ -582,6 +582,73 @@ fn a_line_drafted_through_a_described_field_reaches_the_model_and_is_written() {
     }
 }
 
+/// The world with deals whose `Stage` is a choice of "Won" or "Lost", and
+/// bases that lead to them.
+fn staged_catalog() -> Catalog {
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    let schema = &mut catalog["adapters"]["world"]["schemas"][""];
+    schema["positions"]["Deal"] = json!({ "properties": { "Name": "text", "Stage": { "kind": "enum", "options": ["Won", "Lost"] } }, "edges": {}, "displayName": "Deals" });
+    schema["positions"]["Base"] = json!({ "properties": { "Name": "text" }, "edges": { "Deals": { "target": "Deal" } } });
+    schema["collections"]["Bases"] = json!({ "target": "Base" });
+    schema["collections"]["Deals"] = json!({ "target": "Deal" });
+    Catalog::from_json(&catalog.to_string()).unwrap()
+}
+
+/// A movement over the staged world: its types, then `declared`, then `body`
+/// as its one function's.
+fn staged(declared: &str, body: &str) -> String {
+    format!(
+        "import {{ world }} from adapters\ngame = connect world\n\
+         type Kind = <\"A\" | \"B\">\n\
+         type S = <game-[:Deals]->.Stage>\n\
+         type A = <game-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->.Stage>\n\
+         {declared}function m(monster: <game-[:Monster]->>) {{\n{body}}}\nlisten to game-[:Monster]-> fire m\n"
+    )
+}
+
+fn staged_titles(source: &str, model: &mut Model) -> (Vec<String>, String) {
+    let catalog = staged_catalog();
+    let refused: Vec<Problem> = check(source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
+    assert_eq!(refused, vec![], "{source}");
+    let mut world = World::default();
+    let event = Event::new("world", Data::map([("Name", Data::text("Dragon")), ("Slayer", Data::text("Ada"))])).of_type("monster.slain").about("Monster", "m1");
+    let input = RunInput::new(source, event, NOW).function("m").catalog(catalog);
+    let outcome = block_on(run(&mut Hosts::new().adapters(&mut world).models(model), &input));
+    (titles(&world).into_iter().map(str::to_string).collect(), format!("{outcome:?}"))
+}
+
+/// A node's field typed by a `type` whose type is a borrowed field is the
+/// choice the check typed it as at run too: the model is offered the
+/// choices, and a reply outside them is not taken, whether the `type`
+/// borrows through one hop or names its record by a walk.
+#[test]
+fn an_extraction_offers_and_holds_the_choice_the_check_typed_a_field_by_an_alias_as() {
+    for alias in ["S", "A"] {
+        let source = staged(&format!("node Found {{\n  Stage: <{alias}>\n}}\n"), "  stage = extractOne([monster.Name], Found)?.Stage\n  write game-[:notes]-> { Title ?: stage }\n");
+        for (replied, written) in [("Won", vec!["Won".to_string()]), ("Pending", vec![])] {
+            let reply = json!({ "record": { "Stage": { "value": replied, "evidence": { "item": 0, "quote": "Dragon" } } } });
+            let mut model = Model { reply: Data::from(reply), calls: Vec::new() };
+            let (titles, outcome) = staged_titles(&source, &mut model);
+            assert_eq!(titles, written, "<{alias}>, the model replying {replied}: {outcome}");
+            let asked = format!("{} {}", model.calls[0].system, serde_json::to_string(&model.calls[0].blocks).unwrap());
+            assert!(asked.contains("Won") && asked.contains("Lost"), "<{alias}>: the choices are offered: {asked}");
+        }
+    }
+}
+
+/// `members(<T>)` lists the choices the check typed `T` as, however `T` is
+/// written.
+#[test]
+fn members_lists_the_choices_the_check_typed_its_type_as_however_it_is_written() {
+    let stage = vec!["Won".to_string(), "Lost".to_string()];
+    for (written, listed) in [("Kind", vec!["A".to_string(), "B".to_string()]), ("game-[:Deals]->.Stage", stage.clone()), ("S", stage.clone()), ("A", stage)] {
+        let source = staged("", &format!("  xs = members(<{written}>)\n  map(xs, (x) => {{ write game-[:notes]-> {{ Title: x }} }})\n"));
+        let mut model = Model { reply: Data::from(json!({})), calls: Vec::new() };
+        let (titles, outcome) = staged_titles(&source, &mut model);
+        assert_eq!(titles, listed, "members(<{written}>): {outcome}");
+    }
+}
+
 /// Plain JSON as the eval wire writes it, for scripting a JSON host.
 fn wire(value: Json) -> Json {
     match value {
