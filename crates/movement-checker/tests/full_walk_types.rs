@@ -473,6 +473,26 @@ fn every_place_a_borrowed_type_is_written_gets_a_typed_variable_s_refusals() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A typed variable whose borrowed type is refused says why, and nothing
+/// more: a value that fits no borrowed type is not then held to one.
+#[test]
+fn a_typed_variable_whose_borrow_is_refused_says_only_the_refusal() {
+    let rows: [(&str, &[&str]); 4] = [
+        ("pipeline_module-[:Bases]->.Name", &["MOV_BORROW_UNKNOWN_GRAPH"]),
+        ("nobody-[:Deals]->.Stage", &["MOV_BORROW_UNKNOWN_GRAPH"]),
+        ("pipeline-[:Nope]->.Stage", &["MOV_BORROW_UNKNOWN_ROOT"]),
+        ("pipeline-[:Bases]->.Nope", &["MOV_BORROW_UNKNOWN_ROOT"]),
+    ];
+    let mut wrong = Vec::new();
+    for (written, expected) in rows {
+        let (codes, messages) = refusals(&format!("function read() {{\n  d: <{written}> = 5\n  return d\n}}\n"));
+        if codes != expected.to_vec() {
+            wrong.push(format!("{written}: {codes:?} {messages:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// An `IS` test's type is read by the test itself, which narrows its
 /// subject by it, not by the one method every other place calls; it lacks
 /// the adapter step. Left for the coordinator, with the lines, in the
