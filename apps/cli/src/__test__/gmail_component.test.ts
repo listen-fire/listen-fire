@@ -188,7 +188,7 @@ test('Gmail as a component: a walk, a send, and a poll that fires one run', { ti
     assert.equal(sent.code, 0, sent.out);
     const send = await shown(dir, 'send');
     assert.equal(send.record.status, 'completed', send.out);
-    assert.deepEqual(send.record.writes, [['Message', 'create', true]], send.out);
+    assert.deepEqual(send.record.writes, [['gmail:message', 'create', true]], send.out);
     const held = await fake.state();
     assert.equal(held.outbox.length, 1, JSON.stringify(held.outbox));
 
@@ -335,7 +335,7 @@ test('Gmail as a component: a draft is kept unsent, signed in with drafts enable
     assert.equal(drafted.code, 0, drafted.out);
     const draft = await shown(dir, 'draft');
     assert.equal(draft.record.status, 'completed', draft.out);
-    assert.deepEqual(draft.record.writes, [['Draft', 'create', true]], draft.out);
+    assert.deepEqual(draft.record.writes, [['gmail:draft', 'create', true]], draft.out);
     const held = await fake.state();
     assert.equal(held.drafts.length, 1, JSON.stringify(held.drafts));
     assert.equal(held.outbox.length, 0, 'nothing was sent');

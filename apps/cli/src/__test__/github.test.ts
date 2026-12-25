@@ -176,7 +176,7 @@ test('listen-fire run --poll arms, fires once per new notification the listen se
       assert.equal(shown.code, 0, shown.out);
       const record = JSON.parse(shown.out) as { run?: { status?: string; writeRecords?: Array<{ adapter: string; recordType: string }> } };
       assert.equal(record.run?.status, 'completed', shown.out);
-      assert.ok(record.run?.writeRecords?.some((w) => w.adapter === 'slack' && w.recordType === 'Message'), shown.out);
+      assert.ok(record.run?.writeRecords?.some((w) => w.adapter === 'slack' && w.recordType === 'slack:message'), shown.out);
     }
     console.log(runs.out.trim());
   } finally {

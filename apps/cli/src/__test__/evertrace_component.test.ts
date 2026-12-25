@@ -217,8 +217,10 @@ test('Evertrace as its WebAssembly component: reads, each write, and two polls',
     assert.equal(linked.record.run?.status, 'completed', linked.out);
     assert.deepEqual(linked.record.run?.returned?.value, { found: ['Marcus Webb'], entries: ['Priya Narayanan'] }, linked.out);
 
-    // The writes: each reaches the fake and is read back through it.
-    for (const [program, recordType] of [['make_list', 'List'], ['make_search', 'Search'], ['add_to_list', 'List Entry'], ['screen', 'Signal']] as const) {
+    // The writes: each reaches the fake and is read back through it. A create
+    // is sent as the type's id; the update of a walked signal keeps the stamp
+    // the module gave the record, which this module still writes as the name.
+    for (const [program, recordType] of [['make_list', 'evertrace:list'], ['make_search', 'evertrace:search'], ['add_to_list', 'evertrace:list_entry'], ['screen', 'Signal']] as const) {
       const wrote = await run(dir, 'run', program);
       assert.equal(wrote.code, 0, `${program}: ${wrote.out}`);
       const written = await shown(dir, program);

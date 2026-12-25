@@ -104,7 +104,7 @@ test('GitHub as its WebAssembly component: a walk, a comment written, and a poll
     assert.equal(commented.code, 0, commented.out);
     const comment = await shown(dir, 'comment');
     assert.equal(comment.record.run?.status, 'completed', comment.out);
-    assert.ok(comment.record.run?.writeRecords?.some((w) => w.adapter === 'github' && w.recordType === 'Comment'), comment.out);
+    assert.ok(comment.record.run?.writeRecords?.some((w) => w.adapter === 'github' && w.recordType === 'github:comment'), comment.out);
     assert.deepEqual(github.comments('acme/api', 42).map((c) => c.body), ['Looking at this today.']);
 
     // The poll: the first sets the mark and fires nothing; a thread that moves

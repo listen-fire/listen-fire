@@ -58,7 +58,7 @@ test('the fixture connects, checks and runs against its fake', async () => {
     const ran = lfSync(dir, 'run', 'create_thing', '--json');
     assert.equal(ran.code, 0, ran.out);
     const { runs } = JSON.parse(ran.out) as { runs: Array<{ writeRecords: Array<{ recordType: string }> }> };
-    assert.equal(runs[0]!.writeRecords[0]!.recordType, 'Thing');
+    assert.equal(runs[0]!.writeRecords[0]!.recordType, 'kit_fixture:thing');
   } finally {
     fake.stop();
     if (dir !== undefined) rmSync(join(dir, '..'), { recursive: true, force: true });
