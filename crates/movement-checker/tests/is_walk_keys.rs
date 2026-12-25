@@ -278,6 +278,73 @@ fn an_earlier_hop_s_selection_is_accepted_whether_another_member_shares_the_type
     assert_eq!(keys, [json!(["tblB"])], "keyed by the Ops base's own table");
 }
 
+/// The plain `Base` reaching `tblB` as the Ops base does: the selection names
+/// nothing the plain type does not reach, and is accepted as it is where the
+/// plain type reaches nothing.
+#[test]
+fn an_earlier_hop_s_selection_is_accepted_when_the_plain_type_reaches_the_same_type() {
+    let mut schema = schema();
+    schema["positions"]["Base"]["edges"] = json!({ "Deals": { "target": "tblB" } });
+    let (errored, keys) = keys_of_test_against(&loaded(schema), OPS_ROWS, OPS);
+    assert_eq!(errored, Vec::<String>::new());
+    assert_eq!(keys, [json!(["tblB"])]);
+}
+
+/// A WHERE that picks no member filters records the run cannot see, whatever
+/// the plain type reaches.
+#[test]
+fn an_earlier_hop_s_where_that_picks_no_member_is_refused_whatever_the_plain_type_reaches() {
+    let mut schema = schema();
+    schema["positions"]["Base"]["edges"] = json!({ "Deals": { "target": "tblB" } });
+    let (refused, _) = refused_test_against(&loaded(schema), OPS_ROWS, "pipeline-[o:Bases WHERE o.Region == \"EU\"]->-[:Deals]->");
+    assert_eq!(refused.len(), 1, "{refused:#?}");
+    assert!(refused[0].starts_with("MOV_IS_WALK_WHERE_UNDECIDED ") && refused[0].contains("picks no member"), "{refused:#?}");
+}
+
+/// The key of a hop's selection at `position`.
+fn key_at(position: &str, hop: &str) -> String {
+    let Ok(Expression::Traverse { steps, .. }) = expression_of_text(&format!("__movement_path_root__{hop}.`__probe__`")) else { panic!("{hop}") };
+    let [TraversalStep::Edge(edge)] = steps.as_slice() else { panic!("{hop}") };
+    refinement_key(position, &serde_json::to_value(edge.expression_filter.as_deref().unwrap()).unwrap())
+}
+
+/// Bases are reached through a workspace the host filed a selection for, and
+/// that workspace's bases are a type of their own, whose `Ops` base holds
+/// `Deals`. Whether the program also writes the plain `Bases` selection, which
+/// a host then files as well, changes nothing the test says.
+fn catalog_of_a_workspace_s_bases(plain_selection_filed: bool) -> CatalogSnapshot {
+    let w1 = "-[w:Workspaces WHERE w.Name == \"W1\"]->";
+    let ops = "-[b:Bases WHERE b.Name == \"Ops\"]->";
+    let mut schema = schema();
+    schema["positions"]["Workspace \"W1\""] = json!({ "properties": { "Name": "text" }, "edges": { "Bases": { "target": "Base in W1" } } });
+    schema["positions"]["Base in W1"] = json!({ "properties": { "Name": "text" }, "edges": {} });
+    schema["positions"]["Base \"Ops\""]["edges"] = json!({ "Deals": { "target": "tblD" } });
+    schema["positions"]["tblD"] = json!({ "properties": { "Amount": "text" }, "edges": {}, "displayName": "Deals" });
+    schema["refinements"][key_at("Workspace", w1)] = json!("Workspace \"W1\"");
+    schema["selectedBy"][key_at("Workspace", w1)] = json!([0]);
+    schema["refinements"][key_at("Base in W1", ops)] = json!("Base \"Ops\"");
+    schema["selectedBy"][key_at("Base in W1", ops)] = json!([0]);
+    if !plain_selection_filed {
+        for table in ["refinements", "selectedBy"] {
+            schema[table].as_object_mut().unwrap().remove(&key_at("Base", ops));
+        }
+    }
+    loaded(schema)
+}
+
+/// What a test says does not move with another line of the program: a type
+/// is named by the selections its own walk writes.
+#[test]
+fn a_type_test_s_verdict_does_not_move_with_a_selection_another_line_of_the_program_files() {
+    let walk = "pipeline-[w:Workspaces WHERE w.Name == \"W1\"]->-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->";
+    let subject = "pipeline-[w:Workspaces WHERE w.Name == \"W1\"]->-[b:Bases WHERE b.Name == \"Ops\"]->-[d:Deals]->";
+    for plain_selection_filed in [false, true] {
+        let (errored, keys) = keys_of_test_against(&catalog_of_a_workspace_s_bases(plain_selection_filed), subject, walk);
+        assert_eq!(errored, Vec::<String>::new(), "plain selection filed: {plain_selection_filed}");
+        assert_eq!(keys, [json!(["tblD"])], "plain selection filed: {plain_selection_filed}");
+    }
+}
+
 /// A host that files its selections and names no part as deciding: a WHERE
 /// of one part is decided by it, and one of several parts may be filtering
 /// the picked base by the rest, which the key cannot say.
