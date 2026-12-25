@@ -2380,6 +2380,18 @@ impl crate::checker::Checker<'_> {
     }
 }
 
+/// The keys a record of `landed` is one of: its type, or a union's, which
+/// `is_of` reads through; a walk's landings joined into no union of the
+/// catalog's are each of its members.
+fn landed_keys(schema: &movement_parser::catalog::types::InstanceSchema, landed: &Position) -> Option<Vec<String>> {
+    match landed {
+        Position::Position(landed) => Some(vec![landed.position.clone()]),
+        Position::Union(union) if schema.unions.as_ref().is_some_and(|unions| unions.contains_key(&union.union)) => Some(vec![union.union.clone()]),
+        Position::Union(union) => Some(union.variants.clone()),
+        _ => None,
+    }
+}
+
 /// The subject's pins extended by the test's; `None` when they contradict.
 fn merge_pins(subject: &[(String, String)], test: &[(String, String)]) -> Option<Vec<(String, String)>> {
     let mut merged = subject.to_vec();
@@ -2503,15 +2515,23 @@ impl crate::checker::Checker<'_> {
             let message = format!("'{}' has no position type '{position}'{}", type_.graph, it_has(&available));
             self.report(codes::UNKNOWN_POSITION, message, span);
         }
-        let keyed = if let (Some(_), Some(hops)) = (&instance, &type_.hops_raw)
+        let keyed = if let (Some(instance), Some(hops)) = (&instance, &type_.hops_raw)
             && crate::types::event_address::is_longer_walk(hops)
         {
             // A true test of a walk is a true test of the record type it
             // lands on, by its key. A walk landing on one of several types
             // narrows nothing: what only some offer stays refused.
             let walk = crate::binding_types::WrittenWalk { graph: &type_.graph, hops, span };
-            let Some(Position::Position(landed)) = self.report_written_walk(&walk, scope) else { return };
-            movement_parser::lowering::condition::IsType { graph: type_.graph.clone(), position: Some(landed.position.clone()), hops_raw: None }
+            let landed = self.report_written_walk(&walk, scope);
+            if let Some(keys) = landed.as_ref().and_then(|landed| landed_keys(&instance.schema, landed)) {
+                self.stamp_is_keys(span, type_, keys);
+            }
+            match landed {
+                Some(Position::Position(landed)) => {
+                    movement_parser::lowering::condition::IsType { graph: type_.graph.clone(), position: Some(landed.position.clone()), hops_raw: None }
+                }
+                _ => return,
+            }
         } else {
             if let (Some(instance), Some(hops)) = (&instance, &type_.hops_raw)
                 && !self.check_is_walk(instance, hops, span, scope)
@@ -2519,6 +2539,13 @@ impl crate::checker::Checker<'_> {
                 return;
             }
             let Some(keyed) = self.is_type_by_key(type_.clone(), scope) else { return };
+            let key = match (&instance, &keyed.hops_raw) {
+                (Some(instance), Some(hops)) => landed_as_type(instance, &keyed.graph, hops).and_then(|landed| landed.position),
+                _ => keyed.position.clone(),
+            };
+            if let Some(key) = key {
+                self.stamp_is_keys(span, type_, vec![key]);
+            }
             keyed
         };
         let type_ = &keyed;

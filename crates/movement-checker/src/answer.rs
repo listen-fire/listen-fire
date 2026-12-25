@@ -20,7 +20,10 @@
 //! - on a plain `await` of an edge that can also be listed, that it reads
 //!   the listing first (`listsFirst`);
 //! - on a write field naming a node as the shape of what lands on an edge
-//!   off the written record, the node's fields (`nodeSchema`).
+//!   off the written record, the node's fields (`nodeSchema`);
+//! - on an `if` condition, the keys each `IS` test's type resolved to
+//!   (`isKeys`): a type written as a walk is typed through selections only
+//!   the check has.
 //!
 //! The engine re-parses the source, so these cross as STAMPS keyed by the
 //! node's place in the program's JSON (a JSON Pointer; through a nested
@@ -61,6 +64,10 @@ pub enum StampKind {
     /// (`answerShapeFrom`): the node's fields, `{fields: {name: type}}`,
     /// sent as the field's value.
     NodeSchema(Json),
+    /// On an `if` condition: each `IS` test's type, as written in place,
+    /// with the keys it resolved to. The run has no selections, so it
+    /// cannot walk a type itself.
+    IsKeys(Vec<(movement_parser::lowering::condition::IsType, Vec<String>)>),
 }
 
 impl StampKind {
@@ -148,6 +155,21 @@ impl Checker<'_> {
             return;
         }
         recorded.push(Recorded { site, kind });
+    }
+
+    /// Records that the `IS` test of `tested` in the condition at `span`
+    /// resolved to `keys`, beside the condition's other tests.
+    pub(crate) fn stamp_is_keys(&mut self, span: Span, tested: &movement_parser::lowering::condition::IsType, keys: Vec<String>) {
+        let site = self.stamp_site(span);
+        let earlier = self.stamps.recorded.iter_mut().find_map(|r| match &mut r.kind {
+            StampKind::IsKeys(entries) if r.site == site => Some(entries),
+            _ => None,
+        });
+        let Some(entries) = earlier else { return self.stamp_at(site, StampKind::IsKeys(vec![(tested.clone(), keys)])) };
+        match entries.iter_mut().find(|(written, _)| written == tested) {
+            Some(entry) => entry.1 = keys,
+            None => entries.push((tested.clone(), keys)),
+        }
     }
 
     /// Checking the call at `at` in the slot at `slot`: a stamp recorded
@@ -310,6 +332,7 @@ fn stamp_json(recorded: &Recorded, path: String) -> Json {
         StampKind::CarriedAwaits(by_type) => stamp["carriedAwaits"] = json!(by_type),
         StampKind::ListsFirst => stamp["listsFirst"] = json!(true),
         StampKind::NodeSchema(schema) => stamp["nodeSchema"] = schema.clone(),
+        StampKind::IsKeys(entries) => stamp["isKeys"] = entries.iter().map(|(tested, keys)| json!({ "type": tested, "keys": keys })).collect(),
     }
     stamp
 }
@@ -338,6 +361,7 @@ fn place(tree: &Json, nested: &[(Span, At)], span: &Span, kind: &StampKind) -> O
                 StampKind::CarriedAwaits(_) => is_parameter(node, path),
                 StampKind::ListsFirst => is_awaited_traversal(node, path),
                 StampKind::NodeSchema(_) => is_write_field_value(node, path),
+                StampKind::IsKeys(_) => is_condition(node, path),
             }
     };
     let (path, _) = find(&read, "", &fits)?;
@@ -392,6 +416,12 @@ pub fn is_awaited_traversal(node: &Json, path: &str) -> bool {
 pub fn is_write_field_value(node: &Json, path: &str) -> bool {
     let mut tokens = path.rsplit('/');
     tokens.next() == Some("value") && tokens.next().is_some_and(|i| i.parse::<usize>().is_ok()) && tokens.next() == Some("fields") && is_slot(node)
+}
+
+/// An `if` arm's condition (`…/arms/<n>/condition`).
+pub fn is_condition(node: &Json, path: &str) -> bool {
+    let mut tokens = path.rsplit('/');
+    tokens.next() == Some("condition") && tokens.next().is_some_and(|i| i.parse::<usize>().is_ok()) && tokens.next() == Some("arms") && is_slot(node)
 }
 
 /// An expression slot as the parser writes one.
