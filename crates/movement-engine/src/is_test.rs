@@ -267,7 +267,7 @@ impl Run<'_> {
     fn required_shape(&self, shape: &ShapeBinding) -> Result<Required, Failure> {
         let chain = self.shape_chain(shape)?;
         let mut folded: Option<Required> = None;
-        for link in chain.iter().rev() {
+        for (link, _) in chain.iter().rev() {
             let own = Required::of(&link.root);
             folded = Some(match folded {
                 None => own,

@@ -7,17 +7,17 @@
 //! edge, or a copy plan that walks edges is not this engine's yet.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use movement_parser::ast::{MapSpread, NodeEntry, NodeLiteral, ParamTypeRef, ShapeNode};
+use movement_parser::ast::{MapSpread, NodeEntry, NodeLiteral, ShapeNode};
+use movement_parser::catalog::types::{FieldType, Scalar};
 use serde_json::Value as Json;
 
 use crate::bindings::{Binding, Edge, LandingShape, Node, Scope, ShapeBinding};
 use crate::env::Trail;
 use crate::eval::{EvalError, Evaluated, Prov};
 use crate::js::{Js, JsObject};
-use crate::program::Stamp;
+use crate::program::{DeclaringFile, Stamp};
 use crate::run::{Failure, Run, Stop};
 
 type Built<'s> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Rc<RefCell<Node>>, Stop>> + 's>>;
@@ -180,9 +180,11 @@ impl Run<'_> {
         let shape = self.resolved_shape(&declared).map_err(Stop::Thrown)?;
         let built = self.build_graph_body(literal, scope, path, Some(&shape)).await?;
         let spreads = spreads_anywhere(literal);
-        let aliases = self.checked.declarations.of_file(&declared.declared.file).map(|file| &file.aliases);
-        if let Some(misfit) = graph_value_misfit(&Binding::Node(built.clone()), &shape, aliases, "", !spreads)
-        {
+        let chain = self.shape_chain(&declared).map_err(Stop::Thrown)?;
+        // Base first, as the resolved shape folds them: each part judged by the file that declares it.
+        let parts: Vec<(&DeclaringFile, &ShapeNode)> = chain.iter().rev().map(|(link, file)| (file, &link.root)).collect();
+        let judged = GraphJudge { checked: &self.checked, presence_only: !spreads };
+        if let Some(misfit) = judged.misfit(&Binding::Node(built.clone()), &parts, "").map_err(|message| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", message)))? {
             return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("the value built for 'graph<{name}>' doesn't fit it: {misfit}"))));
         }
         Ok(built)
@@ -290,8 +292,9 @@ impl Run<'_> {
     /// run.ts `shapeChain`: the declaration and each base its `extends`
     /// names, `shape` first, each base found where the one naming it was
     /// declared — a library's in its library, one declared in a body in that
-    /// body's scope, any other in its file.
-    pub(crate) fn shape_chain(&self, shape: &ShapeBinding) -> Result<Vec<movement_parser::ast::ShapeDeclaration>, Failure> {
+    /// body's scope, any other in its file; each with the file that declares
+    /// it, by which the check typed its fields.
+    pub(crate) fn shape_chain(&self, shape: &ShapeBinding) -> Result<Vec<(movement_parser::ast::ShapeDeclaration, crate::program::DeclaringFile)>, Failure> {
         let mut chain: Vec<(movement_parser::ast::ShapeDeclaration, crate::program::DeclaringFile)> = Vec::new();
         let mut at = (shape.declared.clone(), shape.body_scope());
         loop {
@@ -316,14 +319,14 @@ impl Run<'_> {
                 )
             })?;
         }
-        Ok(chain.into_iter().map(|(declaration, _)| declaration).collect())
+        Ok(chain)
     }
 
     /// The declaration as the whole tree it stands for (`resolvedShape` →
     /// `inheritDeclaration`): each base's fields and nodes ahead of its own.
     pub(crate) fn resolved_shape(&self, shape: &ShapeBinding) -> Result<ShapeNode, Failure> {
         let chain = self.shape_chain(shape)?;
-        let mut links = chain.into_iter().rev();
+        let mut links = chain.into_iter().rev().map(|(link, _)| link);
         let mut resolved = links.next().expect("a chain holds its declaration").root;
         for link in links {
             let mut root = link.root;
@@ -613,45 +616,59 @@ fn spreads_anywhere(literal: &NodeLiteral) -> bool {
 }
 
 /// `graphValueMisfit`: what a built graph lacks of its shape (every field
-/// present unless nullable; unless only presence is asked, each primitive
-/// its kind), recursively through its children's landings.
-fn graph_value_misfit(binding: &Binding, shape: &ShapeNode, aliases: Option<&BTreeMap<String, ParamTypeRef>>, path: &str, presence_only: bool) -> Option<String> {
-    let Binding::Node(node) = binding else { return None };
-    let node = node.borrow();
-    for field in &shape.fields {
-        let value = node.fields.get(&field.name).cloned().unwrap_or(Js::Undefined);
-        // A field typed by an alias is judged as the type written in place.
-        let (named, absent) = crate::listen_landing::through_aliases(&field.type_, |name| aliases.and_then(|aliases| aliases.get(name)));
-        if value.is_nullish() {
-            if field.nullable == Some(true) || absent {
-                continue;
+/// present unless the check lets it be absent; unless only presence is
+/// asked, each the primitive kind the check typed it as), recursively
+/// through its children's landings.
+struct GraphJudge<'c> {
+    checked: &'c crate::program::Checked,
+    presence_only: bool,
+}
+
+impl GraphJudge<'_> {
+    /// `parts`: the node's own tree and each base's, base first, each with
+    /// the file that declares it. Err when the check handed no type for a
+    /// field only the check resolves.
+    fn misfit(&self, binding: &Binding, parts: &[(&DeclaringFile, &ShapeNode)], path: &str) -> Result<Option<String>, String> {
+        let Binding::Node(node) = binding else { return Ok(None) };
+        let node = node.borrow();
+        for (file, shape) in parts {
+            for field in &shape.fields {
+                let (type_, absent) = self.checked.field_type(file, &shape.name, field)?;
+                let value = node.fields.get(&field.name).cloned().unwrap_or(Js::Undefined);
+                if value.is_nullish() {
+                    if absent {
+                        continue;
+                    }
+                    return Ok(Some(format!("it has no {path}`{}`", field.name)));
+                }
+                if self.presence_only {
+                    continue;
+                }
+                let want = match type_ {
+                    Some(FieldType::Scalar(Scalar::Text)) => Some(("string", "text")),
+                    Some(FieldType::Scalar(Scalar::Number)) => Some(("number", "number")),
+                    Some(FieldType::Scalar(Scalar::Boolean)) => Some(("boolean", "boolean")),
+                    _ => None,
+                };
+                if let Some((want, named)) = want
+                    && value.type_of() != want
+                {
+                    return Ok(Some(format!("its {path}`{}` is a {}, not {named}", field.name, value.type_of())));
+                }
             }
-            return Some(format!("it has no {path}`{}`", field.name));
         }
-        if presence_only {
-            continue;
-        }
-        let want = match named.as_deref().unwrap_or_default() {
-            "text" => Some("string"),
-            "number" => Some("number"),
-            "boolean" => Some("boolean"),
-            _ => None,
-        };
-        if let Some(want) = want
-            && value.type_of() != want
-        {
-            return Some(format!("its {path}`{}` is a {}, not {}", field.name, value.type_of(), named.as_deref().unwrap_or_default()));
-        }
-    }
-    for child in &shape.children {
-        let landings = node.edges.iter().find(|(e, _)| *e == child.name).map(|(_, e)| e.landings.clone()).unwrap_or_default();
-        for landing in &landings {
-            if let Some(misfit) = graph_value_misfit(landing, child, aliases, &format!("{path}{} → ", child.name), presence_only) {
-                return Some(misfit);
+        for (file, shape) in parts {
+            for child in &shape.children {
+                let landings = node.edges.iter().find(|(e, _)| *e == child.name).map(|(_, e)| e.landings.clone()).unwrap_or_default();
+                for landing in &landings {
+                    if let Some(misfit) = self.misfit(landing, &[(file, child)], &format!("{path}{} → ", child.name))? {
+                        return Ok(Some(misfit));
+                    }
+                }
             }
         }
+        Ok(None)
     }
-    None
 }
 
 /// `spreadIntoGraph`: a map's keys into a graph node — a nested map, or a

@@ -248,25 +248,8 @@ impl<'a, F: Firing> Builder<'a, F> {
         }
     }
 
-    /// A field's type as the check resolved it, and whether it may be
-    /// absent. A check that hands none (a host's own check of an earlier
-    /// release) leaves a primitive its own name; any other type only the
-    /// check can resolve, so the extraction stops rather than run untyped.
     fn field_type(&self, node: &str, field: &ast::ShapeField, reading: &Reading<'_>) -> Result<(Option<FieldType>, bool), SpecError<F::Error>> {
-        let resolved = match self.checked.resolved_type(reading.file, field.span) {
-            Some(resolved) => resolved,
-            None => Some(primitive(field.type_.trim()).ok_or_else(|| {
-                SpecError::Runtime(format!(
-                    "the field '{}' of '{node}' is typed <{}>, which only the check resolves, and the check handed the run no type for it — check the program again with this release",
-                    field.name,
-                    field.type_.trim()
-                ))
-            })?),
-        };
-        Ok(match resolved {
-            Some(FieldType::Composite(Composite::MaybeAbsent { of })) => (Some(*of), true),
-            resolved => (resolved, field.nullable == Some(true)),
-        })
+        self.checked.field_type(reading.file, node, field).map_err(SpecError::Runtime)
     }
 }
 
@@ -274,21 +257,6 @@ impl<'a, F: Firing> Builder<'a, F> {
 /// or the earliest one's failure.
 fn settled<T, E>(outcomes: Vec<Result<T, E>>) -> Result<Vec<T>, E> {
     outcomes.into_iter().collect()
-}
-
-/// `parseFieldTypeName`.
-fn primitive(name: &str) -> Option<FieldType> {
-    let scalar = match name {
-        "text" => Scalar::Text,
-        "number" => Scalar::Number,
-        "boolean" => Scalar::Boolean,
-        "date" => Scalar::Date,
-        "datetime" => Scalar::Datetime,
-        "file" => Scalar::File,
-        "json" => Scalar::Json,
-        _ => return None,
-    };
-    Some(FieldType::Scalar(scalar))
 }
 
 #[cfg(test)]

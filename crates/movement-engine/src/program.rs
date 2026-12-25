@@ -21,6 +21,7 @@
 use std::collections::BTreeMap;
 
 use movement_parser::ast;
+use movement_parser::catalog::types::{Composite, FieldType, Scalar};
 use serde_json::{Value as Json, json};
 
 /// The node at `path` in `file`'s tree. A call nested in an expression
@@ -159,6 +160,21 @@ fn span_key(span: ast::Span) -> SpanKey {
     (span.start.line, span.start.col, span.end.line, span.end.col)
 }
 
+/// `parseFieldTypeName`.
+fn primitive(name: &str) -> Option<FieldType> {
+    let scalar = match name {
+        "text" => Scalar::Text,
+        "number" => Scalar::Number,
+        "boolean" => Scalar::Boolean,
+        "date" => Scalar::Date,
+        "datetime" => Scalar::Datetime,
+        "file" => Scalar::File,
+        "json" => Scalar::Json,
+        _ => return None,
+    };
+    Some(FieldType::Scalar(scalar))
+}
+
 /// A declaration as the checker's answer keys it: the library it is in
 /// (none for the program run), the line and column of its name, the name.
 pub type DeclarationKey = (Option<String>, (usize, usize), String);
@@ -206,8 +222,30 @@ impl Checked {
     /// The type the check resolved the type written at `span` in `file` to:
     /// a node's field, or a type argument. `None` when the check handed
     /// none: a host's own check of an earlier release.
-    pub fn resolved_type(&self, file: &DeclaringFile, span: ast::Span) -> Option<Option<movement_parser::catalog::types::FieldType>> {
+    pub fn resolved_type(&self, file: &DeclaringFile, span: ast::Span) -> Option<Option<FieldType>> {
         self.resolved_types.get(&(file.clone(), span_key(span))).cloned()
+    }
+
+    /// The node `node`'s field as the check typed it in `file`, and whether
+    /// it may be absent: what an extraction offers and a built graph is
+    /// judged by. A check that hands none (a host's own check of an earlier
+    /// release) leaves a primitive its own name; any other type only the
+    /// check can resolve, so the reader stops rather than read it untyped.
+    pub fn field_type(&self, file: &DeclaringFile, node: &str, field: &ast::ShapeField) -> Result<(Option<FieldType>, bool), String> {
+        let resolved = match self.resolved_type(file, field.span) {
+            Some(resolved) => resolved,
+            None => Some(primitive(field.type_.trim()).ok_or_else(|| {
+                format!(
+                    "the field '{}' of '{node}' is typed <{}>, which only the check resolves, and the check handed the run no type for it — check the program again with this release",
+                    field.name,
+                    field.type_.trim()
+                )
+            })?),
+        };
+        Ok(match resolved {
+            Some(FieldType::Composite(Composite::MaybeAbsent { of })) => (Some(*of), true),
+            resolved => (resolved, field.nullable == Some(true)),
+        })
     }
 
     /// The stamp at an engine AST path.
