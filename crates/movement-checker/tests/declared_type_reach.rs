@@ -159,11 +159,13 @@ fn the_hint_to_compare_is_given_only_where_it_is_true() {
     assert!(found[0].1.contains("`d.Phase == \"Seed\" ? \"Seed\" : …`"), "{found:#?}");
 }
 
-/// Item 7: a borrowed type names the record, and the refusal of the edge's
-/// name says so.
+/// Item 7: a borrowed type names the record, and a hop named by a root
+/// collection names the record it holds, as the record type
+/// `<c-[:Companies]->>` does; a name that is neither is refused and says so.
 #[test]
 fn a_borrowed_type_names_the_record() {
-    let found = inside("  s: <c-[:Companies]->.Stage> = \"Seed\"");
+    assert_eq!(codes("  s: <c-[:Companies]->.Stage> = \"Seed\""), Vec::<String>::new());
+    let found = inside("  s: <c-[:Firms]->.Stage> = \"Seed\"");
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].1.contains("names the record"), "{found:#?}");
 }

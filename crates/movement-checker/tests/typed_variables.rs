@@ -53,9 +53,8 @@ fn a_typed_list_of_choices_is_written_into_a_list_of_options() {
 #[test]
 fn a_field_s_type_is_borrowed_by_path() {
     assert_eq!(codes("  s: <c-[:Company]->.Stage> = flag ? \"Seed\" : \"Series A\"\n  write c-[:Companies]-> { Stage: s }"), CLEAN);
-    // One spelling: the record's name, as an extraction field borrows it.
-    let collection = inside("  s: <c-[:Companies]->.Stage> = \"Seed\"");
-    assert_eq!(collection, [("MOV_BORROW_UNKNOWN_ROOT".to_string(), "'c' has no 'Companies' to borrow from (a borrowed type names the record) — it has: Company".to_string())]);
+    // The record a collection holds, as the record type `<c-[:Companies]->>` is.
+    assert_eq!(codes("  s: <c-[:Companies]->.Stage> = \"Seed\""), CLEAN);
     assert_eq!(codes("  s: <c-[:Company]->.Nope> = \"Seed\""), ["MOV_BORROW_UNKNOWN_FIELD"]);
 }
 

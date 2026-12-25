@@ -419,6 +419,22 @@ fn refused_to_parse(body: &str) -> String {
     check_source(&source, &two_bases(), options).map(|found| panic!("{source}: {found:#?}")).unwrap_err().message
 }
 
+/// The parser's refusal of a borrowed type written as a walk where the
+/// program's text alone types it (`written` is `address.field`), without the
+/// place it names.
+fn walk_in_a_text_place(written: &str) -> String {
+    let (address, field) = written.rsplit_once('.').unwrap();
+    let root = &address[..address.find('-').unwrap()];
+    format!(
+        "A borrowed type names a FIELD through one plain hop here (<{root}-[:…]->.{field}>) — a field of the record a walk lands on ('<{written}>') is written as a typed variable's or a named type's type (`type T = <{written}>`)"
+    )
+}
+
+/// A parser refusal without the line and column it ends with.
+fn unplaced(refusal: &str) -> &str {
+    refusal.rsplit_once(" at line ").map_or(refusal, |(said, _)| said)
+}
+
 /// The node an extraction names may borrow a field's type through one hop;
 /// a walk of more hops is refused by the parser, and one that names no type
 /// by the checker.
@@ -426,7 +442,7 @@ fn refused_to_parse(body: &str) -> String {
 fn an_extracted_node_s_field_type_through_a_walk_that_lands_nowhere_is_refused() {
     let extracting = |borrowed: &str| format!("node Found {{\n  Got: <{borrowed}>\n}}\nfunction main(d: <{OPS}>) {{\n  return extractOne([d.Amount], Found)?.Got\n}}\n");
     let two_hops = refused_to_parse(&extracting("pipeline-[:Bases]->-[:Deals]->.Stage"));
-    assert!(two_hops.starts_with("A borrowed type names a FIELD"), "{two_hops}");
+    assert_eq!(unplaced(&two_hops), walk_in_a_text_place("pipeline-[:Bases]->-[:Deals]->.Stage"));
     let one_hop = checked(&extracting("pipeline-[:Nope]->.Stage"));
     assert_eq!(codes(&one_hop), ["MOV_BORROW_UNKNOWN_ROOT"], "{one_hop:#?}");
     assert!(one_hop[0].message.starts_with("'pipeline' has no 'Nope' to borrow from"), "{}", one_hop[0].message);
@@ -500,11 +516,14 @@ fn refusals(body: &str) -> (Vec<String>, Vec<String>) {
 /// node's field borrows through one plain hop, and the parser says so.
 #[test]
 fn every_place_a_borrowed_type_is_written_gets_a_typed_variable_s_refusals() {
-    let rows: [(&str, String, &[&str]); 9] = [
+    let rows: [(&str, String, &[&str]); 12] = [
         ("the adapter's name", "pipeline_module-[:Bases]->.Name".to_string(), &["MOV_BORROW_UNKNOWN_GRAPH"]),
         ("a connection nothing names", "nobody-[:Deals]->.Stage".to_string(), &["MOV_BORROW_UNKNOWN_GRAPH"]),
         ("a type the connection does not have", "pipeline-[:Nope]->.Stage".to_string(), &["MOV_BORROW_UNKNOWN_ROOT"]),
-        ("a collection where the record belongs", "pipeline-[:Bases]->.Nope".to_string(), &["MOV_BORROW_UNKNOWN_ROOT"]),
+        ("a collection's name, as a record type takes it, and a field its record lacks", "pipeline-[:Bases]->.Nope".to_string(), &["MOV_BORROW_UNKNOWN_FIELD"]),
+        ("a collection's name, as a record type takes it, and a field its record has", "pipeline-[:Bases]->.Name".to_string(), &[]),
+        ("a walk of one hop with a WHERE, and a field its record has", "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->.Name".to_string(), &[]),
+        ("a walk of one hop with a WHERE, and a field its record lacks", "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->.Nope".to_string(), &["MOV_BORROW_UNKNOWN_FIELD"]),
         ("a walk's field the table has", format!("{OPS}.Amount"), &[]),
         ("a walk's field the table lacks", format!("{OPS}.Stage"), &["MOV_BORROW_UNKNOWN_FIELD"]),
         ("a walk that lands nowhere", "pipeline-[:Bases]->-[:Deals]->.Amount".to_string(), &["MOV_TRAVERSE_UNKNOWN_EDGE"]),
@@ -524,7 +543,7 @@ fn every_place_a_borrowed_type_is_written_gets_a_typed_variable_s_refusals() {
             let (codes, messages) = refusals(body);
             let variable_messages = variable_messages.get_or_insert_with(|| messages.clone());
             if *place == "a node's field" && row.starts_with("a walk") {
-                if codes != ["parse"] || !messages[0].starts_with("A borrowed type names a FIELD") {
+                if codes != ["parse"] || unplaced(&messages[0]) != walk_in_a_text_place(written) {
                     wrong.push(format!("{row}, as {place} ({one_hop_field}): {codes:?} {messages:?}"));
                 }
                 continue;
@@ -554,6 +573,130 @@ fn a_field_s_type_borrowed_off_a_walk_is_the_field_of_the_table_it_lands_on() {
     assert_eq!(codes(&tracked), CLEAN, "{tracked:#?}");
 }
 
+/// A record type's one hop may name a root collection: the type is the
+/// record the collection holds, as a body's walk of the collection lands on.
+#[test]
+fn a_record_type_s_hop_named_by_a_collection_is_the_record_it_holds() {
+    let found = checked("function name(p: <pipeline-[:Bases]->>) {\n  n: <text> = p.Name\n  return n\n}\n");
+    assert_eq!(codes(&found), CLEAN, "{found:#?}");
+    let lacking = checked("function name(p: <pipeline-[:Bases]->>) {\n  return p.Nope\n}\n");
+    assert_eq!(codes(&lacking), ["MOV_UNKNOWN_PROPERTY"], "{lacking:#?}");
+}
+
+/// A borrowed type's record is the record type its address names, however
+/// the address is spelled: a WHERE picks records, it does not change what
+/// they are.
+#[test]
+fn a_borrowed_type_s_record_is_the_record_type_its_address_names_however_it_is_spelled() {
+    let typed = |borrowed: &str| refusals(&format!("s: <{borrowed}> = \"x\"\n"));
+    for field in ["Name", "Nope"] {
+        let plain = typed(&format!("pipeline-[:Bases]->.{field}"));
+        let bound = typed(&format!("pipeline-[b:Bases]->.{field}"));
+        let picked = typed(&format!("pipeline-[b:Bases WHERE b.Name == \"Ops\"]->.{field}"));
+        assert_eq!(plain.0, bound.0, "{field}: {plain:?} {bound:?}");
+        assert_eq!(plain.0, picked.0, "{field}: {plain:?} {picked:?}");
+    }
+    assert_eq!(typed("pipeline-[:Bases]->.Name").0, CLEAN);
+    let (codes, messages) = typed("pipeline-[b:Bases WHERE b.Name == \"Ops\"]->.Nope");
+    assert_eq!(codes, ["MOV_BORROW_UNKNOWN_FIELD"]);
+    assert_eq!(messages, ["'pipeline-[b:Bases WHERE b.Name == \"Ops\"]->' has no field 'Nope' — it has: Name"]);
+}
+
+/// One connection's `Deals`: read, `Stage` is a choice; written, `Stage` is
+/// text and `Note` is a field the read type lacks. `Ops` is a type only
+/// written to. A base's `Deals` edge reaches the same table.
+fn written_deals() -> CatalogSnapshot {
+    let root = |fields: serde_json::Value| json!({ "fields": fields, "requiredFields": [], "resultShape": { "externalId": "text" } });
+    let schema = json!({
+        "positions": {
+            "Base": { "properties": { "Name": "text" }, "edges": {} },
+            "Base \"Ops\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblB" } } },
+            "tblB": { "properties": { "Amount": "text", "Stage": { "kind": "enum", "options": ["Won", "Lost"] } }, "edges": {}, "displayName": "Deals" }
+        },
+        "collections": { "Bases": { "target": "Base" } },
+        "refinements": { key_of("-[b:Bases WHERE b.Name == \"Ops\"]->"): "Base \"Ops\"" },
+        "writableRoots": {
+            "tblB": root(json!({ "Stage": "text", "Note": "text" })),
+            "Ops": root(json!({ "Note": "text" }))
+        }
+    });
+    let catalog = json!({ "adapters": { "pipeline": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
+    CatalogSnapshot::load(&catalog.to_string()).unwrap()
+}
+
+/// A borrowed type reads its field off its record by one rule, however the
+/// address is spelled and however many hops it walks: the read type's
+/// fields and the write shape's together, the write shape's winning where
+/// both have the field, as 0.18.1 read one hop's.
+#[test]
+fn a_borrowed_field_is_the_write_shape_s_where_it_has_one_however_the_address_is_spelled() {
+    let addresses = ["pipeline-[:Deals]->", "pipeline-[d:Deals]->", "pipeline-[d:Deals WHERE d.Amount == \"1\"]->", "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->"];
+    let mut wrong = Vec::new();
+    for address in addresses {
+        for (field, value, expected) in [("Stage", "\"Other\"", CLEAN.as_slice()), ("Note", "\"x\"", CLEAN.as_slice()), ("Amount", "1", ["MOV_BINDING_TYPE"].as_slice())] {
+            let found = checked_against(&written_deals(), PRELUDE, &format!("s: <{address}.{field}> = {value}\n"));
+            if codes(&found) != expected {
+                wrong.push(format!("{address}.{field}: {found:#?}"));
+            }
+        }
+        let lacking = checked_against(&written_deals(), PRELUDE, &format!("s: <{address}.Nope> = \"x\"\n"));
+        let listed = format!("'{address}' has no field 'Nope' — it has: Amount, Stage, Note");
+        if codes(&lacking) != ["MOV_BORROW_UNKNOWN_FIELD"] || lacking[0].message != listed {
+            wrong.push(format!("{address}.Nope: {lacking:#?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A borrowed type's WHERE is a type's WHERE: a call in it is refused once,
+/// in a type's words, whether the walk has one hop or two.
+#[test]
+fn a_borrowed_type_s_where_that_calls_is_refused_once_in_a_type_s_words() {
+    for walk in ["pipeline-[b:Bases WHERE b.Name == Date.today(\"UTC\")]->", "pipeline-[b:Bases WHERE b.Name == Date.today(\"UTC\")]->-[:Deals]->"] {
+        let found = checked(&format!("type A = <{walk}.Name>\nfunction f(x: <A>) {{\n  y: <A> = x\n  return y\n}}\n"));
+        assert_eq!(codes(&found), ["MOV_TYPE_WHERE_NOT_LITERAL"], "{walk}: {found:#?}");
+        assert_eq!(found[0].message, call_unjudgeable("Date.today", "reads the clock"), "{walk}");
+    }
+}
+
+/// `MEMBERS` lists a type the program's text names, so its type argument
+/// borrows through one plain hop, and the parser says so of a walk.
+#[test]
+fn members_of_a_borrowed_walk_is_refused_by_the_parser() {
+    let written = "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->.Name";
+    let refusal = refused_to_parse(&format!("function f() {{\n  x = MEMBERS(<{written}>)\n  return x\n}}\n"));
+    assert_eq!(unplaced(&refusal), walk_in_a_text_place(written));
+}
+
+/// A type only written to has no record a walk lands on: a borrowed type
+/// still names it, by its one plain hop, whether the hop binds a name or not.
+#[test]
+fn a_type_only_written_to_lends_its_fields_through_one_hop_bound_or_not() {
+    for address in ["pipeline-[:Ops]->", "pipeline-[o:Ops]->"] {
+        let found = checked_against(&written_deals(), PRELUDE, &format!("s: <{address}.Note> = \"x\"\n"));
+        assert_eq!(codes(&found), CLEAN, "{address}: {found:#?}");
+        let lacking = checked_against(&written_deals(), PRELUDE, &format!("s: <{address}.Nope> = \"x\"\n"));
+        assert_eq!(codes(&lacking), ["MOV_BORROW_UNKNOWN_FIELD"], "{address}: {lacking:#?}");
+        assert_eq!(lacking[0].message, format!("'{address}' has no field 'Nope' — it has: Note"));
+    }
+}
+
+/// A declared node IS the record it describes, so no record type is written
+/// by a hop off it, and no field's type is borrowed through one: one
+/// refusal, which speaks of the field, however the hop is spelled.
+#[test]
+fn a_field_s_type_is_not_borrowed_off_a_declared_node() {
+    let declared = "node Ops {\n  Name: <text>\n  node Deals {\n    Amount: <text>\n  }\n}\n";
+    let mut answers = Vec::new();
+    for address in ["Ops-[:Deals]->", "Ops-[d:Deals WHERE d.Amount == \"1\"]->"] {
+        let (codes, messages) = refusals(&format!("{declared}s: <{address}.Amount> = \"1\"\n"));
+        assert_eq!(codes, ["MOV_SHAPE_HOP_RETIRED"], "{address}: {messages:?}");
+        assert!(messages[0].contains("'Ops' is a declared node") && messages[0].contains("field"), "{address}: {messages:?}");
+        answers.push(messages);
+    }
+    assert_eq!(answers[0], answers[1]);
+}
+
 /// The walk of a borrowed type is walked once, where the type is written,
 /// however often the type is read: a walk that lands nowhere says the walk's
 /// own refusal once and nothing about the field, and a field the table
@@ -567,6 +710,8 @@ fn a_borrowed_type_s_walk_says_its_refusal_once() {
     assert_eq!(nowhere[0].message, body[0].message);
     let lacking = reading_twice(&format!("{OPS}.Stage"));
     assert_eq!(codes(&lacking), ["MOV_BORROW_UNKNOWN_FIELD"], "{lacking:#?}");
+    let one_hop = reading_twice("pipeline-[:Bases]->.Nope");
+    assert_eq!(codes(&one_hop), ["MOV_BORROW_UNKNOWN_FIELD"], "{one_hop:#?}");
     let unselected = reading_twice("pipeline-[b:Bases WHERE b.Name == \"Opz\"]->-[:Deals]->.Amount");
     assert_eq!(codes(&unselected), ["MOV_UNKNOWN_POSITION"], "{unselected:#?}");
 }
@@ -579,7 +724,7 @@ fn a_typed_variable_whose_borrow_is_refused_says_only_the_refusal() {
         ("pipeline_module-[:Bases]->.Name", &["MOV_BORROW_UNKNOWN_GRAPH"]),
         ("nobody-[:Deals]->.Stage", &["MOV_BORROW_UNKNOWN_GRAPH"]),
         ("pipeline-[:Nope]->.Stage", &["MOV_BORROW_UNKNOWN_ROOT"]),
-        ("pipeline-[:Bases]->.Nope", &["MOV_BORROW_UNKNOWN_ROOT"]),
+        ("pipeline-[:Bases]->.Nope", &["MOV_BORROW_UNKNOWN_FIELD"]),
     ];
     let mut wrong = Vec::new();
     for (written, expected) in rows {
