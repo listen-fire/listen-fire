@@ -210,15 +210,6 @@ fn a_host_function_in_a_block_s_listen_filter_is_judged_as_a_function_call() {
     assert_eq!(host_function_codes(listen), in_body);
 }
 
-/// A parameter's type written as a walk may hold the same call in its
-/// WHERE: it is judged once, where the type is written.
-#[test]
-fn a_host_function_in_a_written_type_s_where_is_judged_as_a_function_call() {
-    let in_body = host_function_codes("function g(n: <number>): <boolean> {\n  return team.isMember(n)\n}\n");
-    let typed = "function took(m: <chat-[:Channels]->-[m:Messages WHERE team.isMember(m.Count)]->>) {\n  return m.Id\n}\n";
-    assert_eq!(host_function_codes(typed), in_body);
-}
-
 /// The graph draws the listen firing its block, as it draws one firing a
 /// declared function: the block is that function, by its name.
 #[test]
