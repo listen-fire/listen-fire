@@ -6,7 +6,7 @@
 import type { Arrival, ListenPlan } from 'engine-contracts';
 import type { InstanceSchema } from 'movement-lang';
 
-import { declaredArrival, fieldIdsOf, listenFires, namedArrival, type PlannedListen } from '../listen_plans';
+import { arrivalAsRead, listenFires, readStamp, type PlannedListen } from '../listen_plans';
 
 const schema: InstanceSchema = {
   positions: {
@@ -18,6 +18,7 @@ const schema: InstanceSchema = {
     Thread: { properties: {}, edges: {}, displayName: 'Chain' },
   },
   collections: {},
+  writableRoots: {},
 };
 
 const plan: ListenPlan = {
@@ -44,11 +45,13 @@ function arrivalStamped(stamp: string | undefined): Exclude<Arrival, { gone: tru
 
 // The host's reading of an arrival, as the embedding host does it.
 function heard(arrival: Exclude<Arrival, { gone: true }>) {
-  return declaredArrival(namedArrival(arrival, fieldIdsOf(schema)), schema);
+  const read = arrivalAsRead(plan, arrival, schema);
+  if ('undecided' in read) throw new Error(read.undecided);
+  return read.read;
 }
 
 function judged(arrival: Exclude<Arrival, { gone: true }>) {
-  return listenFires(listen, heard(arrival), delivered, 0);
+  return listenFires(listen, arrival, { ...delivered, schema }, 0);
 }
 
 describe("a listen on a type whose id is not its name, judged from a record's stamp", () => {
@@ -73,6 +76,22 @@ describe("a listen on a type whose id is not its name, judged from a record's st
 
   it('reads an arrival that states no type as it came', () => {
     expect(heard(arrivalStamped(undefined)).landing.fields).toEqual({ subject: 'hello' });
+  });
+
+  it('reads a stamp as the engine does: a key first, else the one type that shows it, else as written', () => {
+    expect(readStamp(schema, 'email:message')).toEqual({ key: 'email:message' });
+    expect(readStamp(schema, 'Email')).toEqual({ key: 'email:message' });
+    expect(readStamp(schema, 'Thread')).toEqual({ key: 'Thread' });
+    expect(readStamp(schema, 'Memo')).toEqual({ key: 'Memo' });
+    expect(readStamp(undefined, 'Email')).toEqual({ key: 'Email' });
+    expect(readStamp(schema, 'Deal')).toEqual({ ambiguous: expect.stringContaining("'a:deal' and 'b:deal'") });
+  });
+
+  it('reads a carried record by its stamp only where the plan has an earlier hop to carry it', () => {
+    const carried = { ...arrivalStamped('Email'), parents: [{ recordType: 'Deal', fields: {} }, { recordType: 'Email', fields: { subject: 'x' } }] };
+    expect(arrivalAsRead(plan, carried, schema)).toEqual({ read: expect.objectContaining({ parents: carried.parents }) });
+    const twoHops: ListenPlan = { ...plan, hops: [{ edge: 'Threads', from: '', to: 'email:thread', judged: 'arrival' }, ...plan.hops] };
+    expect(arrivalAsRead(twoHops, carried, schema)).toEqual({ undecided: expect.stringContaining("a record's type is 'Deal'") });
   });
 
   it('leaves a judgement of a stamp two types show undecided, with the engine\'s message, rather than reading it as either', () => {

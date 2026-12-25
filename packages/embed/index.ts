@@ -45,18 +45,17 @@ import { MovementEngineError, inProcessHost, introspectAdapter, pricedModels, ty
 import type { EngineHost } from 'movement-engine/public/host';
 import { reportRunCost, reportRunCostLine } from 'movement-engine/public/models';
 import {
+  arrivalAsRead,
   arrivalReceiptKey,
   arrivalTriggerOf,
-  declaredArrival,
-  fieldIdsOf,
   landingMisfits,
   landingNode,
   listenConstructionsOf,
   listenFires,
   listenPlansOf,
   listenSchemaOf,
-  namedArrival,
   plannedListensOf,
+  readStamp,
   triggerAwaitsOf,
   type DeclaredNode,
   type PlannedListen,
@@ -996,18 +995,23 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     // Each record a wait is owed on, by where the delivery handed it.
     const heads = new Map<string, AwaitHead>();
     const owed: Array<{ run: MintedRun; edge: string; connection: string | undefined; head: string }> = [];
+    const adapter = (await catalog(tenant)).adapters[delivery.adapterType];
     for (const run of minted) {
       const stamps = await stampsOf(tenant, run.saved, run.key);
       if (stamps === null) continue;
       const connection = run.listen.credentialName ?? delivery.connection;
       const awaits = triggerAwaitsOf({ program: run.program, stamps, plan: run.listen.plan });
+      const schema = listenSchemaOf(adapter, run.listen);
+      // What a carried record owes is filed by its type's key; a stamp two
+      // types show never got here, the judgement above left it undecided.
+      const owedOff = (stamp: string | undefined): readonly string[] => {
+        if (stamp === undefined) return [];
+        const read = readStamp(schema, stamp);
+        return ('key' in read ? awaits.carried[read.key] : undefined) ?? [];
+      };
       const handed: Array<[string, AwaitHead | undefined, readonly string[]]> = [
         [`${run.index}`, headOf(run.arrival.landing), awaits.own],
-        ...(run.arrival.parents ?? []).map((parent, place): [string, AwaitHead | undefined, readonly string[]] => [
-          `${run.index}:${place}`,
-          headOf(parent),
-          (parent?.recordType !== undefined ? awaits.carried[parent.recordType] : undefined) ?? [],
-        ]),
+        ...(run.arrival.parents ?? []).map((parent, place): [string, AwaitHead | undefined, readonly string[]] => [`${run.index}:${place}`, headOf(parent), owedOff(parent?.recordType)]),
       ];
       for (const [at, head, edges] of handed) {
         if (head === undefined) continue;
@@ -1207,8 +1211,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         for (const { saved, key, read } of reading) {
           for (const listen of read.listens) {
             const schema = listenSchemaOf(adapter, listen);
-            const heard = declaredArrival(namedArrival(arrival, fieldIdsOf(schema)), schema);
-            const verdict = listenFires(listen, heard, delivered, nowMs);
+            const verdict = listenFires(listen, arrival, { ...delivered, ...(schema !== undefined ? { schema } : {}) }, nowMs);
             if (verdict === null) continue;
             const named = `${saved.name}:${listen.plan.movement}`;
             if (listen.refused !== undefined) {
@@ -1243,7 +1246,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
                 say(`${named}: an arrival on ${arrival.edge} cannot be checked against the node its listen states (${listen.landing.unread}): it runs nothing`);
                 continue;
               }
-              const fit = landingMisfits({ ...listen.landing, landing: heard.landing.fields });
+              // The verdict above already refused a stamp two types show.
+              const heard = arrivalAsRead(listen.plan, arrival, schema);
+              const fit = landingMisfits({ ...listen.landing, landing: ('read' in heard ? heard.read : arrival).landing.fields });
               if (fit.misfits.length > 0) {
                 misfitLines.push(`${named}: the arrival ${arrival.identity} on ${arrival.edge} is not a ${fit.node} (${fit.misfits.join('; ')}): it runs nothing`);
                 continue;

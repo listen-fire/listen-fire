@@ -10,7 +10,7 @@
 
 import { createHash } from 'node:crypto';
 
-import { explanationSchema, judgementSchema, lastEdgeOf, listenPlanSchema } from 'engine-contracts';
+import { explanationSchema, judgementSchema, lastEdgeOf, listenPlanSchema, memberPlans } from 'engine-contracts';
 import { RUN_HOST_UNITS, neverAsAny, callExplainArrival, callJudgeArrival, callLandingMisfits, callLandingNode, callListenIdentity, entryPositionKeyOf, instanceSchemaKey, unwrapCredentialArg } from 'movement-lang';
 import { z } from 'zod';
 
@@ -205,24 +205,34 @@ export function plannedListensOf(input: { file: string; program: Program; plans:
  * host function asks it (`{asks}`) until `answers` answer what it reached;
  * one that calls none never asks.
  *
+ * Given `delivery.schema` (the listen's connection's, `listenSchemaOf`), the
+ * arrival is first read as listen-fire reads it (`arrivalAsRead`); a stamp
+ * two types show makes the verdict undecided.
+ *
  * A hop its plan marks `resolved` whose record the arrival does not carry
  * is the host's to judge, not this call's: the host lists that hop's members,
  * keeps those that match, and passes `delivery.scoped` only for an arrival
  * under one of them (its `key`), as listen-fire does. Without `scoped`, such
  * a listen's verdict is undecided, never a fire under every member.
  */
-export function listenFires(listen: PlannedListen, arrival: Arrival, delivery: { adapterType: string; credentialName?: string; scoped?: boolean }, nowMs: number, answers?: PluginAnswers): Judgement | null {
+export function listenFires(listen: PlannedListen, arrival: Arrival, delivery: { adapterType: string; credentialName?: string; scoped?: boolean; schema?: InstanceSchema }, nowMs: number, answers?: PluginAnswers): Judgement | null {
   const { plan } = listen;
   if ('gone' in arrival || plan.adapter !== delivery.adapterType || lastEdgeOf(plan) !== arrival.edge) return null;
   if (!listenHearsCredential(listen.credentialName, delivery.credentialName) || arrival.notFor === listen.pipeline) return null;
+  // With the connection's schema the arrival is read as the judge reads it:
+  // a stamp is a type's key, else the name one type shows, and its fields are
+  // named and filled by the schema. Without one, it is judged as it came.
+  const read = delivery.schema !== undefined ? arrivalAsRead(plan, arrival, delivery.schema) : { read: arrival };
+  if ('undecided' in read) return { undecided: read.undecided };
+  const heard = read.read;
   return judgeArrival(
     plan,
     {
-      edge: arrival.edge,
-      ...(arrival.key !== undefined ? { key: arrival.key } : {}),
-      landing: arrivedRecord(arrival.landing),
-      ...(arrival.parents !== undefined ? { parents: arrival.parents.map((parent) => (parent === null ? null : arrivedRecord(parent))) } : {}),
-      ...(arrival.takenApplied === true ? { takenApplied: true } : {}),
+      edge: heard.edge,
+      ...(heard.key !== undefined ? { key: heard.key } : {}),
+      landing: arrivedRecord(heard.landing),
+      ...(heard.parents !== undefined ? { parents: heard.parents.map((parent) => (parent === null ? null : arrivedRecord(parent))) } : {}),
+      ...(heard.takenApplied === true ? { takenApplied: true } : {}),
       ...(delivery.scoped === true ? { scoped: true } : {}),
     },
     { nowMs, ...(answers !== undefined ? { answers } : {}) },
@@ -246,11 +256,35 @@ export function namedFields(fields: Readonly<Record<string, unknown>>, fieldIds:
 }
 
 /** Each record type's `fieldIds` in one connection's schema, by the record
- *  type's name: what `namedArrival` reads an arrival's records by. */
+ *  type's key: what `namedArrival` reads an arrival's records by. */
 export type FieldIdsByType = Readonly<Record<string, Readonly<Record<string, string>>>>;
 
-/** The `fieldIds` of each record type `schema` (a connection's, from the
- *  catalog) positions. */
+/** What a record's stamp names in a connection's schema: the type keyed by
+ *  it, else the one type that shows it as its name (`key`, the stamp itself
+ *  when no type is either); or `ambiguous`, the message a stamp two types
+ *  show stops with. */
+export type StampRead = { key: string } | { ambiguous: string };
+
+/**
+ * The one place this host turns a record's stamp into the type it names, as
+ * the engine does (crates/movement-engine/src/stamp.rs `stamped`): the stamp
+ * is a type's key, the module's own id, and a module not yet released for
+ * types keyed by id stamps the name its type shows instead. Reading a name
+ * is deprecated in 0.18.2 and retired under the next compatibility key; this
+ * is the only place that does. A stamp two types show is read as neither.
+ */
+export function readStamp(schema: Pick<InstanceSchema, 'positions'> | undefined, stamp: string): StampRead {
+  if (schema === undefined || Object.hasOwn(schema.positions, stamp)) return { key: stamp };
+  const showing = Object.entries(schema.positions).flatMap(([key, position]) => (position.displayName === stamp ? [key] : []));
+  const [only, ...others] = showing;
+  if (only === undefined) return { key: stamp };
+  if (others.length === 0) return { key: only };
+  const keys = showing.map((key) => `'${key}'`).join(' and ');
+  return {
+    ambiguous: `a record's type is '${stamp}', the name of ${showing.length} types its connection holds (${keys}), and the name alone cannot say which, so this run stopped rather than read the record as either. A run parked before 0.18.2, and a module not yet released for 0.18.2, name a type by its name: resume the run where only one type shows that name, or update the module so it gives each record its type's id`,
+  };
+}
+
 /** The schema of `listen`'s connection among its module's, as the checker
  *  instantiates it from its construction (listen-fire's `field_ids_of`): its
  *  credential's schema at the entry position the construction pins, else its
@@ -262,12 +296,46 @@ export function listenSchemaOf(adapter: Pick<AdapterSnapshot, 'constructionArgs'
   return adapter.schemas[instanceSchemaKey({ ...credential, positionKey })] ?? adapter.schemas[instanceSchemaKey(credential)];
 }
 
+/** The `fieldIds` of each record type `schema` (a connection's, from the
+ *  catalog) positions. */
 export function fieldIdsOf(schema: { positions: Readonly<Record<string, { fieldIds?: Record<string, string> }>> } | undefined): FieldIdsByType {
   return Object.fromEntries(Object.entries(schema?.positions ?? {}).flatMap(([name, position]) => (position.fieldIds !== undefined ? [[name, position.fieldIds]] : [])));
 }
 
+/**
+ * `arrival` as the judge reads it, as each host hands it over (listen-fire's
+ * Rust `arrival_as_read`): each record read as the type its stamp names
+ * (`readStamp`), which `plan` names by key, its fields by the names a
+ * program writes and filled as declared. A parent is read only where `plan`
+ * has an earlier hop to carry it, so a listen of one hop is handed its
+ * parents as they came. `undecided` is the message of a stamp two types
+ * show: the host runs nothing for the arrival and says why.
+ */
+export function arrivalAsRead(plan: ListenPlan, arrival: Exclude<Arrival, { gone: true }>, schema: InstanceSchema | undefined): { read: Exclude<Arrival, { gone: true }> } | { undecided: string } {
+  const typed = (record: AwaitLanding): { record: AwaitLanding } | { undecided: string } => {
+    if (record.recordType === undefined) return { record };
+    const stamped = readStamp(schema, record.recordType);
+    return 'ambiguous' in stamped ? { undecided: stamped.ambiguous } : { record: { ...record, recordType: stamped.key } };
+  };
+  const landing = typed(arrival.landing);
+  if ('undecided' in landing) return landing;
+  let parents = arrival.parents;
+  if (parents !== undefined && memberPlans(plan).some((member) => member.hops.length > 1)) {
+    const read: Array<AwaitLanding | null> = [];
+    for (const parent of parents) {
+      const typedParent = parent === null ? { record: null } : typed(parent);
+      if ('undecided' in typedParent) return typedParent;
+      read.push(typedParent.record);
+    }
+    parents = read;
+  }
+  const typedArrival = { ...arrival, landing: landing.record, ...(parents !== undefined ? { parents } : {}) };
+  return { read: declaredArrival(namedArrival(typedArrival, fieldIdsOf(schema)), schema) };
+}
+
 /** `arrival`'s records, its landing and its parents, read by the names a
- *  program writes (`namedFields`), each by the record type it states. */
+ *  program writes (`namedFields`), each by the record type it states, which
+ *  is a type's key (`arrivalAsRead` reads a stamp into one). */
 export function namedArrival(arrival: Exclude<Arrival, { gone: true }>, fieldIds: FieldIdsByType): Exclude<Arrival, { gone: true }> {
   const named = (record: AwaitLanding): AwaitLanding => {
     const ids = record.recordType !== undefined ? fieldIds[record.recordType] : undefined;
