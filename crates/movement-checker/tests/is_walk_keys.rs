@@ -1,0 +1,91 @@
+//! The run cannot walk a type: it has no selections. So the check hands it
+//! the key each `IS` test's type resolved to, stamped on the test's
+//! condition (`isKeys`), one entry per test, and the engine compares the
+//! record's stamp with those keys. Two bases of one connection, each with a
+//! table `Deals` (`tblA` in `Pipeline Tracker`, `tblB` in `Ops`), and a
+//! `Deals` owner that is a `Person` or a `Company`, are the example.
+
+use movement_checker::answer::check_answer;
+use movement_checker::slots::expression_of_text;
+use movement_checker::{CheckOptions, Diagnostic};
+use movement_parser::catalog::helpers::refinement_key;
+use movement_parser::catalog::types::CatalogSnapshot;
+use movement_parser::lowering::expression::{Expression, TraversalStep};
+use movement_parser::util::form::form_of_text;
+use serde_json::{Value as Json, json};
+
+const PRELUDE: &str = "import { pipeline as pipeline_module } from adapters\npipeline = connect pipeline_module\n\n";
+const OPS: &str = "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->";
+const TRACKER: &str = "pipeline-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->-[:Deals]->";
+
+/// The key a host files a `Bases` hop's selection under.
+fn key_of(hop: &str) -> String {
+    let Ok(Expression::Traverse { steps, .. }) = expression_of_text(&format!("__movement_path_root__{hop}.`__probe__`")) else { panic!("{hop}") };
+    let [TraversalStep::Edge(edge)] = steps.as_slice() else { panic!("{hop}") };
+    refinement_key("Base", &serde_json::to_value(edge.expression_filter.as_deref().unwrap()).unwrap())
+}
+
+fn catalog() -> CatalogSnapshot {
+    let schema = json!({
+        "positions": {
+            "Base": { "properties": { "Name": "text" }, "edges": {} },
+            "Base \"Pipeline Tracker\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblA" } } },
+            "Base \"Ops\"": { "properties": { "Name": "text" }, "edges": { "Deals": { "target": "tblB" } } },
+            "tblA": { "properties": { "Stage": "text" }, "edges": {}, "displayName": "Deals" },
+            "tblB": { "properties": { "Amount": "text" }, "edges": { "Owner": { "target": "Party" } }, "displayName": "Deals" },
+            "tblP": { "properties": { "Name": "text" }, "edges": {}, "displayName": "Person" },
+            "tblC": { "properties": { "Name": "text" }, "edges": {}, "displayName": "Company" }
+        },
+        "unions": { "Party": ["tblP", "tblC"] },
+        "collections": { "Bases": { "target": "Base" }, "People": { "target": "tblP" } },
+        "refinements": {
+            key_of("-[b:Bases WHERE b.Name == \"Ops\"]->"): "Base \"Ops\"",
+            key_of("-[b:Bases WHERE b.Name == \"Pipeline Tracker\"]->"): "Base \"Pipeline Tracker\""
+        },
+        "writableRoots": {}
+    });
+    let catalog = json!({ "adapters": { "pipeline": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
+    CatalogSnapshot::load(&catalog.to_string()).unwrap()
+}
+
+/// The check of `body` (after the connection): its diagnostics, and each
+/// `isKeys` stamp as `(path, entries)`. Every stamp must be placed.
+fn checked(body: &str) -> (Vec<Diagnostic>, Vec<(String, Json)>) {
+    let source = format!("{PRELUDE}{body}");
+    let program = movement_parser::stmt::parse_program(&form_of_text(&source), false).unwrap_or_else(|e| panic!("{source}: {}", e.message));
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let answer = check_answer(&program, &catalog(), options);
+    assert_eq!(answer.unplaced, Vec::<String>::new());
+    let keyed = answer.stamps.iter().filter_map(|stamp| Some((stamp["path"].as_str()?.to_string(), stamp.get("isKeys")?.clone()))).collect();
+    (answer.diagnostics, keyed)
+}
+
+fn errors(found: &[Diagnostic]) -> Vec<String> {
+    found.iter().filter(|d| d.is_error()).map(|d| format!("{} {}", d.code, d.message)).collect()
+}
+
+fn walked(hops: &str) -> Json {
+    json!({ "graph": "pipeline", "hopsRaw": hops })
+}
+
+#[test]
+fn each_type_test_s_condition_carries_the_key_its_type_resolved_to() {
+    let body = format!(
+        "function go() {{\n  pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[d:Deals]-> {{\n    if (d is <{OPS}> && d is <{TRACKER}>) {{\n      x = 1\n    }}\n  }}\n  pipeline-[p:People]-> {{\n    if (p is <pipeline-[:Person]->>) {{\n      y = 1\n    }}\n    if (p is <pipeline-[x:People WHERE x.Name == \"A\"]->>) {{\n      z = 1\n    }}\n  }}\n}}\n"
+    );
+    let (found, keyed) = checked(&body);
+    assert_eq!(errors(&found), Vec::<String>::new());
+    assert!(keyed.iter().all(|(path, _)| path.ends_with("/condition")), "{keyed:#?}");
+    let entries: Vec<&Json> = keyed.iter().map(|(_, entries)| entries).collect();
+    let ops_hops = OPS.strip_prefix("pipeline").unwrap();
+    let tracker_hops = TRACKER.strip_prefix("pipeline").unwrap();
+    assert_eq!(
+        entries,
+        [
+            &json!([{ "type": walked(ops_hops), "keys": ["tblB"] }, { "type": walked(tracker_hops), "keys": ["tblA"] }]),
+            &json!([{ "type": { "graph": "pipeline", "position": "Person" }, "keys": ["tblP"] }]),
+            &json!([{ "type": walked("-[x:People WHERE x.Name == \"A\"]->"), "keys": ["tblP"] }]),
+        ],
+        "a walk and one hop alike, each test of one condition its own entry"
+    );
+}
