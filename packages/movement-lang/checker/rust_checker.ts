@@ -101,7 +101,8 @@ export function checkSourceInRust(source: string, snapshot: CatalogSnapshot, opt
  *  trigger's arrival carries (by that type; the host's, never the
  *  engine's), that a plain `await` reads its edge's listing first, or the
  *  fields of a node a write field names as an answer's shape (sent as the
- *  field's value). */
+ *  field's value), or on an `if` condition the keys each of its type tests
+ *  resolved to. */
 export type Stamp = { file?: string; path: string } & (
   | { spreadFields: readonly string[] }
   | { copy: unknown }
@@ -111,7 +112,15 @@ export type Stamp = { file?: string; path: string } & (
   | { carriedAwaits: Readonly<Record<string, readonly string[]>> }
   | { listsFirst: true }
   | { nodeSchema: Readonly<Record<string, unknown>> }
+  | { isKeys: readonly IsKeysEntry[] }
 );
+
+/** One `IS` test of an `if` condition: the type as written there (the
+ *  engine matches it by its JSON) and the keys the check resolved it to. */
+export interface IsKeysEntry {
+  type: unknown;
+  keys: readonly string[];
+}
 
 /** What an import binds: a movement or a node declaration. */
 export type LinkedKind = 'movement' | 'shape';
@@ -358,7 +367,7 @@ function callOptions(options: RustCheckOptions): CheckCallOptions {
 
 /** Every fact a stamp may carry; a stamp carries exactly one, as the
  *  engine's `join_check` holds it to. */
-const STAMP_FACTS = ['spreadFields', 'copy', 'reference', 'writtenType', 'opensWaits', 'carriedAwaits', 'listsFirst', 'nodeSchema'] as const;
+export const STAMP_FACTS = ['spreadFields', 'copy', 'reference', 'writtenType', 'opensWaits', 'carriedAwaits', 'listsFirst', 'nodeSchema', 'isKeys'] as const;
 
 /** One stamp as the Rust checker answers it: a path, and exactly one fact. */
 export function stampOf(value: unknown): Stamp {
@@ -383,7 +392,20 @@ export function stampOf(value: unknown): Stamp {
   if (carriedAwaits !== undefined) return { ...at, carriedAwaits };
   if (value.listsFirst === true) return { ...at, listsFirst: true };
   if (isRecord(value.nodeSchema)) return { ...at, nodeSchema: value.nodeSchema };
+  const isKeys = isKeysOf(value.isKeys);
+  if (isKeys !== undefined) return { ...at, isKeys };
   throw new Error(`the Rust checker answered a stamp that stamps nothing: ${JSON.stringify(value)}`);
+}
+
+/** The tests of one condition, or undefined when `value` is not that. */
+function isKeysOf(value: unknown): IsKeysEntry[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const tests: IsKeysEntry[] = [];
+  for (const entry of value) {
+    if (!isRecord(entry) || entry.type === undefined || !isStrings(entry.keys)) return undefined;
+    tests.push({ type: entry.type, keys: entry.keys });
+  }
+  return tests;
 }
 
 /** Edges by record type, or undefined when `value` is not that. */

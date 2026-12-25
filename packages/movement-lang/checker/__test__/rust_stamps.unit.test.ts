@@ -2,7 +2,10 @@
 // exactly one fact, as the engine's `join_check` holds them
 // (crates/movement-engine/src/program.rs).
 
-import { stampOf } from '../rust_checker';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+import { STAMP_FACTS, stampOf } from '../rust_checker';
 
 describe('a stamp from the Rust checker', () => {
   it('reads each fact', () => {
@@ -17,6 +20,23 @@ describe('a stamp from the Rust checker', () => {
     expect(() => stampOf({ path: '/statements/3/params/0', carriedAwaits: { Deal: 'Changes' } })).toThrow('the Rust checker answered a stamp that stamps nothing');
     const nodeSchema = { fields: { Approve: 'boolean' } };
     expect(stampOf({ path: '/statements/3/body/0/value/write/fields/1/value', nodeSchema })).toEqual({ path: '/statements/3/body/0/value/write/fields/1/value', nodeSchema });
+  });
+
+  it('reads the keys each type test of a condition resolved to', () => {
+    const isKeys = [{ type: { name: 'Deals' }, keys: ['tblA'] }];
+    expect(stampOf({ path: '/statements/2/body/0/arms/0/condition', isKeys })).toEqual({ path: '/statements/2/body/0/arms/0/condition', isKeys });
+    expect(() => stampOf({ path: '/statements/2/body/0/arms/0/condition', isKeys: [{ type: { name: 'Deals' }, keys: 'tblA' }] })).toThrow(
+      'the Rust checker answered a stamp that stamps nothing',
+    );
+  });
+
+  it('accepts exactly the facts the Rust checker writes', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../../../../crates/movement-checker/src/answer.rs'), 'utf8');
+    const body = /fn stamp_json\([\s\S]*?\n}\n/.exec(source)?.[0];
+    expect(body).toBeDefined();
+    // `file` names a library's stamp; it is the site, not a fact.
+    const written = [...(body ?? '').matchAll(/stamp\["(\w+)"\] =/g)].map((fact) => fact[1]).filter((name) => name !== 'file');
+    expect([...STAMP_FACTS].sort()).toEqual([...written].sort());
   });
 
   it('refuses a stamp of more than one fact, naming them', () => {
