@@ -557,11 +557,16 @@ impl Checker<'_> {
         for step in steps {
             aliases.extend(step.alias.as_deref());
             let Some(filter) = step.expression_filter.as_deref() else { continue };
-            let lead = "a type is fixed when the program is checked, so its WHERE compares its hops' fields with literals";
             if let Some(foreign) = self.foreign_read(filter, &aliases, scope) {
+                // One wording for a test, a parameter and a return alike: the
+                // diagnostic is the type's own, said wherever it is written.
                 return Some(match foreign {
-                    Foreign::Read(name) => format!("{lead} — '{name}' is neither"),
-                    Foreign::Call { name, why } => format!("{lead} — '{name}' {why}"),
+                    Foreign::Read(name) => format!(
+                        "a type's WHERE compares with literals only, and '{name}' is a value: compare it outside the type, as in `d is <T> && d.Field == {name}`"
+                    ),
+                    Foreign::Call { name, why } => format!(
+                        "a type's WHERE compares with literals only, and '{name}' {why}: compare its answer outside the type, as in `d is <T> && d.Field == {name}(…)`"
+                    ),
                 });
             }
         }
