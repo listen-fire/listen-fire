@@ -8,6 +8,7 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 use movement_parser::catalog::types::{EdgeSchema, InstanceSchema, JsMap, PositionSchema, SchemaFieldType, WritableRootSchema};
+use movement_parser::catalog::written_type::string_literal;
 
 use super::field::{Ty, field_type_equals, maybe_absent, strip_absent, is_maybe_absent};
 use crate::families::names::spell_name;
@@ -874,11 +875,99 @@ pub fn type_landed_by(schema: &InstanceSchema, name: &str) -> TypeName {
     }
 }
 
+/// How many walks the refusal of a name many types show prints: enough to
+/// show the pattern every walk follows, few enough to read in an editor's
+/// hover. The rest are counted.
+const WALKS_LISTED: usize = 5;
+
+/// A type a name could mean, by the member that holds it.
+struct Held<'s> {
+    label: &'s str,
+    /// The member's type as it shows, which the author connects at.
+    of: &'s str,
+    walk: String,
+}
+
+/// The walk to the type keyed `key`: from the root collection that lands
+/// on the type a member is one of, selected by the label the host filed on
+/// the member, along the member's edge to the type. Built from what the
+/// catalog says only; None where it does not say enough.
+fn held_by_a_member<'s>(schema: &'s InstanceSchema, graph: &str, key: &str) -> Option<Held<'s>> {
+    schema.positions.values().filter(|holder| holder.named_by_programs()).find_map(|holder| {
+        let member = holder.member.as_ref()?;
+        // The WHERE reads the label off the type the member is one of.
+        schema.positions.get(&member.of).filter(|of| of.properties.contains_key(&member.field))?;
+        let (edge, _) = holder.edges.iter().find(|(_, e)| e.target == key)?;
+        let (collection, _) = schema.collections.iter().find(|(_, c)| c.target == member.of)?;
+        let of = shown_name(schema, &member.of);
+        // Any letter checks; the type's own initial reads as the walk in a body would.
+        let alias = of.chars().next().filter(char::is_ascii_alphabetic).map_or('m', |c| c.to_ascii_lowercase());
+        let walk = format!(
+            "<{}-[{alias}:{} WHERE {alias}.{} == {}]->-[:{}]->>",
+            spell_name(graph),
+            spell_name(collection),
+            spell_name(&member.field),
+            string_literal(&member.value),
+            spell_name(edge)
+        );
+        Some(Held { label: &member.value, of, walk })
+    })
+}
+
+/// `a, b and c`, with `last` before the last.
+fn listed(items: &[String], last: &str) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [init @ .., tail] => format!("{} {last} {tail}", init.join(", ")),
+    }
+}
+
 impl Ambiguity {
-    /// The refusal: each type by the edges that reach it and the fields it
-    /// has, so the program can walk to the one it means. It speaks only in
-    /// names: a key is a module's id, which no program writes.
+    /// The refusal: each type by the walk that names it, where the host
+    /// filed the label of each member that holds one; else each by the
+    /// edges that reach it and the fields it has. It speaks only in names:
+    /// a key is a module's id, which no program writes.
     pub fn message(&self, schema: &InstanceSchema, graph: &str) -> String {
+        match self.keys.iter().map(|key| held_by_a_member(schema, graph, key)).collect::<Option<Vec<_>>>() {
+            Some(held) => self.walks_message(&held, graph),
+            None => self.reached_message(schema, graph),
+        }
+    }
+
+    /// Each type by its walk. Two members of one label are selected alike
+    /// by any walk by names, so those are told to connect at one instead.
+    fn walks_message(&self, held: &[Held<'_>], graph: &str) -> String {
+        let ins: Vec<String> = held.iter().take(WALKS_LISTED).map(|h| format!("one in '{}'", h.label)).collect();
+        let ins = match held.len().saturating_sub(WALKS_LISTED) {
+            0 => listed(&ins, "and"),
+            more => format!("{} and {more} more", ins.join(", ")),
+        };
+        let mut by_walk: IndexMap<&str, Vec<&Held<'_>>> = IndexMap::new();
+        for h in held {
+            by_walk.entry(h.walk.as_str()).or_default().push(h);
+        }
+        let apart: Vec<String> = by_walk.iter().filter(|(_, alike)| alike.len() == 1).map(|(walk, _)| format!("`{walk}`")).collect();
+        let mut sentences = Vec::new();
+        if !apart.is_empty() {
+            let shown = apart.len().min(WALKS_LISTED);
+            let mut walks = format!("Name the one you mean by its walk: {}", listed(&apart[..shown], "or"));
+            if apart.len() > shown {
+                walks.push_str(&format!(" (the other {} are walked to the same way)", apart.len() - shown));
+            }
+            sentences.push(walks);
+        }
+        sentences.extend(by_walk.values().filter(|alike| alike.len() > 1).map(|alike| {
+            let called = match alike.len() {
+                2 => "Two of them are both called".to_string(),
+                n => format!("{n} of them are all called"),
+            };
+            format!("{called} '{}': connect at the {} you mean", alike[0].label, alike[0].of.to_lowercase())
+        }));
+        format!("'{}' is the name of {} types '{graph}' holds, {ins}. {}", self.name, held.len(), sentences.join(". "))
+    }
+
+    fn reached_message(&self, schema: &InstanceSchema, graph: &str) -> String {
         let each: Vec<String> = self
             .keys
             .iter()
