@@ -493,6 +493,14 @@ fn a_typed_variable_whose_borrow_is_refused_says_only_the_refusal() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A function type's parameters are each a written type: one that cannot
+/// be typed does not stop the next from being checked.
+#[test]
+fn a_function_type_checks_every_parameter_after_one_it_cannot_type() {
+    let (codes, messages) = refusals("type L = <text[]>\nfunction apply(f: <(a: <nobody-[:Deals]->>, b: <L | null>) => <text>>) {\n  return 1\n}\n");
+    assert_eq!(codes, ["MOV_LIST_NEVER_ABSENT", "MOV_NAME_UNRESOLVED"], "{messages:?}");
+}
+
 /// An `IS` test's type is read by the test itself, which narrows its
 /// subject by it, not by the one method every other place calls; it lacks
 /// the adapter step. Left for the coordinator, with the lines, in the
