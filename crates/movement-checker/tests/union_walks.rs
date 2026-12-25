@@ -180,6 +180,26 @@ fn a_suggested_narrowing_is_one_the_checker_accepts_where_two_types_show_its_nam
     }
 }
 
+/// Where no root collection reaches the Memo, the refusal offers no test and
+/// says what it searched, not that no walk reaches it: a longer walk might.
+#[test]
+fn a_refusal_that_offers_no_narrowing_says_what_it_searched() {
+    let shared = CATALOG.replace(
+        r#""Remark":{"properties""#,
+        r#""tblMemo2":{"displayName":"Memo","properties":{"Text":"text"},"edges":{}},"Remark":{"properties""#,
+    );
+    let catalog = CatalogSnapshot::load(&shared).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let source = "import { crm as m } from adapters\ncrm = connect m\nfunction go() {\n  crm-[:Subjects]->-[n:Notes]-> { x = n.Mood }\n}\n";
+    let found: Vec<String> = check_source(source, &catalog, options).unwrap().into_iter().filter(|d| d.severity.is_none()).map(|d| d.message).collect();
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(
+        found[0].contains("Narrow it first (no test names it: more than one type of 'crm' shows 'Memo', and no root collection of 'crm' lands on it alone, nor on a record whose '-[:Notes]->' does)"),
+        "{}",
+        found[0]
+    );
+}
+
 /// Where two types show `Memo` and a root collection lands on a Person, the
 /// refusal names the Memo by the walk that reaches it, and the test it
 /// offers checks clean and narrows.
