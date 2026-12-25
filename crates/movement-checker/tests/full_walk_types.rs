@@ -759,7 +759,8 @@ fn a_borrowed_type_names_one_record_type_so_an_address_naming_several_is_refused
     for address in ["crm-[:Party]->", "crm-[:Owners]->"] {
         let node = format!("node Found {{\n  Got: <{address}.Tier>\n}}\n");
         let extracting = format!("{node}function main(t: <text>) {{\n  return extractOne([t], Found)?.Got\n}}\n");
-        for (place, body) in [("a node's field", node), ("an extraction's field", extracting)] {
+        let argument = format!("function list() {{\n  x = members(<{address}.Tier>)\n  return x\n}}\n");
+        for (place, body) in [("a node's field", node), ("an extraction's field", extracting), ("a type argument", argument)] {
             let found = refused(&body);
             if found != (vec!["MOV_BORROW_UNKNOWN_ROOT".to_string()], vec![several(address)]) {
                 wrong.push(format!("{address}, as {place}: {found:?}"));
