@@ -528,6 +528,15 @@ fn a_function_written_above_the_connection_holds_a_node_s_borrowed_record_field_
     }
 }
 
+/// A function's body reads a connection and a file value written below it,
+/// as TypeScript's does: a file value is worked out before any run, so the
+/// body never runs ahead of it. 0.18.1 refused each read (MOV_USE_BEFORE_BIND).
+#[test]
+fn a_function_reads_a_connection_and_a_file_value_written_below_it() {
+    let rest = "function f() {\n  t = Text.upper(tone)\n  xs = c-[:Deals]->\n}\nc = connect crm\ntone = \"brisk\"\n";
+    assert_eq!(codes_below_the_import(rest, "{}"), Vec::<String>::new());
+}
+
 /// A `money` fits it and reads back as a `money`.
 #[test]
 fn a_local_node_s_borrowed_record_field_takes_a_money_and_reads_it_as_one() {
