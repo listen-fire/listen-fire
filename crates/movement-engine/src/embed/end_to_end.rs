@@ -637,6 +637,103 @@ fn an_extraction_offers_and_holds_the_choice_the_check_typed_a_field_by_an_alias
     }
 }
 
+/// The staged world where a deal's `Value` holds a `money`, its `Values` a
+/// list of them, and its `Price` a `price` that holds a `money` in turn; a
+/// note takes each, as the deal holds it.
+fn valued_catalog() -> Catalog {
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    let schema = &mut catalog["adapters"]["world"]["schemas"][""];
+    let money = json!({ "kind": "record", "position": { "kind": "position", "position": "money" } });
+    let held = [
+        ("Value", money.clone()),
+        ("Values", json!({ "kind": "list", "of": money })),
+        ("Price", json!({ "kind": "record", "position": { "kind": "position", "position": "price" } })),
+    ];
+    schema["positions"]["money"] = json!({ "properties": { "amount": "number", "currency": { "kind": "enum", "options": ["EUR", "USD"] } }, "edges": {} });
+    schema["positions"]["price"] = json!({ "properties": { "net": money, "label": "text" }, "edges": {} });
+    schema["positions"]["Deal"] = json!({ "properties": { "Name": "text" }, "edges": {} });
+    schema["collections"]["Deals"] = json!({ "target": "Deal" });
+    for (field, type_) in held {
+        schema["positions"]["Deal"]["properties"][field] = type_.clone();
+        schema["positions"]["Note"]["properties"][field] = type_.clone();
+        schema["writableRoots"]["Note"]["fields"][field] = type_;
+    }
+    Catalog::from_json(&catalog.to_string()).unwrap()
+}
+
+/// A run of a node whose one field borrows the deal's `field`, the model
+/// replying `replied` for it each time it is asked: what each call asked,
+/// the `field` the note was written with (none: no note), and the outcome.
+fn valued_run(field: &str, replied: Json) -> (Vec<String>, Option<Data>, String) {
+    let source = format!(
+        "import {{ world }} from adapters\ngame = connect world\nnode Found: \"a deal's value\" {{\n  {field}: <game-[:Deals]->.{field}> \"its value\"\n}}\n\
+         function m(monster: <game-[:Monster]->>) {{\n  v = extractOne([monster.Name], Found)?.{field}\n  write game-[:notes]-> {{ Title: \"valued\", {field} ?: v }}\n}}\n\
+         listen to game-[:Monster]-> fire m\n"
+    );
+    let catalog = valued_catalog();
+    let refused: Vec<Problem> = check(&source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
+    assert_eq!(refused, vec![], "{source}");
+    let reply = json!({ "record": { field: { "value": replied, "evidence": { "item": 0, "quote": "Dragon" } } } });
+    let mut model = Model { reply: Data::from(reply), calls: Vec::new() };
+    let mut world = World::default();
+    let event = Event::new("world", Data::map([("Name", Data::text("Dragon")), ("Slayer", Data::text("Ada"))])).of_type("monster.slain").about("Monster", "m1");
+    let input = RunInput::new(&source, event, NOW).function("m").catalog(catalog);
+    let outcome = block_on(run(&mut Hosts::new().adapters(&mut world).models(&mut model), &input));
+    let asked = model.calls.iter().map(|call| format!("{} {}", call.system, serde_json::to_string(&call.blocks).unwrap())).collect();
+    let written = world.calls.iter().find(|(method, _)| method == "createRecord").map(|(_, args)| args.get("fields").and_then(|f| f.get(field)).cloned().unwrap_or(Data::Null));
+    (asked, written, format!("{outcome:?}"))
+}
+
+/// What a run says of a reply its shape does not describe, after one retry.
+const MISFIT_TWICE: &str = "was answered with something its shape does not describe, twice";
+
+/// An extracted field that holds a record is held to the record's members,
+/// as a number is held to being a number: a text or a record of other
+/// members is asked again and then fails the run, never written; a money is
+/// written as it was answered.
+#[test]
+fn an_extracted_record_field_is_held_to_its_members() {
+    for wrong in [json!("5 EUR"), json!({ "value": 5 }), json!({ "amount": "5", "currency": "EUR" })] {
+        let (asked, written, outcome) = valued_run("Value", wrong.clone());
+        assert_eq!(written, None, "{wrong} is not a money: {outcome}");
+        assert_eq!(asked.len(), 2, "{wrong} is asked again once: {outcome}");
+        assert!(outcome.contains(MISFIT_TWICE), "{wrong}: {outcome}");
+    }
+    let money = json!({ "amount": 5, "currency": "EUR" });
+    let (asked, written, outcome) = valued_run("Value", money.clone());
+    assert_eq!(written, Some(Data::from(money)), "{outcome}");
+    assert_eq!(asked.len(), 1, "{outcome}");
+}
+
+/// The guide the model is given names a record field's members with their
+/// types, so it can answer the record the check promised.
+#[test]
+fn the_guide_names_a_record_field_s_members_with_their_types() {
+    let (asked, _, outcome) = valued_run("Value", json!({ "amount": 5, "currency": "EUR" }));
+    assert!(asked[0].contains("`Value` (a record with `amount` (number), `currency` (enum: EUR | USD))"), "{outcome}: {}", asked[0]);
+}
+
+/// A record held inside a record, and a list of records, are held to their
+/// members at every depth, by the same rule.
+#[test]
+fn a_nested_record_and_a_list_of_records_are_held_to_their_members() {
+    let price = json!({ "net": { "amount": 5, "currency": "EUR" }, "label": "list" });
+    let (asked, written, outcome) = valued_run("Price", price.clone());
+    assert_eq!(written, Some(Data::from(price)), "{outcome}");
+    assert!(asked[0].contains("`Price` (a record with `net` (a record with `amount` (number), `currency` (enum: EUR | USD)), `label` (text))"), "{}", asked[0]);
+    let (_, written, outcome) = valued_run("Price", json!({ "net": "5 EUR", "label": "list" }));
+    assert_eq!(written, None, "{outcome}");
+    assert!(outcome.contains(MISFIT_TWICE), "{outcome}");
+
+    let values = json!([{ "amount": 5, "currency": "EUR" }, { "amount": 7, "currency": "USD" }]);
+    let (asked, written, outcome) = valued_run("Values", values.clone());
+    assert_eq!(written, Some(Data::from(values)), "{outcome}");
+    assert!(asked[0].contains("`Values` (list of a record with `amount` (number), `currency` (enum: EUR | USD))"), "{}", asked[0]);
+    let (_, written, outcome) = valued_run("Values", json!([{ "amount": 5, "currency": "EUR" }, "7 USD"]));
+    assert_eq!(written, None, "{outcome}");
+    assert!(outcome.contains(MISFIT_TWICE), "{outcome}");
+}
+
 /// `members(<T>)` lists the choices the check typed `T` as, however `T` is
 /// written.
 #[test]
