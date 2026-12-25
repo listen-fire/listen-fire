@@ -164,18 +164,20 @@ impl Project {
 
     /// `functions` beside the connection `c` and a manual listen that fires
     /// `g`: the errors `listen-fire check` gives, then what `listen-fire run g`
-    /// says, its runs and every run they fired, as `listen-fire runs show`
-    /// shows each.
+    /// says, and, once a worker has taken the work it queued, every run it
+    /// fired, as `listen-fire runs show` shows each.
     fn checked_and_ran(&self, functions: &str) -> (Vec<(String, String)>, Vec<Value>) {
         let checked = self.said_of(&format!("import {{ deals }} from adapters\nc = connect deals\n\n{functions}\n\nlisten to manual-[:Invocations]-> fire g\n"));
         let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(["run", "g", "--json"]).current_dir(&self.0).output().unwrap();
         let ran: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("not JSON ({e}): {}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)));
+        let drained = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(["drain", "--until-idle", "--max-seconds", "30"]).current_dir(&self.0).output().unwrap();
+        assert!(drained.status.success(), "{}{}", String::from_utf8_lossy(&drained.stdout), String::from_utf8_lossy(&drained.stderr));
         let mut runs: Vec<Value> = vec![ran.clone()];
-        let mut ids: Vec<String> = ran["runs"].as_array().into_iter().flatten().filter_map(|run| run["runId"].as_str().or(run["id"].as_str()).map(String::from)).collect();
+        let mut ids: Vec<String> = ran["runs"].as_array().into_iter().flatten().filter_map(|run| run["runId"].as_str().map(String::from)).collect();
         while let Some(id) = ids.pop() {
             let out = Command::new(env!("CARGO_BIN_EXE_listen-fire")).args(["runs", "show", &id, "--json"]).current_dir(&self.0).output().unwrap();
             let shown: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&out.stdout).into_owned()));
-            ids.extend(shown["fired"]["runs"].as_array().into_iter().flatten().filter_map(|run| run["id"].as_str().or(run["runId"].as_str()).map(String::from)));
+            ids.extend(shown["run"]["fired"].as_array().into_iter().flatten().filter_map(|fired| fired["run"].as_str().map(String::from)));
             runs.push(shown);
         }
         (checked, runs)
@@ -388,6 +390,6 @@ fn a_fire_hands_a_deal_to_a_node_whose_field_borrows_its_record_field_and_the_ru
     let functions = "node N {\n  Value: <c-[:Deal]->.Value>\n}\n\nfunction f(n: <N>) {\n  write c-[:Deal]-> { Name: \"fired\", Flag: n.Value.amount == 5 }\n}\n\nfunction g(run: <manual-[:Invocations]->>) {\n  c-[d:Deal]-> {\n    fire f(d)\n  }\n}";
     let (checked, runs) = project.checked_and_ran(functions);
     assert_eq!(checked, Vec::<(String, String)>::new(), "{}", project.catalog());
-    let written = deals.written.lock().unwrap().clone();
-    assert_eq!(written, [r#"{"Name":"fired","Flag":true}"#], "{runs:#?}");
+    let written: Vec<Value> = deals.written.lock().unwrap().iter().map(|fields| serde_json::from_str(fields).unwrap()).collect();
+    assert_eq!(written, [serde_json::json!({ "Name": "fired", "Flag": true })], "{runs:#?}");
 }
