@@ -550,6 +550,36 @@ fn a_held_record_fits_a_field_asking_for_its_shape_whichever_system_the_type_was
     assert_eq!(codes("  g = graph<N> { V: worded.Value }"), ["MOV_GRAPH_FIELD_TYPE"]);
 }
 
+/// A held record whose member is a choice fits one asking for a choice that
+/// takes every value it can be, in any order, as TypeScript relates two
+/// unions of literals: the same choices in another order fit, fewer fit,
+/// and one value outside them is refused.
+#[test]
+fn a_held_record_s_choice_fits_one_that_takes_its_every_value_in_any_order() {
+    let adapter = |currencies: &str| {
+        format!(
+            r#"{{"canFire":true,"constructionArgs":[],"schemas":{{"":{{"positions":{{"tblDeal":{{"displayName":"Deal","properties":{{"Value":{{"kind":"record","position":{{"kind":"position","position":"tblMoney"}}}}}},"edges":{{}}}},"tblMoney":{{"displayName":"money","properties":{{"currency":{{"kind":"enum","options":{currencies}}}}},"edges":{{}}}}}},"collections":{{"Deals":{{"target":"tblDeal"}}}},"writableRoots":{{}}}}}}}}"#
+        )
+    };
+    let json = format!(
+        r#"{{"adapters":{{"crm":{},"ordered":{},"fewer":{},"wider":{}}},"credentials":{{}},"plugins":{{}}}}"#,
+        adapter(r#"["EUR","USD"]"#),
+        adapter(r#"["USD","EUR"]"#),
+        adapter(r#"["EUR"]"#),
+        adapter(r#"["EUR","GBP"]"#)
+    );
+    let catalog = CatalogSnapshot::load(&json).unwrap_or_else(|e| panic!("{e:?}\n{json}"));
+    let codes = |from: &str| -> Vec<String> {
+        let source = format!(
+            "import {{ crm, {from} }} from adapters\nc = connect crm\no = connect {from}\nnode N {{\n  V: <c-[:Deal]->.Value>\n}}\nfunction m(deal: <o-[:Deals]->>) {{\n  g = graph<N> {{ V: deal.Value }}\n}}\n"
+        );
+        check_source(&source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
+    };
+    assert_eq!(codes("ordered"), Vec::<String>::new(), "the same choices in another order");
+    assert_eq!(codes("fewer"), Vec::<String>::new(), "fewer choices");
+    assert_eq!(codes("wider"), ["MOV_GRAPH_FIELD_TYPE"], "a value outside the choices");
+}
+
 /// The codes of a listen whose stated payload `P` has the field `V` of type
 /// `payload_v`, firing a function over `N`, whose `V` borrows a deal's
 /// `Value`; `hooks` lands a body its module never describes.
