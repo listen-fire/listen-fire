@@ -27,16 +27,17 @@
 use std::collections::{BTreeMap, HashSet};
 
 use indexmap::IndexMap;
-use movement_checker::slots::{expression_of_slot, expression_of_text};
+use movement_checker::slots::{condition_of_slot, expression_of_slot, expression_of_text};
 use movement_engine::stamp::{Stamped, stamped};
-use movement_checker::types::event_address::conjuncts;
+use movement_checker::types::event_address::{conjuncts, is_longer_walk};
 use movement_checker::types::position::{TypeName, type_name_among};
 use movement_parser::ast::{
     ArmExpression, AwaitExpression, AwaitSource, CallArg, CallbackSubject, ClosureExpression, CollectionOpExpression, CombinatorArms, CombinatorExpression,
-    ExprSlot, FireStatement, LinkTarget, MovementParam, NodeEntry, NodeLiteral, ParamTypeRef, PathHead, PathRoot, RValue, Statement, TypeRef, UniqueClause, UntilCondition,
-    WriteTarget,
+    ExprSlot, FireStatement, LinkTarget, MovementParam, NodeEntry, NodeLiteral, ParamTypeRef, PathHead, PathRoot, RValue, RecordTypeRef, Statement, TypeRef, UnionTypeRef,
+    UniqueClause, UntilCondition, ValueType, WriteTarget,
 };
 use movement_parser::catalog::types::{InstanceSchema, read_catalog};
+use movement_parser::lowering::condition::{IsType, MovementCondition};
 use movement_parser::lowering::expression::{Expression, ListElement, ObjectMember, TraversalStep};
 
 use crate::json::{Js, Obj};
@@ -88,11 +89,47 @@ fn steps_of(head: &PathHead) -> Option<Vec<TraversalStep>> {
     if head.root.is_none() || head.hops_raw.is_empty() {
         return None;
     }
-    let probe = format!("__movement_path_root__{}.`__movement_selector_probe__`", head.hops_raw);
+    steps_of_hops(&head.hops_raw)
+}
+
+fn steps_of_hops(hops_raw: &str) -> Option<Vec<TraversalStep>> {
+    let probe = format!("__movement_path_root__{}.`__movement_selector_probe__`", hops_raw.trim());
     match expression_of_text(&probe).ok()? {
         Expression::Traverse { steps, .. } => Some(steps),
         _ => None,
     }
+}
+
+/// A record type written as an address, in whichever place it is written:
+/// what a `TypeRef` and an `IS` test's type hold in common.
+#[derive(Clone, Copy)]
+struct Address<'t> {
+    graph: &'t str,
+    position: Option<&'t str>,
+    hops: Option<&'t str>,
+}
+
+impl<'t> From<&'t TypeRef> for Address<'t> {
+    fn from(type_ref: &'t TypeRef) -> Self {
+        Address { graph: &type_ref.graph, position: type_ref.position.as_deref(), hops: type_ref.hops_raw.as_deref() }
+    }
+}
+
+impl<'t> From<&'t IsType> for Address<'t> {
+    fn from(tested: &'t IsType) -> Self {
+        Address { graph: &tested.graph, position: tested.position.as_deref(), hops: tested.hops_raw.as_deref() }
+    }
+}
+
+/// Where a type is written, for the one rule that differs by place: a one
+/// hop name that only a member holds is searched among the members where a
+/// function's or a closure's signature writes it, and nowhere else, as
+/// 0.18.1 searched it, so a program with no written walk asks the module
+/// what it asked before. A walk is sent wherever it is written.
+#[derive(Clone, Copy)]
+enum WrittenAt {
+    Signature,
+    Elsewhere,
 }
 
 impl Scan<'_> {
@@ -254,7 +291,7 @@ impl Scan<'_> {
                         self.visit_node(nested, scope);
                     }
                 }
-                NodeEntry::Declared { .. } => {}
+                NodeEntry::Declared { type_, .. } => self.visit_address(type_.into(), WrittenAt::Elsewhere),
             }
         }
     }
@@ -278,42 +315,99 @@ impl Scan<'_> {
     fn walk_closure(&mut self, closure: &ClosureExpression, scope: &Scope) {
         let mut inner = scope.clone();
         for param in &closure.params {
-            self.visit_written_type(param.type_.as_ref());
+            self.visit_written_type(param.type_.as_ref(), WrittenAt::Signature);
             match self.param_grounding(param) {
                 Some(grounding) => inner.insert(param.name.clone(), grounding),
                 None => inner.remove(&param.name),
             };
         }
-        self.visit_written_type(closure.return_type.as_ref());
+        self.visit_written_type(closure.return_type.as_ref(), WrittenAt::Signature);
         self.walk(&closure.body, &inner);
     }
 
     /// `paramGrounding`: a parameter typed with a position roots chains there.
     fn param_grounding(&self, param: &MovementParam) -> Option<Grounding> {
         let Some(ParamTypeRef::Name(type_ref)) = &param.type_ else { return None };
-        self.type_grounding(type_ref)
+        self.address_grounding(type_ref.into(), WrittenAt::Signature)
     }
 
-    /// The record type a written type names on a constructed connection.
-    fn type_grounding(&self, type_ref: &TypeRef) -> Option<Grounding> {
-        let position = type_ref.position.clone()?;
-        let construction = self.bindings.get(&type_ref.graph)?;
-        Some(Grounding { construction: construction.clone(), prefix: Vec::new(), start_position: Some(position) })
+    /// The record type a written address names on a constructed connection.
+    /// A walk of more than one hop (the checker's own `is_longer_walk`) is
+    /// the chain of its steps from the connection's root, as the same walk
+    /// in a body is sent, so its WHEREs are selected and filed under the
+    /// keys the checker looks up.
+    fn address_grounding(&self, address: Address<'_>, at: WrittenAt) -> Option<Grounding> {
+        let construction = self.bindings.get(address.graph)?;
+        if let Some(hops) = address.hops.filter(|hops| is_longer_walk(hops)) {
+            return Some(Grounding { construction: construction.clone(), prefix: steps_of_hops(hops)?, start_position: None });
+        }
+        match at {
+            WrittenAt::Signature => Some(Grounding { construction: construction.clone(), prefix: Vec::new(), start_position: Some(address.position?.to_string()) }),
+            WrittenAt::Elsewhere => None,
+        }
     }
 
-    /// A written type names the record types it holds, each one a chain of
-    /// no hops: a type a narrowing makes (`<at-[:\`Candidates Change\`]->>`)
-    /// is grafted as when a walk narrows to it.
-    fn visit_written_type(&mut self, written: Option<&ParamTypeRef>) {
-        let named: Vec<&TypeRef> = match written {
-            Some(ParamTypeRef::Name(type_ref)) => vec![type_ref],
-            Some(ParamTypeRef::Union(union)) => union.members.iter().collect(),
-            Some(ParamTypeRef::Value(_)) | None => Vec::new(),
-        };
-        for type_ref in named {
-            if let Some(grounding) = self.type_grounding(type_ref) {
-                self.emit(&grounding);
+    fn visit_address(&mut self, address: Address<'_>, at: WrittenAt) {
+        if let Some(grounding) = self.address_grounding(address, at) {
+            self.emit(&grounding);
+        }
+    }
+
+    /// The one visitor of written types, wherever a type is written: each
+    /// record type it holds is a chain, a type a narrowing makes
+    /// (`<at-[:\`Candidates Change\`]->>`) grafted as when a walk narrows to
+    /// it, and a walk sent as a body's walk is.
+    fn visit_written_type(&mut self, written: Option<&ParamTypeRef>, at: WrittenAt) {
+        match written {
+            Some(ParamTypeRef::Name(type_ref)) => self.visit_address(type_ref.into(), at),
+            Some(ParamTypeRef::Union(union)) => self.visit_union(union, at),
+            Some(ParamTypeRef::Value(value)) => self.visit_value_type(value),
+            None => {}
+        }
+    }
+
+    fn visit_union(&mut self, union: &UnionTypeRef, at: WrittenAt) {
+        for member in &union.members {
+            self.visit_address(member.into(), at);
+        }
+    }
+
+    /// A value type holds record types in its lists, its records' keys and
+    /// its function types' parameters and return.
+    fn visit_value_type(&mut self, value: &ValueType) {
+        match value {
+            ValueType::Name { .. } | ValueType::Choices { .. } => {}
+            ValueType::List { of, .. } | ValueType::Nullable { of, .. } | ValueType::Branded { of, .. } => self.visit_value_type(of),
+            ValueType::Record { keys, .. } => {
+                for key in keys {
+                    self.visit_value_type(&key.type_);
+                }
             }
+            ValueType::Closure { params, returns, .. } => {
+                for param in params {
+                    self.visit_written_type(param.type_.as_ref(), WrittenAt::Elsewhere);
+                }
+                self.visit_written_type(Some(returns), WrittenAt::Elsewhere);
+            }
+            ValueType::RecordOf { of: RecordTypeRef::One(type_ref), .. } => self.visit_address(type_ref.into(), WrittenAt::Elsewhere),
+            ValueType::RecordOf { of: RecordTypeRef::Union(union), .. } => self.visit_union(union, WrittenAt::Elsewhere),
+        }
+    }
+
+    /// The types an `if`'s `IS` tests are written with.
+    fn visit_tested_types(&mut self, condition: &ExprSlot) {
+        fn tests<'c>(condition: &'c MovementCondition, out: &mut Vec<&'c IsType>) {
+            match condition {
+                MovementCondition::And { conjuncts } => conjuncts.iter().for_each(|conjunct| tests(conjunct, out)),
+                MovementCondition::IsTest { type_, .. } => out.push(type_),
+                MovementCondition::Expr { .. } => {}
+            }
+        }
+        let Ok(condition) = condition_of_slot(condition) else { return };
+        let mut tested = Vec::new();
+        tests(&condition, &mut tested);
+        for type_ in tested {
+            self.visit_address(type_.into(), WrittenAt::Elsewhere);
         }
     }
 
@@ -475,6 +569,7 @@ impl Scan<'_> {
         for statement in statements {
             match statement {
                 Statement::Assign(assign) => {
+                    self.visit_written_type(assign.type_.as_ref(), WrittenAt::Elsewhere);
                     if let RValue::Construct { construct } = &assign.value {
                         self.bindings.insert(assign.name.clone(), construction_of(construct, self.originals));
                         continue;
@@ -509,9 +604,9 @@ impl Scan<'_> {
                 Statement::Collection(collection) => self.visit_collection_op(&collection.collection, &scope),
                 Statement::Movement(movement) => {
                     let mut inner = scope.clone();
-                    self.visit_written_type(movement.return_type.as_ref());
+                    self.visit_written_type(movement.return_type.as_ref(), WrittenAt::Signature);
                     for param in &movement.params {
-                        self.visit_written_type(param.type_.as_ref());
+                        self.visit_written_type(param.type_.as_ref(), WrittenAt::Signature);
                         if let Some(grounding) = self.param_grounding(param) {
                             inner.insert(param.name.clone(), grounding);
                         }
@@ -525,6 +620,7 @@ impl Scan<'_> {
                 Statement::If(branch) => {
                     for arm in &branch.arms {
                         self.visit_slot(&arm.condition, &scope);
+                        self.visit_tested_types(&arm.condition);
                         self.walk(&arm.body, &scope);
                     }
                     if let Some(otherwise) = &branch.else_arm {
@@ -541,9 +637,9 @@ impl Scan<'_> {
                         self.visit_landing(path, &scope);
                     }
                 }
+                Statement::Type(declaration) => self.visit_written_type(declaration.type_.as_ref(), WrittenAt::Elsewhere),
                 Statement::Import(_)
                 | Statement::Shape(_)
-                | Statement::Type(_)
                 | Statement::Unlink(_)
                 | Statement::Delete(_)
                 | Statement::Refresh(_) => {}
