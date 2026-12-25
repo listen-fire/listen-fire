@@ -1213,16 +1213,28 @@ impl<'c> Checker<'c> {
         }
     }
 
-    /// A parameter's or a return type's own refusals, where it is written.
-    /// One sequence for both: a caller reads a call's result as its return
-    /// type, so a return type that cannot be typed is refused as the same
-    /// parameter type is, never read as untyped, and a step added to one
-    /// cannot miss the other. What the type's name resolved to.
+    /// A written type's own refusals, where it is written: the one sequence
+    /// every place a type is written calls, so a type refused in one place
+    /// is refused in every other, never read as untyped there, and a step
+    /// added here cannot miss a place. What the type's name resolved to.
     pub(crate) fn report_written_type(&mut self, written: &ParamTypeRef, scope: ScopeId) -> Option<crate::scope::SymbolId> {
-        if let ParamTypeRef::Value(value) = written {
-            self.report_value_type(value, scope);
-        }
+        let borrowed = match written {
+            ParamTypeRef::Name(reference) if reference.field.is_some() => Some(reference),
+            ParamTypeRef::Value(value) => {
+                self.report_value_type(value, scope);
+                None
+            }
+            ParamTypeRef::Name(_) | ParamTypeRef::Union(_) => None,
+        };
         self.report_absent_over_aliases(written, scope);
+        // A borrowed type names a record's field, not a record: its record is
+        // read as a borrowed type's, which says why it has no such field.
+        if let Some(reference) = borrowed {
+            if let Some(spelled) = crate::binding_types::borrowed_spelling(reference) {
+                self.resolve_named_type(&spelled, reference.span, scope);
+            }
+            return None;
+        }
         let graph = self.check_param_type(written, scope);
         if let (ParamTypeRef::Name(reference), false) = (written, crate::families::systems::is_value_param_type(self, written, scope)) {
             self.check_param_source(reference, graph);
