@@ -548,10 +548,9 @@ impl Checker<'_> {
         self.report(codes::LISTEN_UNWATCHABLE, message, path.span);
     }
 
-    /// Why a type written as a walk cannot be fixed when the program is
-    /// checked: a WHERE of its hops reads what a listen's WHERE may not, a
-    /// name that is neither one of its hops nor a literal, or a call whose
-    /// answer could change.
+    /// The first thing a type's WHERE reads that is neither one of its hops'
+    /// fields nor a literal, or a call whose answer could change, as the
+    /// refusal's words; none when it reads only its hops' fields and literals.
     pub(crate) fn type_where_foreign(&self, steps: &[EdgeStep], scope: ScopeId) -> Option<String> {
         let mut aliases: Vec<&str> = Vec::new();
         for step in steps {
@@ -562,10 +561,10 @@ impl Checker<'_> {
                 // diagnostic is the type's own, said wherever it is written.
                 return Some(match foreign {
                     Foreign::Read(name) => format!(
-                        "a type's WHERE compares with literals only, and '{name}' is a value: compare it outside the type, as in `d is <T> && d.Field == {name}`"
+                        "a type's WHERE reads only its hops' fields and literals: '{name}' is neither. Compare anything else outside the type (beside a test: `d is <T> && d.Field == value`)"
                     ),
                     Foreign::Call { name, why } => format!(
-                        "a type's WHERE compares with literals only, and '{name}' {why}: compare its answer outside the type, as in `d is <T> && d.Field == {name}(…)`"
+                        "a type's WHERE reads only its hops' fields and literals: '{name}' {why}. Compare a call's answer outside the type (beside a test: `d is <T> && d.Field == {name}(…)`)"
                     ),
                 });
             }

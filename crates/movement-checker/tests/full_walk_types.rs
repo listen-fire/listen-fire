@@ -151,8 +151,17 @@ fn a_walk_over_a_union_edge_is_the_union_of_its_landings() {
     assert_eq!(codes(&a_memo_s), ["MOV_UNION_MEMBER_ONLY"], "{a_memo_s:#?}");
 }
 
-/// A type is fixed when the program is checked, so its WHERE compares the
-/// fields of its own hops with literals: a top level name is neither.
+/// The refusal for a read that is neither a hop's field nor a literal, and
+/// for a call whose answer could change, in the words an author gets.
+fn read_neither(name: &str) -> String {
+    format!("a type's WHERE reads only its hops' fields and literals: '{name}' is neither. Compare anything else outside the type (beside a test: `d is <T> && d.Field == value`)")
+}
+
+fn call_unjudgeable(name: &str, why: &str) -> String {
+    format!("a type's WHERE reads only its hops' fields and literals: '{name}' {why}. Compare a call's answer outside the type (beside a test: `d is <T> && d.Field == {name}(…)`)")
+}
+
+/// A top level name in a type's WHERE is refused, and the refusal names it.
 #[test]
 fn a_type_s_where_reads_only_its_hops_and_literals() {
     let found = checked("base = \"Ops\"\nfunction score(d: <pipeline-[b:Bases WHERE b.Name == base]->-[:Deals]->>) {\n  return 1\n}\n");
@@ -223,8 +232,8 @@ fn a_read_off_a_call_s_result_is_checked_against_where_its_return_type_lands() {
     }
 }
 
-/// A return type is fixed when the program is checked, as a parameter's is,
-/// so its WHERE is held to the same rule.
+/// A return type's WHERE that reads a top level name is refused, as a
+/// parameter's is.
 #[test]
 fn a_return_type_s_where_reads_only_its_hops_and_literals() {
     let foreign = "<pipeline-[b:Bases WHERE b.Name == base]->-[:Deals]->>";
@@ -238,8 +247,8 @@ fn a_return_type_s_where_reads_only_its_hops_and_literals() {
 }
 
 /// A type test's WHERE that reads a value is refused as a parameter's is,
-/// in words true of a test too, and the comparison beside the type, which
-/// the same test spells, checks clean.
+/// in the words a parameter's gets, and the comparison beside the type,
+/// which the same test spells, checks clean.
 #[test]
 fn a_type_test_s_where_that_reads_a_value_is_refused_with_the_remedy_beside_the_type() {
     let one_hop = "pipeline-[x:Bases WHERE x.Name == owner]->";
@@ -249,12 +258,32 @@ fn a_type_test_s_where_that_reads_a_value_is_refused_with_the_remedy_beside_the_
         let found = checked(&body);
         assert_eq!(codes(&found), ["MOV_TYPE_WHERE_NOT_LITERAL"], "{body}: {found:#?}");
         let message = &found[0].message;
-        assert!(message.contains("compares with literals only") && message.contains("'owner' is a value"), "{message}");
-        assert!(message.contains("outside the type") && message.contains("&& d.Field == owner"), "{message}");
+        assert_eq!(*message, read_neither("owner"), "{body}");
         assert!(!message.contains("fixed when the program is checked"), "{message}");
     }
     let beside = format!("function mine(d: <{OPS}>, owner: <text>) {{\n  if (d is <{OPS}> && d.Amount == owner) {{\n    return 1\n  }}\n  return 0\n}}\n");
     let found = checked(&beside);
+    assert_eq!(codes(&found), CLEAN, "{found:#?}");
+}
+
+/// What a type's WHERE may read besides a plain name is refused in the same
+/// words, each naming the construct as the program spells it; and another
+/// hop's field, which the words allow, checks clean.
+#[test]
+fn a_type_s_where_that_reads_a_construct_is_refused_in_the_same_words() {
+    let walks = [
+        ("a meta read", "pipeline-[b:Bases WHERE b.Name == @owner]->-[:Deals]->", read_neither("@owner")),
+        ("exists over a walk, named by its walk", "pipeline-[b:Bases WHERE exists(b-[:Deals]->)]->-[:Deals]->", read_neither("b-[:Deals]->")),
+        ("a call that reads the clock", "pipeline-[b:Bases WHERE b.Name == Date.today(\"UTC\")]->-[:Deals]->", call_unjudgeable("Date.today", "reads the clock")),
+    ];
+    for (what, walk, expected) in walks {
+        let body = format!("function score(d: <{walk}>) {{\n  return 1\n}}\n");
+        let found = checked(&body);
+        assert_eq!(codes(&found), ["MOV_TYPE_WHERE_NOT_LITERAL"], "{what}: {body}: {found:#?}");
+        assert_eq!(found[0].message, expected, "{what}");
+    }
+    let earlier_hop = "pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[x:Deals WHERE x.Amount == b.Name]->";
+    let found = checked(&format!("function score(d: <{earlier_hop}>) {{\n  return 1\n}}\n"));
     assert_eq!(codes(&found), CLEAN, "{found:#?}");
 }
 

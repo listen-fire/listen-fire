@@ -298,9 +298,7 @@ fn a_walk_whose_last_where_reads_an_earlier_hop_is_refused_not_left_to_stop_the_
     assert!(checked.contains("MOV_IS_WALK_WHERE_UNDECIDED"), "{checked}");
 }
 
-/// A type test whose WHERE reads a value is refused; the comparison beside
-/// the type, `d is <type> && d.Name == owner`, holds of the record whose
-/// `Name` is the value and of no other.
+/// A program that tests each deal with `test`, beside a top level `owner`.
 fn owned(test: &str) -> String {
     format!(
         "import {{ crm }} from adapters\n\nat = connect crm\n\nowner = \"Osprey\"\n\n\
@@ -315,14 +313,17 @@ fn owned(test: &str) -> String {
     )
 }
 
+/// A type test whose WHERE reads a value is refused by `check`.
 #[test]
 fn a_type_test_whose_where_reads_a_value_is_refused_by_check() {
     let project = Project::new(serve(Crm::default()), &owned("d is <at-[q:Quotes WHERE q.Name == owner]->>"));
     let (code, checked) = project.lf(&["check"]);
     assert_ne!(code, 0, "{checked}");
-    assert!(checked.contains("MOV_TYPE_WHERE_NOT_LITERAL") && checked.contains("'owner' is a value"), "{checked}");
+    assert!(checked.contains("MOV_TYPE_WHERE_NOT_LITERAL") && checked.contains("'owner' is neither"), "{checked}");
 }
 
+/// The comparison beside a type test, `d is <type> && d.Name == owner`,
+/// holds of the record whose `Name` is the value and of no other.
 #[test]
 fn the_comparison_beside_a_type_test_holds_of_the_record_with_the_value_and_not_of_another() {
     let project = Project::new(serve(Crm::default()), &owned("d is <at-[:tblQ]->> && d.Name == owner"));
