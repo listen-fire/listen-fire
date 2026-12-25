@@ -2530,6 +2530,10 @@ impl crate::checker::Checker<'_> {
                 Some(Position::Position(landed)) => {
                     movement_parser::lowering::condition::IsType { graph: type_.graph.clone(), position: Some(landed.position.clone()), hops_raw: None }
                 }
+                Some(Position::Union(union)) => {
+                    let as_union = movement_parser::lowering::condition::IsType { graph: type_.graph.clone(), position: Some(union.union), hops_raw: None };
+                    return self.warn_union_matches(instance, &as_union, span);
+                }
                 _ => return,
             }
         } else {
