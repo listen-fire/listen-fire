@@ -593,7 +593,7 @@ impl Checker<'_> {
     fn present_plane_type_of(&self, type_: &ParamTypeRef, scope: ScopeId) -> PlaneType {
         match type_ {
             ParamTypeRef::Value(value) => PlaneType { field: self.value_member_type(value, scope), pos: None },
-            ParamTypeRef::Name(reference) if reference.field.is_some() => PlaneType { field: borrowed_spelling(reference).and_then(|written| self.annotation_type(&written, scope)), pos: None },
+            ParamTypeRef::Name(reference @ TypeRef { field: Some(field), .. }) => PlaneType { field: self.borrowed_field_type(reference, field, scope).ok().flatten(), pos: None },
             ParamTypeRef::Name(reference) => {
                 if reference.hops_raw.is_none() && reference.position.is_none() {
                     if let Some(scalar) = Ty::from_scalar_name(&reference.graph) {
@@ -965,12 +965,6 @@ pub(crate) fn spell_may_be_absent(written: &ParamTypeRef) -> Option<String> {
 /// is required: fill it, or declare the key as one that may be left out.
 pub(crate) fn key_absence_remedy(key: &str) -> String {
     format!("fill it first ('x ?? …') or declare the key as one that may be left out ('{key}?: …')")
-}
-
-/// A field's type borrowed by path (`<crm-[:Company]->.Stage>`) as an
-/// extraction field's annotation is written to be read: graph, root, field.
-pub(crate) fn borrowed_spelling(reference: &movement_parser::ast::TypeRef) -> Option<String> {
-    Some(format!("{}.{}.{}", reference.graph, reference.position.as_deref()?, reference.field.as_deref()?))
 }
 
 /// The names a written type reads, an alias's among them.

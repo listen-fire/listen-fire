@@ -2135,7 +2135,7 @@ impl crate::checker::Checker<'_> {
     /// A type's address is typed once, wherever it is first needed, and said
     /// here, where it is written (`kept_address`); a test's is the test's
     /// own, typed and said here.
-    fn report_param_reference(&mut self, reference: &movement_parser::ast::TypeRef, scope: ScopeId, bracketed: bool, used: &WalkUse<'_>) -> WrittenType {
+    pub(crate) fn report_param_reference(&mut self, reference: &movement_parser::ast::TypeRef, scope: ScopeId, bracketed: bool, used: &WalkUse<'_>) -> WrittenType {
         if reference.hops_raw.is_none() && reference.position.is_none() {
             return WrittenType::default();
         }

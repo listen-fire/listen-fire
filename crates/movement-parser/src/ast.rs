@@ -54,16 +54,36 @@ pub struct TypeRef {
     pub position: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hops_raw: Option<String>,
-    /// A field's type borrowed by path, `<crm-[:Company]->.Stage>`: the
-    /// field read off the records the address lands on. Only a variable's
-    /// type is written so.
+    /// A field's type borrowed by path, `<crm-[:Company]->.Stage>` or off a
+    /// walk, `<crm-[b:Bases WHERE b.Name == "Ops"]->-[:Deals]->.Amount>`:
+    /// the field read off the records the address lands on. Only a typed
+    /// variable's and a named type's type is written so.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub field: Option<String>,
+    pub field: Option<BorrowedField>,
     /// `<number | null>`: the value may be absent. Set only on a parameter,
     /// a return and a typed variable.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub nullable: Option<bool>,
     pub span: Span,
+}
+
+/// The field a borrowed type names, beside where the address it is read
+/// off is written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BorrowedField {
+    pub name: String,
+    /// The address alone (`crm-[:Company]->`, no brackets and no field): a
+    /// record type in its own right, whose one walk is kept and said there,
+    /// and which a fix of the address replaces without touching the field.
+    pub record: Span,
+}
+
+/// The tree's `field` is the field's name, as the TypeScript `TypeRef`
+/// reads it; the address's span is the checker's alone.
+impl Serialize for BorrowedField {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.name)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

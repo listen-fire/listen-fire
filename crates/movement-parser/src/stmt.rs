@@ -762,7 +762,7 @@ impl Parser {
         self.skip_inline_ws();
         if self.starts_hop() {
             if options.allow_field_tail {
-                let (edge, field) = self.read_borrowed_field_tail(&root, context)?;
+                let (edge, field) = self.read_one_hop_field_tail(&root, context)?;
                 let text = format!("{root}.{edge}.{field}");
                 let nullable = self.read_null_suffix(&format!("{root}-[:…]->.…"), options.allow_null)?;
                 self.expect(">", &format!("to close the type '<{root}-[:…]->.…'"))?;
@@ -964,24 +964,32 @@ impl Parser {
         Ok((hops_raw, position))
     }
 
-    /// A borrowed field type: `<crm-[:companies]->.\`funding_stage\`>`, stored
-    /// as the resolver's `<instance>.<root>.<field>` segments.
-    fn read_borrowed_field_tail(&mut self, root: &str, context: &str) -> SResult<(String, String)> {
-        self.expect("-[", "to begin the borrowed type’s edge")?;
-        self.skip_inline_ws();
-        self.expect(":", "after '-[' in the borrowed type")?;
-        self.skip_inline_ws();
-        let edge = self.read_name(&format!("the borrowed root name {context}"))?;
-        self.skip_inline_ws();
-        self.expect("]", &format!("after the borrowed root '{edge}'"))?;
-        self.expect("->", "to complete the borrowed type’s edge")?;
+    /// The `.field` after a borrowed type's address.
+    fn read_borrowed_field(&mut self, root: &str, hops_raw: &str, context: &str) -> SResult<String> {
         if !self.is('.') {
-            return self.fail(format!(
-                "A borrowed type names a FIELD — add the property tail: <{root}-[:{edge}]->.`field`>"
-            ));
+            return self.fail(format!("A borrowed type names a FIELD — add the property tail: <{root}{hops_raw}.`field`>"));
         }
         self.pos += 1;
-        let field = self.read_name(&format!("the borrowed field name {context}"))?;
+        self.read_name(&format!("the borrowed field name {context}"))
+    }
+
+    /// A borrowed field type where the program's text alone types it (a
+    /// node's field, an extraction field, a type argument):
+    /// `<crm-[:companies]->.\`funding_stage\`>`, its address read as a
+    /// record type's walk is, through one plain hop, as its root's name and
+    /// the field's.
+    fn read_one_hop_field_tail(&mut self, root: &str, context: &str) -> SResult<(String, String)> {
+        let start = self.pos;
+        let (hops_raw, position) = self.read_type_address_hops(root, context, true)?;
+        let field = self.read_borrowed_field(root, &hops_raw, context)?;
+        let Some(edge) = position else {
+            return self.fail_at(
+                format!(
+                    "A borrowed type names a FIELD through one plain hop here (<{root}-[:…]->.{field}>) — a field of the record a walk lands on ('<{root}{hops_raw}.{field}>') is written as a typed variable's or a named type's type (`type T = <{root}{hops_raw}.{field}>`)"
+                ),
+                start,
+            );
+        };
         Ok((edge, field))
     }
 
@@ -4394,45 +4402,63 @@ impl Parser {
     }
 
     /// A typed variable's or a `type`'s written type, the opening `<` next:
-    /// a parameter's, or a field's type borrowed by path.
+    /// a parameter's, or a field's type borrowed by path, its address read
+    /// as a record type's walk is.
     fn read_declared_type(&mut self, name: &str, context: &str) -> SResult<ParamTypeRef> {
-        Ok(if self.at_borrowed_field_type() {
-            let start = self.pos;
-            self.pos += 1;
-            self.skip_inline_ws();
-            let graph = self.read_name("a type name inside '<…>'")?;
-            let (edge, field) = self.read_borrowed_field_tail(&graph, context)?;
-            self.skip_inline_ws();
-            let nullable = self.read_null_suffix(&format!("{graph}-[:{edge}]->.{field}"), true)?;
-            self.expect(">", &format!("to close the type '<{graph}-[:{edge}]->.{field}'"))?;
-            let hops_raw = format!("-[:{edge}]->");
-            ParamTypeRef::Name(TypeRef {
-                graph,
-                position: Some(edge),
-                hops_raw: Some(hops_raw),
-                field: Some(field),
-                nullable: nullable.then_some(true),
-                span: self.span_from(start),
-            })
-        } else {
-            self.read_param_type(name, Some(context))?
-        })
+        if !self.at_borrowed_field_type() {
+            return self.read_param_type(name, Some(context));
+        }
+        let start = self.pos;
+        self.pos += 1;
+        self.skip_inline_ws();
+        let record_start = self.pos;
+        let graph = self.read_name("a type name inside '<…>'")?;
+        self.skip_inline_ws();
+        let (hops_raw, position) = self.read_type_address_hops(&graph, context, true)?;
+        let record = self.span_from(record_start);
+        let field = self.read_borrowed_field(&graph, &hops_raw, context)?;
+        let written = format!("{graph}{hops_raw}.{field}");
+        self.skip_inline_ws();
+        let nullable = self.read_null_suffix(&written, true)?;
+        self.expect(">", &format!("to close the type '<{written}'"))?;
+        Ok(ParamTypeRef::Name(TypeRef {
+            graph,
+            position,
+            hops_raw: Some(hops_raw),
+            field: Some(BorrowedField { name: field, record }),
+            nullable: nullable.then_some(true),
+            span: self.span_from(start),
+        }))
     }
 
-    /// At `<root-[:Edge]->.field>`: a type borrowed from a field, which a
-    /// record type (`<root-[:Edge]->>`) is not.
-    fn at_borrowed_field_type(&self) -> bool {
-        let units = self.src.units();
-        let Some((_, mut at)) = scan_name(units, self.pos + 1) else { return false };
-        while at < units.len() && (units[at] == unit(' ') || units[at] == unit('\t')) {
-            at += 1;
-        }
-        if !(at + 1 < units.len() && units[at] == unit('-') && units[at + 1] == unit('[')) {
+    /// At `<root-[:Edge]->.field>`, or a field after a longer walk: a type
+    /// borrowed from a field, which a record type (`<root-[:Edge]->>`) is
+    /// not. Peeks only.
+    fn at_borrowed_field_type(&mut self) -> bool {
+        let save = self.pos;
+        let borrowed = self.reads_borrowed_field_type();
+        self.pos = save;
+        borrowed
+    }
+
+    fn reads_borrowed_field_type(&mut self) -> bool {
+        let Some((_, after_name)) = scan_name(self.src.units(), self.pos + 1) else { return false };
+        self.pos = after_name;
+        self.skip_inline_ws();
+        if !self.starts_hop() {
             return false;
         }
-        let rest = self.text(at, units.len());
-        let line = rest.lines().next().unwrap_or("");
-        line.find("]->").is_some_and(|close| line[close + 3..].starts_with('.'))
+        loop {
+            if self.scan_hop().is_err() {
+                return false;
+            }
+            let after_hop = self.pos;
+            self.skip_inline_ws();
+            if !self.starts_hop() {
+                self.pos = after_hop;
+                return self.is('.');
+            }
+        }
     }
 
     /// `): <number>` — the type a function declares it returns.

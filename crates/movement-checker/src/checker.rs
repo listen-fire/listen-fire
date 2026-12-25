@@ -1216,7 +1216,7 @@ impl<'c> Checker<'c> {
     /// type of a test, the one difference a place makes (`WalkUse`).
     pub(crate) fn report_written_type(&mut self, written: &ParamTypeRef, scope: ScopeId, used: &WalkUse<'_>) -> WrittenType {
         let borrowed = match written {
-            ParamTypeRef::Name(reference) if reference.field.is_some() => Some(reference),
+            ParamTypeRef::Name(reference @ movement_parser::ast::TypeRef { field: Some(field), .. }) => Some((reference, field)),
             ParamTypeRef::Value(value) => {
                 self.report_value_type(value, scope);
                 None
@@ -1226,10 +1226,8 @@ impl<'c> Checker<'c> {
         self.report_absent_over_aliases(written, scope);
         // A borrowed type names a record's field, not a record: its record is
         // read as a borrowed type's, which says why it has no such field.
-        if let Some(reference) = borrowed {
-            if let Some(spelled) = crate::binding_types::borrowed_spelling(reference) {
-                self.resolve_named_type(&spelled, reference.span, scope);
-            }
+        if let Some((reference, field)) = borrowed {
+            self.report_borrowed_type(reference, field, scope);
             return WrittenType::default();
         }
         let graph = match (used, written) {
