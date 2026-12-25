@@ -1956,6 +1956,26 @@ mod tests {
         assert_eq!(checked(&schema, &source), Vec::<(String, String)>::new());
     }
 
+    /// A walk that may be absent (`| null`, or a record's key written `d?:`)
+    /// reaches the sheet it selects, whether it is the type of a value, a
+    /// member of a list or a key of a record.
+    #[test]
+    fn a_walk_written_with_null_files_its_sheet() {
+        let w = OTHER_TYPE;
+        let places = [
+            ("a parameter", format!("function read(d: <{w} | null>) {{\n  return d\n}}\n")),
+            ("a list whose members may be absent", format!("function read(ds: <({w} | null)[]>) {{\n  return ds\n}}\n")),
+            ("a key that may be left out", format!("function read(r: <{{ d?: {w} }}>) {{\n  return r\n}}\n")),
+        ];
+        for (place, body) in &places {
+            let source = format!("{HEADER}{body}");
+            let (schema, asked) = refined_clashing(&[&source]);
+            assert_eq!(selections(&schema).iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), [r#"Spreadsheet "sh2""#], "{place}: {}", schema.to_json());
+            assert_eq!(asked, ["meta:", "Spreadsheet:sh2", "Table:tblD", "Note:nD"], "{place}");
+            assert_eq!(checked(&schema, &source), Vec::<(String, String)>::new(), "{place}");
+        }
+    }
+
     /// A type's walk, a body's walk and the search for a name only the
     /// pipeline sheet holds (`Log`) reach one sheet: whichever file comes
     /// first, the selection is filed under one key, the sheet is one
