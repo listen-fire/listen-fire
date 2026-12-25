@@ -503,9 +503,12 @@ fn every_place_a_type_is_written_gets_a_parameter_s_refusals() {
     // Where a place may not hold a row's type at all, it says so in its own
     // words; these cells are each place's stated difference.
     let not_tested = "an IS test tests one record type, so a union or a record of values is no test (written as an IS test of each member, or of a field)";
-    let differs: [(&str, &str, &[&str], &str); 3] = [
+    let not_an_edge = "a node literal's edge lands on records of one address or one declared node, so a union or a record of values is no edge's type (written as an entry of each, or as a value entry)";
+    let differs: [(&str, &str, &[&str], &str); 5] = [
         ("an IS test", "a record of values naming no type", &["MOV_EXPR_PARSE"], not_tested),
         ("an IS test", "a union with one bad member", &["MOV_EXPR_PARSE"], not_tested),
+        ("a node literal's edge", "a record of values naming no type", &["parse"], not_an_edge),
+        ("a node literal's edge", "a union with one bad member", &["parse"], not_an_edge),
         ("an IS test", "the adapter's name", &[], "not routed through the one method: see an_is_test_naming_the_adapter_is_refused_as_a_parameter_s_type_is"),
     ];
     let mut wrong = Vec::new();
@@ -521,6 +524,7 @@ fn every_place_a_type_is_written_gets_a_parameter_s_refusals() {
             ("a function type's return", format!("base = \"Ops\"\nfunction apply(f: <(t: <text>) => <{written}>>) {{\n  return 1\n}}\n")),
             ("a named type", format!("base = \"Ops\"\ntype V = <{written}>\n")),
             ("an IS test", format!("base = \"Ops\"\nfunction read(d: <{OPS}>) {{\n  if (d is <{written}>) {{\n    return 1\n  }}\n  return 2\n}}\n")),
+            ("a node literal's edge", format!("base = \"Ops\"\nfunction read() {{\n  n = node {{ Deals: <{written}> }}\n  return n\n}}\n")),
         ];
         let mut parameter_messages = None;
         for (place, body) in &places {
