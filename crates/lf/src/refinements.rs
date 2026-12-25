@@ -1999,6 +1999,33 @@ mod tests {
         assert_eq!(checked(&schema, &source), Vec::<(String, String)>::new());
     }
 
+    /// A declared edge of two hops with no WHERE: 0.18.1 sent no chain for a
+    /// declared edge, so the module was never contacted and the checker read
+    /// the catalog as the tool had left it. Now the walk is sent as a body's
+    /// is, and a walk with no WHERE selects nothing to describe, so the
+    /// module is still not asked and the checker says what it said of the
+    /// unrefined catalog.
+    #[test]
+    fn a_two_hop_declared_edge_with_no_where_asks_nothing_and_checks_as_it_did() {
+        let source = format!("{HEADER}function read() {{\n  n = node {{ deals: <s-[:Spreadsheet]->-[:Deals]->> }}\n  return n\n}}\n");
+        let (schema, asked) = refined_clashing(&[&source]);
+        assert_eq!(asked, Vec::<String>::new());
+        let before = checked(&self::schema(), &source);
+        assert_eq!(codes(&before), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{before:?}");
+        assert_eq!(checked(&schema, &source), before, "{}", schema.to_json());
+
+        // A catalog that holds both hops accepts it, and the tool still
+        // asks nothing.
+        let holding = Js::parse(br#"{"positions":{"Spreadsheet":{"properties":{"Title":"text"},"edges":{"Deals":{"target":"Deals"}}},"Deals":{"properties":{"Amount":"text"},"edges":{}}},"collections":{"Spreadsheet":{"target":"Spreadsheet"}},"writableRoots":{}}"#).unwrap();
+        let walk = Sheets { asked: RefCell::new(Vec::new()), failing: false, clashing: true, same_titles: false };
+        let walker = Walker::new(&walk, "sheets");
+        let found = chains(&source);
+        let refined = block_on(refine_instance_schema(holding.clone(), &found.iter().collect::<Vec<_>>(), &Refining { adapter: "sheets", entries: &[], walker: &walker })).expect("the walk answers");
+        assert_eq!(walk.asked.into_inner(), Vec::<String>::new());
+        assert_eq!(checked(&holding, &source), Vec::<(String, String)>::new(), "accepted before");
+        assert_eq!(checked(&refined, &source), Vec::<(String, String)>::new(), "{}", refined.to_json());
+    }
+
     /// A type's walk, a body's walk and the search for a name only the
     /// pipeline sheet holds (`Log`) reach one sheet: whichever file comes
     /// first, the selection is filed under one key, the sheet is one
