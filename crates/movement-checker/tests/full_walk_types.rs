@@ -233,6 +233,29 @@ fn a_return_type_s_where_reads_only_its_hops_and_literals() {
     }
 }
 
+/// A collection the module only writes to.
+const OUTBOX: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+    "Note":{"properties":{"Text":"text"},"edges":{"Files":{"target":"File"}}},
+    "File":{"properties":{"Name":"text"},"edges":{}}},
+    "collections":{"Outbox":{"target":"Note","readable":false}},
+    "writableRoots":{}}}}},
+    "credentials":{},"plugins":{}}"#;
+
+/// A type reads no records, so a walk through a collection no program may
+/// read is a type, where the same walk in a body is refused: a type is held
+/// only to what the walk lands on, never to what a body may read.
+#[test]
+fn a_type_s_walk_through_a_collection_no_program_reads_is_a_type() {
+    let catalog = CatalogSnapshot::load(OUTBOX).unwrap();
+    let prelude = "import { crm as crm_module } from adapters\ncrm = connect crm_module\n\n";
+    let typed = checked_against(&catalog, prelude, "function name(f: <crm-[:Outbox]->-[:Files]->>) {\n  return f.Name\n}\n");
+    assert_eq!(codes(&typed), CLEAN, "{typed:#?}");
+    let other = checked_against(&catalog, prelude, "function name(f: <crm-[:Outbox]->-[:Files]->>) {\n  return f.Text\n}\n");
+    assert_eq!(codes(&other), ["MOV_UNKNOWN_PROPERTY"], "{other:#?}");
+    let body = checked_against(&catalog, prelude, "function go() {\n  crm-[:Outbox]->-[f:Files]-> { x = f.Name }\n}\n");
+    assert!(!body.is_empty(), "the body's walk reads the collection: {body:#?}");
+}
+
 /// A walk that lands nowhere, written where `body` writes `UNSELECTED`, is
 /// refused by the walk's own error, once, where it is written; never passed
 /// as untyped.
