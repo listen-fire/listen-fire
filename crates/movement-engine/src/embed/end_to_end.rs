@@ -648,7 +648,9 @@ fn valued_catalog() -> Catalog {
         ("Value", money.clone()),
         ("Values", json!({ "kind": "list", "of": money })),
         ("Price", json!({ "kind": "record", "position": { "kind": "position", "position": "price" } })),
+        ("Tagged", json!({ "kind": "record", "position": { "kind": "position", "position": "tagged" } })),
     ];
+    schema["positions"]["tagged"] = json!({ "properties": { "amount": "number", "note": { "kind": "maybeAbsent", "of": "text" } }, "edges": {} });
     schema["positions"]["money"] = json!({ "properties": { "amount": "number", "currency": { "kind": "enum", "options": ["EUR", "USD"] } }, "edges": {} });
     schema["positions"]["price"] = json!({ "properties": { "net": money, "label": "text" }, "edges": {} });
     schema["positions"]["Deal"] = json!({ "properties": { "Name": "text" }, "edges": {} });
@@ -702,6 +704,25 @@ fn an_extracted_record_field_is_held_to_its_members() {
     let money = json!({ "amount": 5, "currency": "EUR" });
     let (asked, written, outcome) = valued_run("Value", money.clone());
     assert_eq!(written, Some(Data::from(money)), "{outcome}");
+    assert_eq!(asked.len(), 1, "{outcome}");
+}
+
+/// A member of a record is held as the check types it: required unless the
+/// type marks it may be absent, and a choice member is one of its choices. A
+/// reply that leaves a required member out, gives it no value, or gives a
+/// choice member something else is asked again and then fails the run, never
+/// written; a member the type marks may be absent is accepted left out.
+#[test]
+fn a_record_s_required_member_is_held_as_the_check_types_it() {
+    for wrong in [json!({ "amount": 5 }), json!({ "amount": 5, "currency": "GBP" }), json!({ "amount": null, "currency": "EUR" })] {
+        let (asked, written, outcome) = valued_run("Value", wrong.clone());
+        assert_eq!(written, None, "{wrong} is not a money: {outcome}");
+        assert_eq!(asked.len(), 2, "{wrong} is asked again once: {outcome}");
+        assert!(outcome.contains(MISFIT_TWICE), "{wrong}: {outcome}");
+    }
+    let tagged = json!({ "amount": 5 });
+    let (asked, written, outcome) = valued_run("Tagged", tagged.clone());
+    assert_eq!(written, Some(Data::from(tagged)), "{outcome}");
     assert_eq!(asked.len(), 1, "{outcome}");
 }
 
