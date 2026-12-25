@@ -1818,101 +1818,16 @@ fn match_once(atom: &Atom, t: &[char], at: usize, then: &dyn Fn(usize) -> bool) 
 
 // ── Event addresses ──
 
-impl crate::checker::Checker<'_> {
-    /// `checkAddressPins` for the address `hops` off the instance `graph` names.
-    /// Whether it refused any.
-    pub fn check_address_pins(&mut self, graph: &str, hops: &str, span: movement_parser::ast::Span, scope: crate::scope::ScopeId) -> bool {
-        self.check_pins(graph, hops, span, scope, PinsChecked::AndChoices)
-    }
-
-    /// `check_address_pins` without the WHERE's choices: a type test's
-    /// WHERE is typed as a walk's, which holds a text to a field's choices.
-    pub fn check_action_pins(&mut self, graph: &str, hops: &str, span: movement_parser::ast::Span, scope: crate::scope::ScopeId) -> bool {
-        self.check_pins(graph, hops, span, scope, PinsChecked::ActionOnly)
-    }
-
-    fn check_pins(&mut self, graph: &str, hops: &str, span: movement_parser::ast::Span, scope: crate::scope::ScopeId, checked: PinsChecked) -> bool {
-        let crate::scope::Resolution::Found(id) = self.scopes.resolve(scope, graph) else { return false };
-        let instance = match &self.scopes.symbol(id).types.pos {
-            Some(Position::Meta { instance }) => instance.clone(),
-            _ => return false,
-        };
-        let schema = instance.schema.clone();
-        let address = crate::types::event_address::event_address_in(&instance, hops);
-        let pinned = address.as_ref().map(|address| address_pin_diagnostics(&schema, address)).unwrap_or_default();
-        let choices = match checked {
-            PinsChecked::AndChoices => type_where_enum_diagnostics(&schema, hops),
-            PinsChecked::ActionOnly => Vec::new(),
-        };
-        let mut refused = false;
-        for found in pinned.into_iter().chain(choices) {
-            refused |= found.severity.is_none();
-            let mut diagnostic = crate::diagnostic::Diagnostic::error(found.code, found.message, span);
-            diagnostic.severity = found.severity;
-            self.push(diagnostic);
-        }
-        refused
-    }
-}
-
-/// What an address's check holds its WHERE to beyond its pins.
-#[derive(Clone, Copy)]
-enum PinsChecked {
-    AndChoices,
-    ActionOnly,
-}
-
-/// A WHERE written inside a parameter's type compares a field of the records
-/// its hop lands on to a text literal, as a WHERE in a body does, and the
-/// literal is held against the field's enum the same way
-/// (`checkEnumLiteralOperand`). The pins the address check above already
-/// holds (`action`, and the keys the adapter narrows events by) are its.
-fn type_where_enum_diagnostics(schema: &movement_parser::catalog::types::InstanceSchema, hops: &str) -> Vec<EnumDiagnostic> {
-    let probe = format!("__movement_path_root__{}.`__movement_path_probe__`", hops.trim());
-    let Ok(Expression::Traverse { steps, .. }) = crate::slots::expression_of_text(&probe) else { return Vec::new() };
-    let [movement_parser::lowering::expression::TraversalStep::Edge(step)] = steps.as_slice() else { return Vec::new() };
-    let Some(filter) = step.expression_filter.as_deref() else { return Vec::new() };
-    let landing = match crate::types::position::type_name_in(schema, &step.edge_type_id) {
-        crate::types::position::TypeName::Stands(key) => schema.positions.get(&key),
-        crate::types::position::TypeName::Ambiguous(_) => None,
-        crate::types::position::TypeName::Unknown => schema.collections.get(&step.edge_type_id).and_then(|c| schema.positions.get(&c.target)),
-    };
-    let Some(landing) = landing else { return Vec::new() };
-    let address_pinned = |key: &str| key == "action";
-    let field_enum = |expr: &Expression| -> Option<Ty> {
-        let (Expression::Property { property_type_id, .. } | Expression::EdgeProperty { property_type_id, .. }) = expr else { return None };
-        if address_pinned(property_type_id) {
-            return None;
-        }
-        let ty = unwrap_list(strip_absent(&Ty::from_schema(landing.properties.get(property_type_id)?)));
-        matches!(ty, Ty::Enum { .. }).then_some(ty)
-    };
-    let mut found = Vec::new();
-    let mut compares = Vec::new();
-    where_compares(filter, &mut compares);
-    for (op, left, right) in compares {
-        if matches!(compare_rule(op), CompareRule::None | CompareRule::Duration) {
-            continue;
-        }
-        for (field, other) in [(left, right), (right, left)] {
-            let Some(enum_ty) = field_enum(field) else { continue };
-            match other {
-                Expression::Static { value: StaticValue::String(literal) } => found.extend(check_enum_literal(literal, &enum_ty)),
-                list => found.extend(enum_list_diagnostics(list, &enum_ty)),
-            }
-        }
-    }
-    found
-}
-
-/// Every comparison a WHERE makes, under its ANDs, ORs and NOTs.
-fn where_compares<'a>(expr: &'a Expression, into: &mut Vec<(FilterOperator, &'a Expression, &'a Expression)>) {
-    match expr {
-        Expression::Compare { op, left, right } => into.push((*op, left, right)),
-        Expression::Logical { operands, .. } => operands.iter().for_each(|operand| where_compares(operand, into)),
-        Expression::Not { expression } => where_compares(expression, into),
-        _ => {}
-    }
+/// `checkAddressPins` for the address `hops` off `instance`, said at
+/// `span`: the pins the adapter narrows events by. Its WHERE's choices are
+/// the WHERE's typing's to hold, as a walk's are.
+pub(crate) fn address_pins(instance: &crate::types::position::InstanceRef, hops: &str, span: movement_parser::ast::Span) -> Vec<crate::diagnostic::Diagnostic> {
+    let address = crate::types::event_address::event_address_in(instance, hops);
+    let pinned = address.as_ref().map(|address| address_pin_diagnostics(&instance.schema, address)).unwrap_or_default();
+    pinned
+        .into_iter()
+        .map(|found| crate::diagnostic::Diagnostic { severity: found.severity, ..crate::diagnostic::Diagnostic::error(found.code, found.message, span) })
+        .collect()
 }
 
 // ── Required records ──

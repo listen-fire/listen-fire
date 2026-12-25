@@ -268,6 +268,10 @@ impl Checker<'_> {
                 "'listen' is a file-level statement — it declares the file's listeners, so move it out of this block",
                 statement.span,
             );
+            // Refused, its path is typed by nothing: its block's parameter neither.
+            if let Some(path) = statement.path.as_ref().filter(|_| statement.inline && statement.landing.is_none()) {
+                self.keep_listen_landing(path, scope, None);
+            }
             None
         } else if let Some(path) = &statement.path {
             self.check_listen_traversal(statement, path, scope)

@@ -197,6 +197,10 @@ impl Checker<'_> {
             .map(|members| (0..steps.len()).filter(|i| members.iter().all(|hops| judging(hops, *i) == Judging::Arrival)).filter_map(|i| edge_places.get(i).copied()).collect())
             .unwrap_or_default();
         let walk = instance.as_ref().and_then(|_| self.walk_listen_steps(path, &without_walks, scope, unfetched));
+        // A block's parameter is written as this path, which this walk types.
+        if statement.inline && statement.landing.is_none() {
+            self.keep_listen_landing(path, scope, walk.as_ref().and_then(|walk| walk.landed.as_ref().map(present).cloned()));
+        }
         // The walk is a wait's, and a listen's WHERE is refused by its own
         // code, not by the wait's.
         let walked = self.diagnostics.split_off(before.min(self.diagnostics.len()));

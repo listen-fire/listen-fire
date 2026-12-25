@@ -2132,15 +2132,82 @@ impl crate::checker::Checker<'_> {
     /// One written address of a parameter type. `bracketed` says its span
     /// holds the type's `<` and `>`: the whole type's does, a union member's
     /// does not (the union's brackets stand around all its members).
+    /// A type's address is typed once, wherever it is first needed, and said
+    /// here, where it is written (`kept_address`); a test's is the test's
+    /// own, typed and said here.
     fn report_param_reference(&mut self, reference: &movement_parser::ast::TypeRef, scope: ScopeId, bracketed: bool, used: &WalkUse<'_>) -> WrittenType {
-        let refusal = WrittenType { refused: true, ..WrittenType::default() };
         if reference.hops_raw.is_none() && reference.position.is_none() {
             return WrittenType::default();
         }
-        let Resolution::Found(id) = self.scopes.resolve(scope, &reference.graph) else { return WrittenType::default() };
+        let address = Address { reference, bracketed, used };
+        let typed = match used {
+            WalkUse::Type if reference.hops_raw.is_some() => self.kept_address_to_say(&address, scope),
+            _ => self.typed_address(&address, scope),
+        };
+        let Some(typed) = typed else { return WrittenType::default() };
+        if let Some(unsaid) = typed.unsaid {
+            self.push_typed(unsaid.diagnostics);
+            let mut calls = unsaid.calls;
+            self.judge_plugin_calls(calls.drain(), scope, reference.span);
+        }
+        WrittenType { graph: None, refused: typed.refused, landed: typed.landed }
+    }
+
+    /// What `reference`'s address lands on, as its one typing found it: kept
+    /// here the first time it is needed, by the place it is written or by a
+    /// reading of it, and read from here ever after. Kept only once its name
+    /// holds what it names: a name bound further down is read again when it
+    /// is bound.
+    pub(crate) fn kept_address(&self, reference: &movement_parser::ast::TypeRef, scope: ScopeId, bracketed: bool) -> Landing {
+        let at = self.written_at(reference.span, scope);
+        if let Some(kept) = self.addresses.borrow().get(&at) {
+            return Landing { landed: kept.landed.clone(), refused: kept.refused };
+        }
+        let Some(typed) = self.typed_address(&Address { reference, bracketed, used: &WalkUse::Type }, scope) else { return Landing::default() };
+        let landing = Landing { landed: typed.landed.clone(), refused: typed.refused };
+        self.addresses.borrow_mut().insert(at, typed);
+        landing
+    }
+
+    /// `kept_address`, with what its typing said and the host calls it
+    /// found, for the place it is written to say once. A walk made only to
+    /// learn types says nothing, so it leaves them for the walk that says.
+    fn kept_address_to_say(&mut self, address: &Address<'_>, scope: ScopeId) -> Option<KeptAddress> {
+        let Landing { landed, refused } = self.kept_address(address.reference, scope, address.bracketed);
+        let at = self.written_at(address.reference.span, scope);
+        let unsaid = match self.type_only {
+            0 => self.addresses.borrow_mut().get_mut(&at)?.unsaid.take(),
+            _ => None,
+        };
+        Some(KeptAddress { landed, refused, unsaid })
+    }
+
+    /// A listen's block's parameter is written as the listen's path: the
+    /// listen's own walk types it, and says what it says, so what it lands
+    /// on is kept here for every reading of the parameter.
+    pub(crate) fn keep_listen_landing(&self, path: &movement_parser::ast::PathHead, scope: ScopeId, landed: Option<Position>) {
+        let at = self.written_at(path.span, scope);
+        self.addresses.borrow_mut().insert(at, KeptAddress { refused: landed.is_none(), landed, unsaid: None });
+    }
+
+    /// Where a type is written: its file, by the outermost scope of a place
+    /// reading it, and its span there.
+    fn written_at(&self, span: movement_parser::ast::Span, scope: ScopeId) -> WrittenAt {
+        let file = self.scopes.chain(scope).last().unwrap_or(scope);
+        (file, [span.start.line, span.start.col, span.end.line, span.end.col])
+    }
+
+    /// One written address, typed: every step of the one method, said into
+    /// what it answers rather than to the program, so a reading may type it
+    /// first. `None` where its name holds nothing yet.
+    fn typed_address(&self, address: &Address<'_>, scope: ScopeId) -> Option<KeptAddress> {
+        let Address { reference, used, .. } = *address;
+        let Resolution::Found(id) = self.scopes.resolve(scope, &reference.graph) else { return None };
+        let mut unsaid = Unsaid::default();
         let symbol = self.scopes.symbol(id);
+        // Refused by the adapter step (`check_param_source`).
         if symbol.kind == crate::scope::SymbolKind::Adapter {
-            return WrittenType::default();
+            return Some(KeptAddress { landed: None, refused: false, unsaid: Some(unsaid) });
         }
         if symbol.kind == crate::scope::SymbolKind::Shape {
             let graph = &reference.graph;
@@ -2155,72 +2222,154 @@ impl crate::checker::Checker<'_> {
                     crate::families::names::spell_name(name)
                 ),
             };
-            self.report(codes::SHAPE_HOP_RETIRED, message, reference.span);
-            return refusal;
+            unsaid.diagnostics.push(Diagnostic::error(codes::SHAPE_HOP_RETIRED, message, reference.span));
+            return Some(unsaid.refused());
         }
-        let mut refused = false;
+        let instance = match &symbol.types.pos {
+            Some(Position::Meta { instance }) => Some(instance.clone()),
+            _ => None,
+        };
         if let Some(hops) = &reference.hops_raw {
-            refused = self.report_meta_hops_in_type_ref(hops, reference.span);
-            // A test's WHERE is typed as a walk's hop is, after its hop.
-            if let WalkUse::Type = used {
-                refused |= self.check_address_pins(&reference.graph, hops, reference.span, scope);
+            unsaid.diagnostics.extend(Self::meta_hops_in_type_ref(hops, reference.span));
+            // A test's pins are said after its hop, and refuse nothing.
+            if let (WalkUse::Type, Some(instance)) = (used, &instance) {
+                unsaid.diagnostics.extend(crate::families::values::address_pins(instance, hops, reference.span));
             }
         }
-        let symbol = self.scopes.symbol(id);
-        let Some(Position::Meta { instance }) = &symbol.types.pos else { return WrittenType { refused, ..WrittenType::default() } };
-        let instance = instance.clone();
+        let refused = unsaid.diagnostics.iter().any(Diagnostic::is_error);
+        let Some(instance) = instance else {
+            // A walk off a record, as a body's walk off it is typed. A test
+            // writes its one plain hop as the type it names (`IsType`).
+            let hops = reference.hops_raw.clone().or_else(|| reference.position.as_deref().map(|edge| format!("-[:{}]->", crate::families::names::spell_name(edge))));
+            let walked = movement_parser::ast::TypeRef { hops_raw: hops, position: None, ..reference.clone() };
+            return Some(match walked.hops_raw.is_some() && !refused && self.walks_off(&walked, scope) {
+                true => self.walk_address(&Address { reference: &walked, ..*address }, scope, unsaid),
+                false => KeptAddress { landed: None, refused, unsaid: Some(unsaid) },
+            });
+        };
         let named = reference.hops_raw.as_deref().map_or(reference.position.clone(), crate::types::event_address::single_hop_edge);
         if let Some(name) = &named
             && let crate::types::position::TypeName::Ambiguous(ambiguity) = crate::types::position::type_name_in(&instance.schema, name)
         {
             if !refused {
-                self.report(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &reference.graph), reference.span);
+                unsaid.diagnostics.push(Diagnostic::error(codes::TYPE_NAME_AMBIGUOUS, ambiguity.message(&instance.schema, &reference.graph), reference.span));
             }
-            return refusal;
+            return Some(unsaid.refused());
         }
-        if let Some(hops) = &reference.hops_raw
-            && crate::types::event_address::is_longer_walk(hops)
-        {
-            if refused {
-                return refusal;
-            }
-            let walked = self.report_walk(&crate::binding_types::WrittenWalk::of(reference), scope, used);
-            return WrittenType { refused: walked.is_none(), walked, graph: None };
+        if refused {
+            return Some(unsaid.refused());
         }
         if let Some(hops) = &reference.hops_raw {
-            if refused {
-                return refusal;
-            }
-            if let WalkUse::Test { .. } = used {
-                if !self.check_is_walk(&instance, hops, reference.span, scope) {
-                    return refusal;
-                }
-                // The test is refused only by its hop; a pin refused here is said, and the test still holds.
-                self.check_action_pins(&reference.graph, hops, reference.span, scope);
-                return WrittenType::default();
-            }
-            // A hop or a pin refused above already says why the address lands nowhere.
-            if crate::types::event_address::position_from_address(&instance, hops).is_none() {
-                let absence = crate::types::event_address::address_absence(&instance, hops);
-                // Offered, never safe: the meaning may change (`address_absence`).
-                let fix = absence.replacement.map(|address| {
-                    let text = if bracketed { format!("<{address}>") } else { address };
-                    serde_json::json!({ "edits": [{ "span": reference.span, "text": text }] })
-                });
-                self.push(Diagnostic { fix, ..Diagnostic::error(codes::UNKNOWN_POSITION, absence.message, reference.span) });
-                return refusal;
-            }
-            return WrittenType::default();
+            return Some(match crate::types::event_address::is_longer_walk(hops) {
+                true => self.walk_address(address, scope, unsaid),
+                false => self.one_hop_address(address, &instance, scope, unsaid),
+            });
         }
-        let Some(position) = &reference.position else { return WrittenType::default() };
-        if crate::types::position::type_name_in(&instance.schema, position).key().is_some() {
-            return WrittenType::default();
+        let Some(position) = &reference.position else { return Some(unsaid.typed(None)) };
+        if crate::types::position::type_name_in(&instance.schema, position).key().is_none() {
+            let available = crate::types::position::written_type_names(&instance.schema);
+            let message = format!("'{}' has no position type '{position}'{}", reference.graph, it_has(&available));
+            unsaid.diagnostics.push(Diagnostic::error(codes::UNKNOWN_POSITION, message, reference.span));
+            return Some(unsaid.refused());
         }
-        let available = crate::types::position::written_type_names(&instance.schema);
-        let message = format!("'{}' has no position type '{position}'{}", reference.graph, it_has(&available));
-        self.report(codes::UNKNOWN_POSITION, message, reference.span);
-        refusal
+        Some(unsaid.typed(None))
     }
+
+    /// A type's one hop off its connection, typed as a walk's hop is: it
+    /// lands where the same hop off the system does (`position_from_address`),
+    /// and its WHERE is typed there. A test's says it now holds at run.
+    fn one_hop_address(&self, address: &Address<'_>, instance: &crate::types::position::InstanceRef, scope: ScopeId, mut unsaid: Unsaid) -> KeptAddress {
+        let Address { reference, bracketed, used } = *address;
+        let hops = reference.hops_raw.as_deref().unwrap_or_default();
+        let step = one_hop(hops);
+        if let Some(message) = step.as_ref().and_then(|step| self.type_where_foreign(std::slice::from_ref(step), scope)) {
+            unsaid.diagnostics.push(Diagnostic::error(codes::TYPE_WHERE_NOT_LITERAL, message, reference.span));
+            return unsaid.refused();
+        }
+        let (Some(landing), Some(step)) = (crate::types::event_address::position_from_address(instance, hops), step) else {
+            let absence = crate::types::event_address::address_absence(instance, hops);
+            // Offered, never safe: the meaning may change (`address_absence`).
+            // A test's span holds its subject too, so it is offered none.
+            let fix = absence.replacement.filter(|_| matches!(used, WalkUse::Type)).map(|address| {
+                let text = if bracketed { format!("<{address}>") } else { address };
+                serde_json::json!({ "edits": [{ "span": reference.span, "text": text }] })
+            });
+            unsaid.diagnostics.push(Diagnostic { fix, ..Diagnostic::error(codes::UNKNOWN_POSITION, absence.message, reference.span) });
+            return unsaid.refused();
+        };
+        {
+            let env = self.typing_env(scope);
+            let mut typing = Typing::new(&env, reference.span);
+            typing.hop_landing(&step, Some(&landing));
+            unsaid.diagnostics.extend(std::mem::take(&mut typing.diagnostics));
+            unsaid.calls = std::mem::take(&mut typing.plugin_calls);
+        }
+        let refused = unsaid.diagnostics.iter().any(Diagnostic::is_error);
+        if let WalkUse::Test { .. } = used {
+            let mut warning = Diagnostic::error(
+                codes::IS_WHERE_MATCHES,
+                "Since 0.18.2 this test holds at run of a record the same hop lands on, its WHERE satisfied; from 0.13.0 to 0.18.1 it held of none, so its arm never ran".to_string(),
+                reference.span,
+            );
+            warning.severity = Some(Severity::Warning);
+            unsaid.diagnostics.push(warning);
+            unsaid.diagnostics.extend(crate::families::values::address_pins(instance, hops, reference.span));
+        }
+        match refused {
+            true => unsaid.refused(),
+            false => unsaid.typed(Some(landing)),
+        }
+    }
+}
+
+/// A written address and what it is for: the one method's subject.
+#[derive(Clone, Copy)]
+struct Address<'a> {
+    reference: &'a movement_parser::ast::TypeRef,
+    /// Whether its span holds the type's `<` and `>`: the whole type's
+    /// does, a union member's does not (the union's brackets stand around
+    /// all its members).
+    bracketed: bool,
+    used: &'a WalkUse<'a>,
+}
+
+/// Where a type is written (`Checker::written_at`).
+pub(crate) type WrittenAt = (ScopeId, [usize; 4]);
+
+/// A written address as its one typing found it: what it lands on, none
+/// where it is refused, and what the typing said until it is said.
+pub(crate) struct KeptAddress {
+    landed: Option<Position>,
+    refused: bool,
+    /// None once said, and for a listen's block's parameter, whose listen
+    /// says its own.
+    unsaid: Option<Unsaid>,
+}
+
+/// What an address's typing said, and the host calls it found, for the
+/// place the type is written to say and judge.
+#[derive(Default)]
+pub(crate) struct Unsaid {
+    diagnostics: Vec<Diagnostic>,
+    calls: crate::families::plugin_calls::PendingPluginCalls,
+}
+
+impl Unsaid {
+    fn refused(self) -> KeptAddress {
+        KeptAddress { landed: None, refused: true, unsaid: Some(self) }
+    }
+
+    fn typed(self, landed: Option<Position>) -> KeptAddress {
+        KeptAddress { landed, refused: false, unsaid: Some(self) }
+    }
+}
+
+/// What a reading of a written address finds: what it lands on, and
+/// whether it is refused.
+#[derive(Default)]
+pub(crate) struct Landing {
+    pub landed: Option<Position>,
+    pub refused: bool,
 }
 
 /// A union's member addressed by its action, as a type, its event by the
@@ -2335,13 +2484,12 @@ pub(crate) enum WalkUse<'a> {
 }
 
 /// What the one method found of a written type: what its name resolved
-/// to, whether its address was refused, and, for a type written as a walk
-/// of more than one hop, the record the walk lands on.
+/// to, whether its address was refused, and the record its hops land on.
 #[derive(Default)]
 pub(crate) struct WrittenType {
     pub graph: Option<crate::scope::SymbolId>,
     pub refused: bool,
-    pub walked: Option<Position>,
+    pub landed: Option<Position>,
 }
 
 impl crate::checker::Checker<'_> {
@@ -2374,58 +2522,57 @@ impl crate::checker::Checker<'_> {
         self.push(warning);
     }
 
-    /// A type written as a walk, where it is written: what the walk says where
-    /// it is refused, once, and the record it lands on. A walk that lands on
-    /// no record and says nothing is refused here, never left untyped. The
-    /// type of a test is decided by a run on the record alone: its WHEREs
-    /// must be ones a record and the key the check hands it can apply.
-    fn report_walk(&mut self, walk: &crate::binding_types::WrittenWalk<'_>, scope: ScopeId, used: &WalkUse<'_>) -> Option<Position> {
-        let tested = matches!(used, WalkUse::Test { .. });
+    /// A type written as a walk, off the connection or the record its name
+    /// holds: what the walk says where it is refused, and the record it
+    /// lands on. A walk that lands on no record and says nothing is refused
+    /// here, never left untyped. The type of a test is decided by a run on
+    /// the record alone: its WHEREs must be ones a record and the key the
+    /// check hands it can apply.
+    fn walk_address(&self, address: &Address<'_>, scope: ScopeId, mut unsaid: Unsaid) -> KeptAddress {
+        let walk = crate::binding_types::WrittenWalk::of(address.reference);
+        let tested = matches!(address.used, WalkUse::Test { .. });
         let edges: Vec<EdgeStep> = walk.steps().unwrap_or_default().into_iter().filter_map(|step| match step {
             TraversalStep::Edge(edge) => Some(edge),
             _ => None,
         }).collect();
+        let span = walk.span;
+        let refuse = |mut unsaid: Unsaid, code: &str, message: String| {
+            unsaid.diagnostics.push(Diagnostic::error(code, message, span));
+            unsaid.refused()
+        };
         // What the walk would say after is only the WHERE's undecided selection.
         if let Some(message) = self.type_where_foreign(&edges, scope) {
-            self.report(codes::TYPE_WHERE_NOT_LITERAL, message, walk.span);
-            return None;
+            return refuse(unsaid, codes::TYPE_WHERE_NOT_LITERAL, message);
         }
         if tested
             && let Some(earlier) = self.test_where_reads_earlier_hop(&edges, scope)
         {
             let message = format!("this test's last hop WHERE reads '{earlier}', an earlier hop of its walk, which the record the test is of cannot say: a type test's last hop decides on that record's own fields");
-            self.report(codes::IS_WALK_WHERE_UNDECIDED, message, walk.span);
-            return None;
+            return refuse(unsaid, codes::IS_WALK_WHERE_UNDECIDED, message);
         }
-        let (landed, diagnostics) = self.walked_type(walk, scope);
-        let refused = diagnostics.iter().any(Diagnostic::is_error);
-        self.push_typed(diagnostics);
-        if landed.is_none() && !refused {
-            self.report(codes::UNKNOWN_POSITION, format!("'<{}{}>' names no position", walk.graph, walk.hops.trim()), walk.span);
-        }
-        if tested
-            && let Some(landed) = &landed
-            && !refused
-            && let Some(edge) = self.earlier_where_the_key_does_not_carry(walk, landed, scope)
-        {
+        let walked = self.walked_type(&walk, scope);
+        let refused = walked.diagnostics.iter().any(Diagnostic::is_error);
+        unsaid.diagnostics.extend(walked.diagnostics);
+        unsaid.calls = walked.calls;
+        let Some(landed) = walked.landed.filter(|_| !refused) else {
+            if refused {
+                return unsaid.refused();
+            }
+            return refuse(unsaid, codes::UNKNOWN_POSITION, format!("'<{}{}>' names no position", walk.graph, walk.hops.trim()));
+        };
+        if tested && let Some(edge) = self.earlier_where_the_key_does_not_carry(&walk, &landed, scope) {
             let message = format!(
                 "this test's walk filters '{edge}' by a WHERE that changes nothing about the type the walk lands on, and a run cannot apply a WHERE to the record the test is of, so the test would hold of every record of that type: choose a base or member there that holds the type, or test the record's own fields in the last hop's WHERE"
             );
-            self.report(codes::IS_WALK_WHERE_UNDECIDED, message, walk.span);
-            return None;
+            return refuse(unsaid, codes::IS_WALK_WHERE_UNDECIDED, message);
         }
-        if tested
-            && landed.is_some()
-            && !refused
-            && let Some(edge) = self.earlier_where_that_says_more_than_it_selects(walk, scope)
-        {
+        if tested && let Some(edge) = self.earlier_where_that_says_more_than_it_selects(&walk, scope) {
             let message = format!(
                 "this test's walk filters '{edge}' by a WHERE of which only some parts select the base or member, and a run cannot apply the other parts to the record the test is of, so the test would hold of records the WHERE leaves out: write only what selects there, or test the record's own fields in the last hop's WHERE"
             );
-            self.report(codes::IS_WALK_WHERE_UNDECIDED, message, walk.span);
-            return None;
+            return refuse(unsaid, codes::IS_WALK_WHERE_UNDECIDED, message);
         }
-        landed
+        unsaid.typed(Some(landed))
     }
 
     /// The first earlier hop of a type test's walk whose WHERE selects a
@@ -2443,7 +2590,7 @@ impl crate::checker::Checker<'_> {
             if let TraversalStep::Edge(unfiltered) = &mut prefix[at] {
                 unfiltered.expression_filter = None;
             }
-            let (Some(Position::Position(declared)), _) = self.walked_type_by(walk, &prefix, scope) else { return None };
+            let Some(Position::Position(declared)) = self.walked_type_by(walk, &prefix, scope).landed else { return None };
             let (_, deciding) = crate::types::pinned_member::selected_by(&instance.schema, &declared.position, filter)?;
             // A host that filed a selection and named no part of it as
             // deciding says nothing about the other parts, so none is refused.
@@ -2470,7 +2617,7 @@ impl crate::checker::Checker<'_> {
         let Some(last) = steps.iter().rposition(|step| matches!(step, TraversalStep::Edge(_))) else { return kept };
         let TraversalStep::Edge(hop) = &mut steps[last] else { return kept };
         let Some(filter) = hop.expression_filter.take() else { return kept };
-        let (Some(Position::Position(declared)), _) = self.walked_type_by(walk, &steps, scope) else { return kept };
+        let Some(Position::Position(declared)) = self.walked_type_by(walk, &steps, scope).landed else { return kept };
         let Some(selected) = crate::types::pinned_member::selected_member(&instance.schema, &declared.position, &filter) else { return kept };
         match (selected.member, landed) {
             (Some(member), _) => Some(vec![member]),
@@ -2497,37 +2644,10 @@ impl crate::checker::Checker<'_> {
             if let TraversalStep::Edge(unfiltered) = &mut without[at] {
                 unfiltered.expression_filter = None;
             }
-            let (landed_without, _) = self.walked_type_by(walk, &without, scope);
+            let landed_without = self.walked_type_by(walk, &without, scope).landed;
             let same = landed_without.as_ref().and_then(|landed| landed_keys(&instance.schema, landed)).is_some_and(|without| without == keys);
             same.then(|| edge.edge_type_id.clone())
         })
-    }
-
-    /// A type test's hop, read as the same hop off the system is in a type
-    /// (`position_from_address`) and typed as a walk's hop is: its name holds
-    /// the record it lands on, and its WHERE is typed there. Whether it lands
-    /// on a type; where it does not, that is reported.
-    fn check_is_walk(&mut self, instance: &crate::types::position::InstanceRef, hops: &str, span: movement_parser::ast::Span, scope: ScopeId) -> bool {
-        let (Some(landing), Some(step)) = (crate::types::event_address::position_from_address(instance, hops), one_hop(hops)) else {
-            let absence = crate::types::event_address::address_absence(instance, hops);
-            self.report(codes::UNKNOWN_POSITION, absence.message, span);
-            return false;
-        };
-        let diagnostics = {
-            let env = self.typing_env(scope);
-            let mut typing = Typing::new(&env, span);
-            typing.hop_landing(&step, Some(&landing));
-            typing.diagnostics
-        };
-        self.push_typed(diagnostics);
-        let mut warning = Diagnostic::error(
-            codes::IS_WHERE_MATCHES,
-            "Since 0.18.2 this test holds at run of a record the same hop lands on, its WHERE satisfied; from 0.13.0 to 0.18.1 it held of none, so its arm never ran".to_string(),
-            span,
-        );
-        warning.severity = Some(Severity::Warning);
-        self.push(warning);
-        true
     }
 }
 
@@ -2658,7 +2778,7 @@ impl crate::checker::Checker<'_> {
             // lands on, by its key. A walk landing on one of several types
             // narrows nothing: what only some offer stays refused.
             let walk = crate::binding_types::WrittenWalk { graph: &type_.graph, hops, span };
-            let landed = found.walked;
+            let landed = found.landed;
             let carried = landed.as_ref().and_then(|landed| self.keys_a_tested_walk_s_records_carry(&walk, landed, scope));
             if let Some(keys) = carried {
                 self.stamp_is_keys(span, type_, keys);
@@ -2945,20 +3065,15 @@ impl crate::checker::Checker<'_> {
 
     /// `reportMetaHopsInTypeRef`: a type's address walks no `#` hop either,
     /// refused where the address is written.
-    /// Whether it reported any.
-    pub fn report_meta_hops_in_type_ref(&mut self, hops_raw: &str, span: movement_parser::ast::Span) -> bool {
+    pub fn meta_hops_in_type_ref(hops_raw: &str, span: movement_parser::ast::Span) -> Vec<Diagnostic> {
         // `hopsOfAddress`: the address read by the expression grammar; none
         // when it does not parse (the address's own check says so).
         let parsed = movement_parser::expr::parse_expression(&format!("__address_probe__{hops_raw}"));
-        let Ok(movement_parser::tree::MExpr::Path { hops, .. }) = &parsed else { return false };
-        let mut reported = false;
-        for hop in hops {
-            if hop.label.text.starts_with('#') && hop.label.text != "#extract" {
-                self.report(codes::META_HOP_RETIRED, meta_hop_retired_message(&hop.label.text), span);
-                reported = true;
-            }
-        }
-        reported
+        let Ok(movement_parser::tree::MExpr::Path { hops, .. }) = &parsed else { return Vec::new() };
+        hops.iter()
+            .filter(|hop| hop.label.text.starts_with('#') && hop.label.text != "#extract")
+            .map(|hop| Diagnostic::error(codes::META_HOP_RETIRED, meta_hop_retired_message(&hop.label.text), span))
+            .collect()
     }
 
     /// `transformHopRetiredMessage`: the call to write instead, named from

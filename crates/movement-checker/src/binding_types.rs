@@ -603,7 +603,7 @@ impl Checker<'_> {
                         return declared;
                     }
                 }
-                PlaneType { pos: self.position_from_type_ref(reference, scope).map(Box::new), field: None }
+                PlaneType { pos: self.position_from_type_ref(reference, scope, true).map(Box::new), field: None }
             }
             // One of several records, joined by the union rule: `A | A` is
             // `A`. A member naming no record leaves the whole unknown, and
@@ -612,7 +612,7 @@ impl Checker<'_> {
             ParamTypeRef::Union(union) => {
                 let member_position = |member: &TypeRef| match self.declared_plane_in(&member.graph, scope).filter(|_| member.hops_raw.is_none() && member.position.is_none()) {
                     Some(plane) => plane.pos.map(|pos| *pos).filter(|pos| !matches!(pos, Position::MaybeEmpty(_))),
-                    None => self.position_from_type_ref(member, scope),
+                    None => self.position_from_type_ref(member, scope, false),
                 };
                 let members: Option<Vec<Position>> = union.members.iter().map(member_position).collect();
                 let joined = members.and_then(|members| crate::types::unions::join_positions(&members.iter().collect::<Vec<_>>()));
@@ -685,52 +685,52 @@ impl Checker<'_> {
 
     /// `positionFromTypeRef`: `<crm.Company>` is a position (or a union) of
     /// the instance `crm`, `<crm>` the instance itself, and `<crm-[:E]->>`
-    /// the position the event address names.
-    pub fn position_from_type_ref(&self, reference: &TypeRef, scope: ScopeId) -> Option<Position> {
+    /// what its address lands on, as it was typed once (`kept_address`).
+    /// `bracketed` is as `report_param_position`'s.
+    pub fn position_from_type_ref(&self, reference: &TypeRef, scope: ScopeId, bracketed: bool) -> Option<Position> {
         let Resolution::Found(id) = self.scopes.resolve(scope, &reference.graph) else { return None };
         // A declaration IS its root node, so `<Doc>` starts there; a hop off
         // the name is the retired meta-node form (refused where it is written).
         if self.scopes.symbol(id).kind == crate::scope::SymbolKind::Shape {
             return if reference.hops_raw.is_none() { self.declared_root(id) } else { None };
         }
-        let Some(Position::Meta { instance }) = &self.scopes.symbol(id).types.pos else { return None };
-        if let Some(hops) = &reference.hops_raw {
-            if crate::types::event_address::is_longer_walk(hops) {
-                return self.walked_type(&WrittenWalk::of(reference), scope).0;
-            }
-            return crate::types::event_address::position_from_address(instance, hops);
+        if reference.hops_raw.is_some() {
+            return self.kept_address(reference, scope, bracketed).landed;
         }
+        let Some(Position::Meta { instance }) = &self.scopes.symbol(id).types.pos else { return None };
         match &reference.position {
             None => Some(Position::Meta { instance: instance.clone() }),
             Some(name) => crate::types::position::position_named(instance, name),
         }
     }
 
-    /// A type written as a walk, typed by the same walk a function's body
+    /// The record the hops of `walk` land on, from the record or the
+    /// connection its name holds, typed by the same walk a function's body
     /// takes from the same name (`walk_steps`, in its address mode), so the
-    /// two can never disagree: what it lands on, and what the walk says where
-    /// it is refused. Where the type is written that is reported once; every
-    /// other reading of the type stays silent.
-    pub(crate) fn walked_type(&self, walk: &WrittenWalk<'_>, scope: ScopeId) -> (Option<Position>, Vec<crate::Diagnostic>) {
-        let Some(steps) = walk.steps() else { return (None, Vec::new()) };
+    /// two can never disagree; what the walk says, and the host calls it
+    /// found.
+    pub(crate) fn walked_type(&self, walk: &WrittenWalk<'_>, scope: ScopeId) -> Walked {
+        let Some(steps) = walk.steps() else { return Walked::default() };
         self.walked_type_by(walk, &steps, scope)
     }
 
     /// `walked_type` of `steps`, which a caller may have changed from the
     /// walk's own.
-    pub(crate) fn walked_type_by(&self, walk: &WrittenWalk<'_>, steps: &[TraversalStep], scope: ScopeId) -> (Option<Position>, Vec<crate::Diagnostic>) {
-        let Resolution::Found(id) = self.scopes.resolve(scope, walk.graph) else { return (None, Vec::new()) };
-        let symbol = self.scopes.symbol(id);
-        let start = symbol.types.pos.clone().or_else(|| match &symbol.types.field {
-            Some(Ty::Record(Some(p))) => Some((**p).clone()),
-            _ => None,
-        });
-        let Some(start) = start else { return (None, Vec::new()) };
+    pub(crate) fn walked_type_by(&self, walk: &WrittenWalk<'_>, steps: &[TraversalStep], scope: ScopeId) -> Walked {
         let env = self.typing_env(scope);
         let mut typing = Typing::new(&env, walk.span);
+        let Some(start) = typing.walk_start(walk.graph) else { return Walked::default() };
         typing.address = true;
         let landed = typing.walk_steps(Some(start), steps, false);
-        (landed, typing.diagnostics)
+        Walked { landed, diagnostics: std::mem::take(&mut typing.diagnostics), calls: std::mem::take(&mut typing.plugin_calls) }
+    }
+
+    /// Whether the walk `reference` writes starts anywhere: off the
+    /// connection or the records its name holds, as a body's walk off it
+    /// starts.
+    pub(crate) fn walks_off(&self, reference: &TypeRef, scope: ScopeId) -> bool {
+        let env = self.typing_env(scope);
+        Typing::new(&env, reference.span).walk_start(&reference.graph).is_some()
     }
 
     /// The record a name names where a value type is written: a `type` alias
@@ -871,6 +871,15 @@ pub enum NeedOwner {
 
 /// A type written as a walk: the name it starts from, its hops as written,
 /// and where it is written.
+/// What a written walk lands on, what it says, and the host calls it
+/// found: the caller judges them or knows why none can stand.
+#[derive(Default)]
+pub(crate) struct Walked {
+    pub landed: Option<Position>,
+    pub diagnostics: Vec<crate::Diagnostic>,
+    pub calls: crate::families::plugin_calls::PendingPluginCalls,
+}
+
 pub(crate) struct WrittenWalk<'a> {
     pub graph: &'a str,
     pub hops: &'a str,

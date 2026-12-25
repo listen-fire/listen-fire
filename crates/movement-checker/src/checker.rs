@@ -77,6 +77,9 @@ pub struct Checker<'c> {
     /// it is read in, typed where it is used (an alias may name a record of
     /// a connection bound after it).
     pub aliases: std::collections::HashMap<crate::scope::SymbolId, (ParamTypeRef, ScopeId)>,
+    /// Each written type's address, typed once, the first time it is needed,
+    /// by where it is written (crate::families::walks, `kept_address`).
+    pub(crate) addresses: std::cell::RefCell<std::collections::HashMap<crate::families::walks::WrittenAt, crate::families::walks::KeptAddress>>,
     /// Each function's record parameters' need cells (`FieldsNeed`).
     pub param_needs: std::cell::RefCell<std::collections::HashMap<crate::binding_types::NeedOwner, std::collections::HashMap<String, crate::types::position::NeedRef>>>,
     /// Functions declared with a name, typed as the closures they are when
@@ -312,6 +315,7 @@ impl<'c> Checker<'c> {
             function_returns: Default::default(),
             function_values: Default::default(),
             aliases: Default::default(),
+            addresses: Default::default(),
             param_needs: Default::default(),
             selves: Default::default(),
             effects: Default::default(),

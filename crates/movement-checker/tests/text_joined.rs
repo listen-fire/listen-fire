@@ -490,13 +490,19 @@ fn in_every_place_a_value_is_written() {
 }
 
 
-/// A type address's WHERE is not typed by any value rule (an unknown field,
-/// `Text.length` of a list, text added to a number all check clean there),
-/// so neither call is narrowed there either: pinned, as it stands.
+/// A type address's WHERE is typed as the same WHERE in a body's walk is,
+/// so an unknown field is refused there with the body's code. A built-in's
+/// argument held to its parameter (`Text.length` of a list, a number handed
+/// to `Text.concat` or `Text.join`) is the body's slot check's, not the
+/// walk's typing's, so a type's WHERE does not say it: pinned, as it stands.
 #[test]
-fn a_type_address_is_not_typed() {
-    for filter in ["o.Nope == 1", "Text.length(o.Tags) > 1", "Text.concat(\"a\", o.Amount) == \"a5\"", "Text.join(o.Scores, \",\") == \"5\""] {
-        let source = format!("{PRELUDE}function go(o: <co-[o:Orders WHERE {filter}]->>) {{\n  return 1\n}}\nlisten to co-[:Orders]-> fire go\n");
-        assert_eq!(told(&source), vec![], "{filter}");
+fn a_type_address_is_typed_as_a_body_s_walk_is() {
+    let error_codes = |source: String| -> Vec<String> { told(&source).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect() };
+    let typed = |filter: &str| error_codes(format!("{PRELUDE}function go(o: <co-[o:Orders WHERE {filter}]->>) {{\n  return 1\n}}\nlisten to co-[:Orders]-> fire go\n"));
+    let walked = |filter: &str| error_codes(format!("{PRELUDE}function go() {{\n  return co-[o:Orders WHERE {filter}]->\n}}\n"));
+    assert_eq!(typed("o.Nope == 1"), ["MOV_UNKNOWN_PROPERTY"]);
+    assert_eq!(typed("o.Nope == 1"), walked("o.Nope == 1"));
+    for filter in ["Text.length(o.Tags) > 1", "Text.concat(\"a\", o.Amount) == \"a5\"", "Text.join(o.Scores, \",\") == \"5\""] {
+        assert_eq!((typed(filter), walked(filter)), (vec![], vec!["MOV_BUILTIN_ARG_TYPE".to_string()]), "{filter}");
     }
 }
