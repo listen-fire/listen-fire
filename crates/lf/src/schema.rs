@@ -2484,6 +2484,35 @@ mod tests {
         }
     }
 
+    /// The cases the movement-engine package's projection reads too.
+    #[test]
+    fn a_unions_members_are_placed_in_the_order_the_engine_package_places_them() {
+        let cases = js(include_str!("../../../packages/movement-engine/services/translation_graph/__test__/union_order.cases.json"));
+        let descriptors: IndexMap<String, Js> = match cases.get("descriptors") {
+            Some(Js::Obj(d)) => d.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            _ => panic!("descriptors"),
+        };
+        let schema = instance_schema_from_descriptors(&ProjectionInput {
+            adapter_type: "crm",
+            entries: items(cases.get("entries")),
+            reached: &[],
+            descriptors: &descriptors,
+            meta_descriptor: None,
+            supports_in_place_update: false,
+            edges_carry_properties: false,
+            all_entries: None,
+            lazily_walked: false,
+        })
+        .schema;
+        assert!(!items(cases.get("cases")).is_empty());
+        for case in items(cases.get("cases")) {
+            let edge = key(case.get("edge"));
+            let target = schema.get("positions").and_then(|p| p.get("tblCo")).and_then(|t| t.get("edges")).and_then(|e| e.get(&edge)).and_then(|e| e.get("target")).and_then(Js::as_str).unwrap();
+            let members = schema.get("unions").and_then(|u| u.get(target)).map(Js::to_json);
+            assert_eq!(members, case.get("members").map(Js::to_json), "{}", key(case.get("name")));
+        }
+    }
+
     #[test]
     fn a_root_collection_carries_no_earlier_hop() {
         assert_eq!(

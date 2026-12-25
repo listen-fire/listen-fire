@@ -1,0 +1,35 @@
+{
+  "about": "The order of a union's members, projected by the movement-engine package's instanceSchemaFromDescriptors and crates/lf schema.rs instance_schema_from_descriptors alike: by the names the members show, compared as UTF-16 code units, a tie broken by key. A listen over the union keeps each member's state by the member's place, so both hosts place them alike. `members` is the union an edge of `tblCo` lands on.",
+  "entries": [
+    { "typeId": "tblCo", "displayName": "Company", "collectionName": "Companies", "writable": false, "readable": true },
+    { "typeId": "tblPerson", "displayName": "Person", "collectionName": "People", "writable": false, "readable": true },
+    { "typeId": "grpTeam", "displayName": "Team", "collectionName": "Teams", "writable": false, "readable": true },
+    { "typeId": "tblNewDeal", "displayName": "Deal", "collectionName": "Deals", "writable": false, "readable": true },
+    { "typeId": "tblOldDeal", "displayName": "Deal", "collectionName": "Old Deals", "writable": false, "readable": true },
+    { "typeId": "aWave", "displayName": "～", "collectionName": "Waves", "writable": false, "readable": true },
+    { "typeId": "zSmile", "displayName": "😀", "collectionName": "Smiles", "writable": false, "readable": true }
+  ],
+  "descriptors": {
+    "tblCo": {
+      "typeId": "tblCo",
+      "displayName": "Company",
+      "fields": [],
+      "references": [
+        { "fieldId": "own", "name": "Owners", "targetTypeId": "grpTeam", "targetTypeIds": ["grpTeam", "tblPerson"], "cardinality": "many" },
+        { "fieldId": "dls", "name": "Deals", "targetTypeId": "tblOldDeal", "targetTypeIds": ["tblOldDeal", "tblNewDeal"], "cardinality": "many" },
+        { "fieldId": "mrk", "name": "Marks", "targetTypeId": "aWave", "targetTypeIds": ["aWave", "zSmile"], "cardinality": "many" }
+      ]
+    },
+    "tblPerson": { "typeId": "tblPerson", "displayName": "Person", "fields": [], "references": [] },
+    "grpTeam": { "typeId": "grpTeam", "displayName": "Team", "fields": [], "references": [] },
+    "tblNewDeal": { "typeId": "tblNewDeal", "displayName": "Deal", "fields": [], "references": [] },
+    "tblOldDeal": { "typeId": "tblOldDeal", "displayName": "Deal", "fields": [], "references": [] },
+    "aWave": { "typeId": "aWave", "displayName": "～", "fields": [], "references": [] },
+    "zSmile": { "typeId": "zSmile", "displayName": "😀", "fields": [], "references": [] }
+  },
+  "cases": [
+    { "name": "ids that sort otherwise than the names they show", "edge": "Owners", "members": ["tblPerson", "grpTeam"] },
+    { "name": "two members showing one name, the tie broken by key", "edge": "Deals", "members": ["tblNewDeal", "tblOldDeal"] },
+    { "name": "names compared as UTF-16 code units, not code points", "edge": "Marks", "members": ["zSmile", "aWave"] }
+  ]
+}
