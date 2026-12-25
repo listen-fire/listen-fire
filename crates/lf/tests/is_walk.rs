@@ -43,7 +43,7 @@ fn table(type_id: &str, own_field: &str) -> TypeDescriptor {
     TypeDescriptor {
         type_id: type_id.into(),
         display_name: "Deals".into(),
-        fields: vec![Field::new("Name", "string", true, false), Field::new(own_field, "string", true, false)],
+        fields: vec![Field::new("Name", "string", true, false), Field::new(own_field, "string", true, false), Field::new("Source", "string", true, false)],
         references: vec![],
         deletable: None,
         rest: Obj::new(),
@@ -140,10 +140,10 @@ impl Adapter for Crm {
 
     async fn get_related(&self, _: &Ctx, request: GetRelated) -> Answer<Vec<Related>> {
         let rows = match (request.field_id.as_str(), request.position.record_id()) {
-            ("Deals", Some("b1")) if self.one_table_id => vec![row("tblD", "d1", obj! { "Name" => Js::str("Kestrel"), "Amount" => Js::str("9") })],
+            ("Deals", Some("b1")) if self.one_table_id => vec![row("tblD", "d1", obj! { "Name" => Js::str("Kestrel"), "Amount" => Js::str("9"), "Source" => Js::str("Tracker") })],
             ("Deals", Some("b2")) if self.one_table_id => vec![
-                row("tblD", "d2", obj! { "Name" => Js::str("Osprey"), "Amount" => Js::str("5") }),
-                row("tblD", "d3", obj! { "Name" => Js::str("Heron"), "Amount" => Js::str("7") }),
+                row("tblD", "d2", obj! { "Name" => Js::str("Osprey"), "Amount" => Js::str("5"), "Source" => Js::str("Ops") }),
+                row("tblD", "d3", obj! { "Name" => Js::str("Heron"), "Amount" => Js::str("7"), "Source" => Js::str("Ops") }),
             ],
             ("Bases", _) =>vec![row("Base", "b1", obj! { "Name" => Js::str("Pipeline Tracker") }), row("Base", "b2", obj! { "Name" => Js::str("Ops") })],
             ("Deals", Some("b2")) => vec![
@@ -305,13 +305,13 @@ fn a_type_test_picking_a_base_holds_of_its_rows_only_where_its_table_has_an_id_o
     assert_eq!(shared.written.lock().unwrap().clone(), ["tblD:Osprey", "tblD:Heron", "tblD:a tracker row"], "a row of either base holds the one type: {ran}");
 
     let by_field = Crm { one_table_id: true, ..Crm::default() };
-    let movement = movement_testing("d is <{OPS}> && d.Amount == \"5\"", "k is <{OPS}> && k.Amount == \"5\"");
+    let movement = movement_testing("d is <{OPS}> && d.Source == \"Ops\"", "k is <{OPS}> && k.Source == \"Ops\"");
     let project = Project::new(serve(by_field.clone()), &movement);
     let (code, checked) = project.lf(&["check"]);
     assert_eq!(code, 0, "{checked}");
     let (code, ran) = project.lf(&["run", "each"]);
     assert_eq!(code, 0, "{ran}");
-    assert_eq!(by_field.written.lock().unwrap().clone(), ["tblD:Osprey"], "the field tells the bases' rows apart: {ran}");
+    assert_eq!(by_field.written.lock().unwrap().clone(), ["tblD:Osprey", "tblD:Heron"], "a field each base's rows hold of their own tells them apart, both Ops rows and no tracker row: {ran}");
 }
 
 /// A function testing each Deal of every company against `walk`; what the
@@ -340,8 +340,19 @@ fn refused_by_check(walk: &str) -> String {
 
 #[test]
 fn a_walk_whose_earlier_where_filters_records_is_refused_not_answered_true_of_every_deal() {
-    let checked = refused_by_check("at-[g:Companies WHERE g.Tier == \"Gold\"]->-[:Deals]->");
-    assert!(checked.contains("MOV_IS_WALK_WHERE_UNDECIDED"), "{checked}");
+    let checked = refused_by_check("at-[g:Companies WHERE g.Tier != \"Gold\"]->-[:Deals]->");
+    assert!(checked.contains("MOV_IS_WALK_WHERE_UNDECIDED") && checked.contains("picks no member"), "{checked}");
+}
+
+/// `Tier == "Gold"` is a selection the module's own data decides (it names
+/// the member the companies of that tier are), so it is accepted: it names a
+/// type, and the other tier's companies have that same type by id.
+#[test]
+fn a_walk_whose_earlier_where_only_selects_a_member_is_accepted_though_another_member_has_the_same_type() {
+    let project = Project::new(serve(Crm::default()), &testing("at-[g:Companies WHERE g.Tier == \"Gold\"]->-[:Deals]->"));
+    let (code, checked) = project.lf(&["check"]);
+    assert_eq!(code, 0, "{checked}");
+    assert!(checked.contains("0 error(s)"), "{checked}");
 }
 
 #[test]
