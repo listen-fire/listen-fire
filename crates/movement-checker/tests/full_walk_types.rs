@@ -31,6 +31,10 @@ fn key_of(hop: &str) -> String {
 /// Both bases' `Deals`, each base selected by its name as the tool files it,
 /// and a name no base has recorded as selecting none.
 fn two_bases() -> CatalogSnapshot {
+    CatalogSnapshot::load(&two_bases_catalog().to_string()).unwrap()
+}
+
+fn two_bases_catalog() -> serde_json::Value {
     let schema = json!({
         "positions": {
             "Base": { "properties": { "Name": "text" }, "edges": {} },
@@ -47,8 +51,7 @@ fn two_bases() -> CatalogSnapshot {
         "unselected": { key_of("-[b:Bases WHERE b.Name == \"Opz\"]->"): ["Pipeline Tracker", "Ops"] },
         "writableRoots": {}
     });
-    let catalog = json!({ "adapters": { "pipeline": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} });
-    CatalogSnapshot::load(&catalog.to_string()).unwrap()
+    json!({ "adapters": { "pipeline": { "canFire": false, "constructionArgs": [], "schemas": { "": schema } } }, "credentials": {}, "plugins": {} })
 }
 
 fn checked_against(catalog: &CatalogSnapshot, prelude: &str, body: &str) -> Vec<Diagnostic> {
@@ -396,6 +399,22 @@ fn a_listen_s_landing_written_as_a_walk_is_refused_by_the_parser() {
 fn a_write_s_explicit_type_written_as_a_walk_is_refused_by_the_parser() {
     let refusal = refused_to_parse("function go() {\n  write pipeline-[:Bases]-><pipeline-[:Bases]->-[:Deals]->> { Name: \"x\" }\n}\n");
     assert!(refusal.starts_with("A type address ('<pipeline-[:…]->>') doesn't fit here"), "{refusal}");
+}
+
+/// Refused only until stage F2 of the full walk work files the selection a
+/// written type's WHERE needs. Until then a base selected by a WHERE is
+/// known only where the tool filed it for a body's walk; this program walks
+/// none, so the type stays on the base type, which has no `Deals`. F2's
+/// builder: this test turns into one that checks clean.
+#[test]
+fn a_return_type_s_where_no_body_walk_repeats_is_refused_until_its_selection_is_filed() {
+    let mut catalog = two_bases_catalog();
+    catalog["adapters"]["pipeline"]["schemas"][""]["refinements"] = json!({});
+    let unfiled = CatalogSnapshot::load(&catalog.to_string()).unwrap();
+    let body = "function lookup(x: <text>) {\n  return x\n}\nfunction ops(x: <text>): <pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->> {\n  return lookup(x)\n}\n";
+    let found = checked_against(&unfiled, PRELUDE, body);
+    assert_eq!(codes(&found), ["MOV_TRAVERSE_UNKNOWN_EDGE"], "{found:#?}");
+    assert!(found[0].message.starts_with("Base has no edge 'Deals'"), "{}", found[0].message);
 }
 
 /// One code per diagnostic, sorted, so two lists compare as multisets: a
