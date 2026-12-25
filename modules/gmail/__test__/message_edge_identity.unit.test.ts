@@ -51,17 +51,17 @@ function errors(source: string): Diagnostic[] {
 }
 
 describe('the real Gmail projection: one position for the message type', () => {
-  it('mints one position per type, keyed by displayName ("Message"), no note', () => {
-    expect(Object.keys(gmailSchema.positions).sort()).toEqual(['Attachment', 'Draft', 'Labeling', 'Message']);
+  it('mints one position per type, keyed by its id ("gmail:message"), no note', () => {
+    expect(Object.keys(gmailSchema.positions).sort()).toEqual(['gmail:attachment', 'gmail:draft', 'gmail:labeling', 'gmail:message']);
     expect(notes).toEqual([]);
   });
 
   it('the Messages collection targets that position, and a listen hears it there', () => {
-    expect(gmailSchema.collections.Messages).toMatchObject({ target: 'Message', listenable: true, delivery: 'polled' });
+    expect(gmailSchema.collections.Messages).toMatchObject({ target: 'gmail:message', listenable: true, delivery: 'polled' });
   });
 
   it('a label being added lands on its own position, never read as a list', () => {
-    expect(gmailSchema.collections.Labelings).toMatchObject({ target: 'Labeling', listenable: true, readable: false });
+    expect(gmailSchema.collections.Labelings).toMatchObject({ target: 'gmail:labeling', listenable: true, readable: false });
   });
 });
 
