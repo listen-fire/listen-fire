@@ -1934,6 +1934,17 @@ mod tests {
         }
     }
 
+    /// The walk written as a field of a record of values reaches the sheet it
+    /// selects, as one written as a parameter does.
+    #[test]
+    fn a_walk_written_as_a_field_of_a_record_of_values_files_its_sheet() {
+        let source = format!("{HEADER}function read(r: <{{ d: {OTHER_TYPE} }}>) {{\n  return r.d.Amount\n}}\n");
+        let (schema, asked) = refined_clashing(&[&source]);
+        assert_eq!(selections(&schema).iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), [r#"Spreadsheet "sh2""#], "{}", schema.to_json());
+        assert_eq!(asked, ["meta:", "Spreadsheet:sh2", "Table:tblD", "Note:nD"]);
+        assert_eq!(checked(&schema, &source), Vec::<(String, String)>::new());
+    }
+
     /// A type's walk, a body's walk and the search for a name only the
     /// pipeline sheet holds (`Log`) reach one sheet: whichever file comes
     /// first, the selection is filed under one key, the sheet is one
