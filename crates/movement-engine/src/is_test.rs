@@ -69,17 +69,26 @@ impl Run<'_> {
         // The two sides are read by different rules: the written type is
         // program text, resolved by the check; the stamp is the module's,
         // read by the one stamp rule.
-        let written = match (self.checked_keys(test.condition, type_), walk.as_deref(), type_.position.as_deref()) {
-            (Some(keys), _, _) => Some(keys),
-            // A check before 0.18.2 hands no keys: a hop, or a name, is read
-            // by the checker's own rule for it, as it was then.
-            (None, Some([hop]), _) => Some(vec![written_key(schema, &hop.edge_type_id, &type_.graph, type_landed_by)?]),
-            (None, Some(_), _) => return Err(unkeyed_walk(type_)),
-            (None, None, Some(position)) => Some(vec![written_key(schema, position, &type_.graph, type_name_in)?]),
-            (None, None, None) => None,
+        let checked = self.checked_keys(test.condition, type_);
+        if checked.is_none() && walk.as_deref().is_some_and(|hops| hops.len() > 1) {
+            return Err(unkeyed_walk(type_));
+        }
+        // A check before 0.18.2 hands no keys: a hop, or a name, is read by
+        // the checker's own rule for it, as it was then, and only when a
+        // subject that passes asks for it. A name two types show stops a run
+        // that needs it, not one whose subject answers false without it.
+        let written = || -> Result<Option<Vec<String>>, Failure> {
+            Ok(match (&checked, walk.as_deref(), type_.position.as_deref()) {
+                (Some(keys), _, _) => Some(keys.clone()),
+                (None, Some([hop]), _) => Some(vec![written_key(schema, &hop.edge_type_id, &type_.graph, type_landed_by)?]),
+                (None, Some(_), _) => return Err(unkeyed_walk(type_)),
+                (None, None, Some(position)) => Some(vec![written_key(schema, position, &type_.graph, type_name_in)?]),
+                (None, None, None) => None,
+            })
         };
+        let untyped = checked.is_none() && walk.is_none() && type_.position.is_none();
         let is_written = |stamp: &str| -> Result<bool, Failure> {
-            let Some(written) = &written else { return Ok(true) };
+            let Some(written) = written()? else { return Ok(true) };
             let record = crate::stamp::stamp_key(schema, stamp)?;
             Ok(written.iter().any(|written| is_of(schema, written, &record)))
         };
@@ -89,7 +98,7 @@ impl Run<'_> {
                 if !graph_named(&source.instance_name) {
                     return Ok(false);
                 }
-                if written.is_none() {
+                if untyped {
                     return Ok(true);
                 }
                 let Some(record_type) = &source.position.record_type else { return Err(undiscriminated(name, UNDISCRIMINATED_EVENT)) };

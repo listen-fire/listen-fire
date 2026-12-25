@@ -115,3 +115,26 @@ fn an_is_test_of_one_hop_compares_the_key_the_check_resolved() {
     // The check's key decides, not a reading of the name of the run's own.
     assert_eq!(decided(&catalog, "Deals", tested, keyed(one_hop.clone(), &["Deals"])), [json!("yes")]);
 }
+
+/// A check before 0.18.2 hands no keys, and the connection holds two types
+/// that show `Deals`. A test the subject cannot pass (a text, a record of
+/// another connection) was false there before the written type was read, so
+/// it is false still, not a stop at a name it never needed.
+fn answered_with_no_key(prelude: &str, subject: &str, tested: &str) -> Vec<Json> {
+    let body = format!("{subject}  if ({} IS <{tested}>) {{\n    write c {{ Name: \"yes\" }}\n  }} else {{\n    write c {{ Name: \"no\" }}\n  }}\n", if subject.is_empty() { "c" } else { "t" });
+    let ran = run_given(&two_bases(), "tblB", &body, Given { prelude, ..Given::default() });
+    assert!(ran.completed(), "{}", ran.done);
+    ran.names_written()
+}
+
+#[test]
+fn a_test_of_a_text_with_no_key_is_false_as_before() {
+    let text = "  t = \"Osprey\"\n";
+    assert_eq!(answered_with_no_key("", text, "crm0-[:Deals]->"), [json!("no")], "a name two types show");
+    assert_eq!(answered_with_no_key("", text, "crm0-[d:Deals WHERE d.Name == \"Osprey\"]->"), [json!("no")], "a hop with a WHERE");
+}
+
+#[test]
+fn a_test_of_the_arrival_against_another_connection_with_no_key_is_false_as_before() {
+    assert_eq!(answered_with_no_key("crm1 = connect crm\n\n", "", "crm1-[:Deals]->"), [json!("no")]);
+}
