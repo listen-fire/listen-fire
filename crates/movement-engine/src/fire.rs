@@ -620,7 +620,7 @@ impl Wanted {
                     Err(why) => return Some(format!("{at} takes a {}, and {named} arrived whose system cannot be read: {why}", node.name)),
                 };
                 let Some(schema) = instance.schema else { return Some(format!("{at} takes a {}, and {named} arrived of a system the catalog describes no schema for", node.name)) };
-                let on = Rc::new(Instance { name: instance.name, schema: Rc::new(schema), declared: None, adapter: Some(instance.adapter_slug), address: None });
+                let on = Rc::new(Instance { name: instance.name, schema: Rc::new(schema), declared: None, adapter: Some(instance.adapter_slug), address: None, held_from: Default::default() });
                 let key = match key_on(&on, record_type) {
                     Ok(key) => key,
                     Err(why) => return Some(format!("{at} takes a {}, and {named} arrived: {why}", node.name)),
