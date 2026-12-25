@@ -19,6 +19,9 @@ const RETIRED_CEILING: &str = "REMOTE_ADAPTER_MAX_CALLS_PER_RUN";
 #[derive(Clone, Default)]
 struct Crm {
     written: Arc<Mutex<Vec<String>>>,
+    /// Both bases' `Deals` given one id, `tblD`, described alike, as a
+    /// module that keys a table by its name gives them.
+    one_table_id: bool,
 }
 
 fn wire_field(name: &str) -> Value {
@@ -47,9 +50,12 @@ fn table(type_id: &str, own_field: &str) -> TypeDescriptor {
     }
 }
 
-fn edges_from(params: &Value) -> Value {
+fn edges_from(params: &Value, one_table_id: bool) -> Value {
     let at = &params["position"];
     match (at["recordType"].as_str(), at["identity"]["recordId"].as_str()) {
+        (Some("Base"), Some("b1")) if one_table_id => base("Base — Pipeline Tracker", "tblD"),
+        (Some("Base"), Some("b2")) if one_table_id => base("Base — Ops", "tblD"),
+        (Some("Table"), Some("tblD")) => json!({ "descriptor": wire_descriptor(&table("tblD", "Amount")) }),
         (Some("meta"), _) => json!({
             "descriptor": { "typeId": "meta", "displayName": "meta", "fields": [], "references": [
                 { "fieldId": "Bases", "name": "Bases", "targetTypeId": "Base", "cardinality": "many", "readable": true, "writable": false },
@@ -127,6 +133,7 @@ impl Adapter for Crm {
             "tblP" => Some(table("tblP", "Stage")),
             "tblO" => Some(table("tblO", "Amount")),
             "tblQ" => Some(table("tblQ", "Amount")),
+            "tblD" => Some(table("tblD", "Amount")),
             _ => None,
         })
     }
@@ -159,7 +166,7 @@ impl Adapter for Crm {
     async fn optional(&self, _: &Ctx, method: &str, params: Js) -> Answer<Js> {
         let params: Value = serde_json::from_str(&params.to_json()).unwrap_or(Value::Null);
         let answer = match method {
-            "edgesFrom" => edges_from(&params),
+            "edgesFrom" => edges_from(&params, self.one_table_id),
             _ => Value::Null,
         };
         Ok(Js::parse(answer.to_string().as_bytes()).unwrap())
@@ -260,6 +267,29 @@ fn a_type_test_written_by_a_walk_holds_of_the_rows_of_the_table_it_lands_on() {
     let gates: Vec<&str> = shown.lines().map(str::trim).filter(|line| line.starts_with("if: ")).collect();
     assert_eq!(gates, ["if: true", "if: true", "if: false"], "each Ops row's test is true, the tracker row's false: {shown}");
     assert!(shown.contains("create crm tblO new-Osprey") && shown.contains("create crm tblO new-Heron") && !shown.contains("tblP"), "{shown}");
+}
+
+/// Whether the test names one base's table is the module's to say, by the
+/// ids it gives the tables: with an id each the test holds of the Ops rows
+/// only; with one id for both, a record of either is stamped with it, so the
+/// check refuses the test and names both bases.
+#[test]
+fn a_type_test_picking_a_base_holds_of_its_rows_only_where_its_table_has_an_id_of_its_own() {
+    let crm = Crm::default();
+    let project = Project::new(serve(crm.clone()), &movement());
+    let (code, checked) = project.lf(&["check"]);
+    assert_eq!(code, 0, "{checked}");
+    let (code, ran) = project.lf(&["run", "each"]);
+    assert_eq!(code, 0, "{ran}");
+    assert_eq!(crm.written.lock().unwrap().clone(), ["tblO:Osprey", "tblO:Heron"], "{ran}");
+
+    let shared = Crm { one_table_id: true, ..Crm::default() };
+    let project = Project::new(serve(shared.clone()), &movement());
+    let (code, checked) = project.lf(&["check"]);
+    assert_ne!(code, 0, "{checked}");
+    assert!(checked.contains("MOV_IS_WALK_WHERE_UNDECIDED"), "{checked}");
+    assert!(checked.contains("Ops") && checked.contains("Pipeline Tracker") && checked.contains("`d is <T> && d.Field == value`"), "{checked}");
+    assert!(shared.written.lock().unwrap().is_empty());
 }
 
 /// A function testing each Deal of every company against `walk`; what the
