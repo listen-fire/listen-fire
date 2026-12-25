@@ -53,6 +53,57 @@ fn an_is_test_written_by_a_walk_is_true_for_a_row_of_the_table_it_lands_on() {
     stopped_naming_both(&run_given(&two_bases(), "Deals", &body, Given { stamps: ops(), ..Given::default() }));
 }
 
+/// Ops' `Deals` owned by a `Party`: a `Person` or a `Company`.
+fn owners() -> Json {
+    let mut catalog = catalog(&[deals("tblB", Some("Deals")), deals("tblP", Some("Person")), deals("tblC", Some("Company"))], "tblB");
+    catalog["adapters"]["crm"]["schemas"][""]["unions"] = json!({ "Party": ["tblP", "tblC"] });
+    catalog
+}
+
+#[test]
+fn a_walk_landing_on_an_edge_of_several_types_holds_of_any_member() {
+    let walk = format!("{OPS}-[:Owner]->");
+    let party = || keyed(walked(&walk), &["Party"]);
+    assert_eq!(decided(&owners(), "tblP", &walk, party()), [json!("yes")], "a Person");
+    assert_eq!(decided(&owners(), "tblC", &walk, party()), [json!("yes")], "a Company");
+    assert_eq!(decided(&owners(), "tblB", &walk, party()), [json!("no")], "a Deal");
+}
+
+/// The WHERE of the walk's last hop is the record's own, decided on its
+/// fields as one hop's is; the arrival is named "Osprey".
+#[test]
+fn a_where_on_the_walk_s_last_hop_holds_on_the_record_s_own_fields() {
+    let named = |name: &str| format!("crm0-[b:Bases WHERE b.Name == \"Ops\"]->-[d:Deals WHERE d.Name == \"{name}\"]->");
+    let tested = |walk: &str| decided(&two_bases(), "tblB", walk, keyed(walked(walk), &["tblB"]));
+    assert_eq!(tested(&named("Osprey")), [json!("yes")]);
+    assert_eq!(tested(&named("Heron")), [json!("no")]);
+}
+
+/// The record alone cannot say what an earlier hop held, so a last hop's
+/// WHERE that reads one stops the run rather than pick an arm.
+#[test]
+fn a_where_on_the_last_hop_that_reads_an_earlier_hop_stops_the_run() {
+    let walk = "crm0-[b:Bases WHERE b.Name == \"Ops\"]->-[d:Deals WHERE d.Name == b.Name]->";
+    let ran = decided_by(&two_bases(), "tblB", walk, keyed(walked(walk), &["tblB"]));
+    assert!(ran.failure().contains("this test's WHERE reads 'b', an earlier hop of its walk"), "{}", ran.done);
+    assert!(ran.names_written().is_empty(), "{}", ran.done);
+}
+
+/// A program checked before 0.18.2 carries no key: a walk's type is typed
+/// through selections only the check has, so the run stops where the test
+/// is, naming the test as written and saying what to do; a one hop test
+/// runs as it did.
+#[test]
+fn a_walk_tested_with_no_key_from_its_check_stops_the_run_naming_the_test() {
+    let ran = decided_by(&two_bases(), "tblB", OPS, Vec::new());
+    let failure = ran.failure();
+    assert!(failure.starts_with(&format!("the type test '<{OPS}>' walks more than one hop, and the check this run was handed did not say")), "{}", ran.done);
+    assert!(failure.contains("check the program again"), "{failure}");
+    assert!(ran.names_written().is_empty(), "{}", ran.done);
+    let one_table = catalog(&[deals("tblB", Some("Deals"))], "tblB");
+    assert_eq!(decided(&one_table, "tblB", "crm0-[:Deals]->", Vec::new()), [json!("yes")], "the name read by the checker's rule");
+}
+
 #[test]
 fn an_is_test_of_one_hop_compares_the_key_the_check_resolved() {
     let catalog = catalog(&[deals("Deals", Some("Old Deals")), deals("tblB", Some("Deals"))], "tblB");
