@@ -765,18 +765,20 @@ pub fn borrowed_field_in<'s>(schema: &'s InstanceSchema, key: &str, field: &str)
 }
 
 /// The record a borrowed type's one plain hop named `name` names
-/// (`type_borrowed_by`): a record type as `position_named` lands on it, or
-/// a type only written to, by its key, which no walk lands on and which
-/// lends its write shape's fields. A name two types show names none; where
-/// it is written, the checker says so.
+/// (`type_borrowed_by`): the record `position_named` names, or, where no
+/// read type or root collection has the name, a type only written to, by its
+/// key, which no walk lands on and which lends its write shape's fields. A
+/// name two types show names none; where it is written, the checker says so.
 pub fn borrowed_landing(instance: &InstanceRef, name: &str) -> Option<Position> {
     let schema = &instance.schema;
-    let key = type_borrowed_by(schema, name).key()?;
-    if schema.positions.get(&key).is_some_and(|position| !position.named_by_programs()) {
+    if type_landed_by(schema, name) != TypeName::Unknown {
+        return position_named(instance, name);
+    }
+    let key = type_name_written_only(schema, name).key()?;
+    if schema.positions.contains_key(&key) {
         return None;
     }
-    let written_only = borrowed_write_shape(schema, &key).is_some();
-    position_ref_in(instance, &key).or_else(|| written_only.then(|| Position::record(instance.clone(), key)))
+    position_ref_in(instance, &key).or_else(|| borrowed_write_shape(schema, &key).is_some().then(|| Position::record(instance.clone(), key)))
 }
 
 /// Why a borrowed type's one plain hop names no record: what it has instead,
