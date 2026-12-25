@@ -1207,8 +1207,7 @@ impl<'c> Checker<'c> {
         let row = self.close_effect_frame();
         self.within_type_limit(&movement.name, &mut returns.value.plane.field, &mut returns.value.may_hold, Some(movement.span));
         if let Some(written) = &movement.return_type {
-            self.check_param_type(written, scope);
-            self.report_absent_over_aliases(written, scope);
+            self.report_written_type(written, scope);
             self.check_declared_return(written, &what, &returns.returns, scope, movement.span);
         }
         if let Some(id) = self.scopes.scope(scope).symbols.get(&movement.name).copied()
@@ -1218,6 +1217,18 @@ impl<'c> Checker<'c> {
             self.record_returned(id, &returns.value);
             self.report_movement_cycle(id, movement, !returns.returns.is_empty());
         }
+    }
+
+    /// A return type's own refusals, where it is written, by the reporting a
+    /// parameter's type meets: a caller reads the call's result as this type,
+    /// so a type that cannot be typed is refused here, never read as untyped.
+    pub(crate) fn report_written_type(&mut self, written: &ParamTypeRef, scope: ScopeId) {
+        self.report_absent_over_aliases(written, scope);
+        if let ParamTypeRef::Value(value) = written {
+            self.report_value_type(value, scope);
+        }
+        self.check_param_type(written, scope);
+        self.report_param_position(written, scope);
     }
 
     /// A parameter's type: a graph's name resolves; a value type names nothing.
@@ -1327,6 +1338,7 @@ impl<'c> Checker<'c> {
         let row = self.close_effect_frame();
         // Reported once, where it is written: a type-only walk sees the same body.
         if let Some(written) = &closure.return_type {
+            self.report_written_type(written, scope);
             self.check_declared_return(written, label, &returns.returns, scope, closure.span);
         }
         if let Some(own) = own {
