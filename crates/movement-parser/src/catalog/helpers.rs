@@ -160,6 +160,10 @@ pub fn borrowed_type_segments(name: Option<&str>) -> Option<Vec<String>> {
 
 /// `resolveBorrowedField(schema, root, field)`: a field of one root or
 /// position, the write shape's winning by name (a root's, or an update's).
+/// A third reading of the borrowed field rule, kept for the hosts that call
+/// the wasm query `resolveBorrowedField`: it reads `root` as a key, not as
+/// the name a type shows. The checker's `borrowed_field_in` is the rule; a
+/// run reads the type the check resolved.
 pub fn resolve_borrowed_field<'a>(schema: &'a InstanceSchema, root: &str, field: &str) -> Option<&'a SchemaFieldType> {
     let writable = schema.writable_roots.get(root).or_else(|| schema.update_shapes.as_ref().and_then(|u| u.get(root))).map(|w| &w.fields);
     let readable = schema.positions.get(root).map(|p| &p.properties);
