@@ -185,7 +185,8 @@ pub const UNKNOWN_POSITION: &str = "MOV_UNKNOWN_POSITION";
 /// (a table `Deals` in two bases): the name alone cannot say which.
 pub const TYPE_NAME_AMBIGUOUS: &str = "MOV_TYPE_NAME_AMBIGUOUS";
 /// A type written as a walk whose WHERE reads something other than its hops
-/// and literals: a type is fixed when the program is checked.
+/// and literals: a value narrowed to a type must have a type the checker holds,
+/// which a run's value cannot define.
 pub const TYPE_WHERE_NOT_LITERAL: &str = "MOV_TYPE_WHERE_NOT_LITERAL";
 pub const UNKNOWN_TYPE_NAME: &str = "MOV_UNKNOWN_TYPE_NAME";
 /// `type A = <B[]>` and `type B = <A>`: an alias that names itself.

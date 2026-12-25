@@ -2187,7 +2187,8 @@ impl crate::checker::Checker<'_> {
     /// on is kept here for every reading of the parameter.
     pub(crate) fn keep_listen_landing(&self, path: &movement_parser::ast::PathHead, scope: ScopeId, landed: Option<Position>) {
         let at = self.written_at(path.span, scope);
-        self.addresses.borrow_mut().insert(at, KeptAddress { refused: landed.is_none(), landed, unsaid: None });
+        let before = self.addresses.borrow_mut().insert(at, KeptAddress { refused: landed.is_none(), landed, unsaid: None });
+        debug_assert!(before.is_none(), "a listen's landing was kept over an address already typed at its path: a reading of the block's parameter typed it before the listen's own walk did");
     }
 
     /// Where a type is written: its file, by the outermost scope of a place
