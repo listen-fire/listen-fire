@@ -175,9 +175,8 @@ fn a_suggested_narrowing_is_one_the_checker_accepts_where_two_types_show_its_nam
     let found = check("  crm-[:Subjects]->-[n:Notes]-> { x = n.Mood }");
     assert_eq!(found.iter().map(|(code, _)| code.as_str()).collect::<Vec<_>>(), ["MOV_UNION_MEMBER_ONLY"], "{found:#?}");
     let suggested = check("  crm-[:Subjects]->-[n:Notes]-> {\n    if (n is <crm-[:Memo]->>) { x = n.Mood }\n  }");
-    if found[0].1.contains("<crm-[:Memo]->>") {
-        assert!(!suggested.iter().any(|(code, _)| code == "MOV_TYPE_NAME_AMBIGUOUS"), "the message offers `n is <crm-[:Memo]->>`: {}\nand the checker refuses it: {suggested:#?}", found[0].1);
-    }
+    assert!(suggested.iter().any(|(code, _)| code == "MOV_TYPE_NAME_AMBIGUOUS"), "{suggested:#?}");
+    assert!(!found[0].1.contains("<crm-[:Memo]->>"), "the message offers `n is <crm-[:Memo]->>`, which the checker refuses: {}", found[0].1);
 }
 
 /// Where no root collection reaches the Memo, the refusal offers no test and
