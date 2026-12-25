@@ -510,6 +510,26 @@ fn an_is_test_naming_the_adapter_is_refused_as_a_parameter_s_type_is() {
     assert_eq!(tested, parameter);
 }
 
+/// A `#` hop in a type test is refused as a parameter's is, codes and words.
+#[test]
+fn a_type_test_s_meta_hop_is_refused_as_a_parameter_s_is() {
+    let parameter = refusals("function take(d: <pipeline-[:#members]->>) {\n  return 1\n}\n");
+    assert_eq!(parameter.0, ["MOV_META_HOP_RETIRED"], "{parameter:?}");
+    let tested = refusals(&format!("function read(d: <{OPS}>) {{\n  if (d is <pipeline-[:#members]->>) {{\n    return 1\n  }}\n  return 2\n}}\n"));
+    assert_eq!(tested, parameter);
+}
+
+/// An alias is its type written in place, refused once where it is
+/// declared: a type test through it says no more than a parameter does.
+#[test]
+fn a_type_test_through_an_alias_of_the_adapter_is_refused_once_at_the_alias() {
+    let alias = "type V = <pipeline_module-[:Bases]->>\n";
+    let parameter = refusals(&format!("{alias}function take(d: <V>) {{\n  return 1\n}}\n"));
+    assert_eq!(parameter.0, ["MOV_ADAPTER_NOT_CONSTRUCTED"], "{parameter:?}");
+    let tested = refusals(&format!("{alias}function read(d: <{OPS}>) {{\n  if (d is <V>) {{\n    return 1\n  }}\n  return 2\n}}\n"));
+    assert_eq!(tested, parameter);
+}
+
 /// One bad written type, at every place a type is written: the diagnostics
 /// are the parameter's whichever place holds it, counts included. The
 /// expected codes are stated too, so a step lost from the one sequence fails
