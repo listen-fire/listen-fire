@@ -373,8 +373,9 @@ fn sorted_codes(found: &[Diagnostic]) -> Vec<String> {
 /// every place at once rather than leaving them equal and wrong.
 #[test]
 fn a_parameter_s_type_and_a_return_type_get_the_same_refusals() {
-    let rows: [(&str, &str, &[&str]); 6] = [
+    let rows: [(&str, &str, &[&str]); 7] = [
         ("a walk that lands nowhere", "pipeline-[:Bases]->-[:Deals]->", &["MOV_TRAVERSE_UNKNOWN_EDGE"]),
+        ("a connection nothing names", "nobody-[:Deals]->", &["MOV_NAME_UNRESOLVED"]),
         ("a one hop type the connection does not have", "pipeline-[:Nope]->", &["MOV_UNKNOWN_POSITION"]),
         ("the adapter's name", "pipeline_module-[:Bases]->", &["MOV_ADAPTER_NOT_CONSTRUCTED"]),
         ("a WHERE that reads a top level name", "pipeline-[b:Bases WHERE b.Name == base]->-[:Deals]->", &["MOV_TYPE_WHERE_NOT_LITERAL"]),
@@ -387,6 +388,7 @@ fn a_parameter_s_type_and_a_return_type_get_the_same_refusals() {
             ("a parameter", format!("base = \"Ops\"\nfunction take(d: <{written}>) {{\n  return 1\n}}\n")),
             ("a return", format!("base = \"Ops\"\nfunction make(t: <text>): <{written}> {{\n  return t\n}}\n")),
             ("a closure's return", format!("base = \"Ops\"\nfunction read() {{\n  make = (t: <text>): <{written}> => t\n  return make(\"a\")\n}}\n")),
+            ("a closure's parameter", format!("base = \"Ops\"\nfunction read() {{\n  take = (d: <{written}>) => 1\n  return take\n}}\n")),
         ];
         let mut parameter_messages = None;
         for (place, body) in &places {
