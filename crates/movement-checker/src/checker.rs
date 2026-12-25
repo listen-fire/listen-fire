@@ -1172,16 +1172,10 @@ impl<'c> Checker<'c> {
                 self.note_parameter_entry(&param.name, param.span, body);
                 continue;
             }
-            if let ParamTypeRef::Value(value) = type_ {
-                self.report_value_type(value, scope);
-            }
-            self.report_absent_over_aliases(type_, scope);
-            let graph = self.check_param_type(type_, scope);
-            if let (ParamTypeRef::Name(reference), false) = (type_, crate::families::systems::is_value_param_type(self, type_, scope)) {
-                self.check_param_source(reference, graph);
+            let graph = self.report_written_type(type_, scope);
+            if let ParamTypeRef::Name(reference) = type_ {
                 self.note_dispatchable(movement, reference, graph, scope);
             }
-            self.report_param_position(type_, scope);
             self.declare_param(body, &param.name, param.span, is_closure_type(type_));
             let of = self.movement_param_of(&movement.name, scope);
             self.type_param(body, param, scope, &of);
@@ -1219,16 +1213,22 @@ impl<'c> Checker<'c> {
         }
     }
 
-    /// A return type's own refusals, where it is written, by the reporting a
-    /// parameter's type meets: a caller reads the call's result as this type,
-    /// so a type that cannot be typed is refused here, never read as untyped.
-    pub(crate) fn report_written_type(&mut self, written: &ParamTypeRef, scope: ScopeId) {
-        self.report_absent_over_aliases(written, scope);
+    /// A parameter's or a return type's own refusals, where it is written.
+    /// One sequence for both: a caller reads a call's result as its return
+    /// type, so a return type that cannot be typed is refused as the same
+    /// parameter type is, never read as untyped, and a step added to one
+    /// cannot miss the other. What the type's name resolved to.
+    pub(crate) fn report_written_type(&mut self, written: &ParamTypeRef, scope: ScopeId) -> Option<crate::scope::SymbolId> {
         if let ParamTypeRef::Value(value) = written {
             self.report_value_type(value, scope);
         }
-        self.check_param_type(written, scope);
+        self.report_absent_over_aliases(written, scope);
+        let graph = self.check_param_type(written, scope);
+        if let (ParamTypeRef::Name(reference), false) = (written, crate::families::systems::is_value_param_type(self, written, scope)) {
+            self.check_param_source(reference, graph);
+        }
         self.report_param_position(written, scope);
+        graph
     }
 
     /// A parameter's type: a graph's name resolves; a value type names nothing.
