@@ -427,9 +427,17 @@ fn a_function_written_above_the_node_reads_its_borrowed_record_field_as_the_reco
 /// deal (`tblDeal`, showing `Deal`, collected as `Deals`) holds a `money`
 /// (`tblMoney`) in its `Value` and is written with its `Name` and `Value`.
 fn codes_below_the_connection(rest: &str) -> Vec<String> {
+    codes_below_the_import(&format!("c = connect crm\n{rest}"), "{}")
+}
+
+/// `codes_below_the_connection`, with `rest` written below the import alone
+/// (it connects where it likes), beside the library `files`.
+fn codes_below_the_import(rest: &str, files: &str) -> Vec<String> {
     let money = r#"{"kind":"record","position":{"kind":"position","position":"tblMoney"}}"#;
-    let catalog = holder(money, MONEY_TYPE, "{}", &format!(r#"{{"Name":"text","Value":{money}}}"#)).unwrap();
-    let source = format!("import {{ crm }} from adapters\nc = connect crm\n{rest}");
+    let json = HOLDER.replace("VALUE", money).replace("MORE", MONEY_TYPE).replace("UNIONS", "{}").replace("WRITTEN", &format!(r#"{{"Name":"text","Value":{money}}}"#));
+    let json = json.replace(r#""plugins":{}"#, &format!(r#""plugins":{{}},"files":{files}"#));
+    let catalog = CatalogSnapshot::load(&json).unwrap_or_else(|e| panic!("{e:?}\n{json}"));
+    let source = format!("import {{ crm }} from adapters\n{rest}");
     check_source(&source, &catalog, options()).unwrap_or_else(|e| panic!("{source}: {e:?}")).into_iter().filter(|d| d.severity.is_none()).map(|d| d.code).collect()
 }
 
@@ -480,6 +488,43 @@ fn two_nodes_one_extending_the_other_with_a_function_between_them_read_the_recor
     for (first, second) in [(base, extended), (extended, base)] {
         assert_eq!(codes_below_the_connection(&format!("{first}{}{second}", function("7"))), ["MOV_GRAPH_FIELD_TYPE"], "{first}");
         assert_eq!(codes_below_the_connection(&format!("{first}{}{second}", function("deal.Value"))), Vec::<String>::new(), "{first}");
+    }
+}
+
+/// A node's descriptions read a name the file binds between a function and
+/// the node, as 0.18.1 accepts: the name is bound when the node's own
+/// statement is checked. Written above the function, the same.
+#[test]
+fn a_node_s_description_reads_a_name_bound_between_a_function_and_the_node() {
+    let function = "function f() {\n  x = 1\n}\n";
+    let tone = "tone = \"brisk\"\n";
+    let node = "node N: \"each deal, ${tone}\" {\n  V: <number> \"its value, ${tone}\"\n}\n";
+    assert_eq!(codes_below_the_connection(&format!("{function}{tone}{node}")), Vec::<String>::new(), "bound between");
+    assert_eq!(codes_below_the_connection(&format!("{tone}{function}{node}")), Vec::<String>::new(), "bound above");
+}
+
+/// A node extends a base the file imports between a function and the node,
+/// as 0.18.1 accepts.
+#[test]
+fn a_node_extends_a_base_imported_between_a_function_and_the_node() {
+    let files = r#"{"lib/base":{"source":"export node Base {\n  V: <number>\n}\n"}}"#;
+    let rest = "c = connect crm\nfunction f() {\n  x = 1\n}\nimport { Base } from \"lib/base\"\nnode B extends Base {\n  W: <text>\n}\n";
+    assert_eq!(codes_below_the_import(rest, files), Vec::<String>::new());
+}
+
+/// The fifth round's I2: the connection written between a function and the
+/// node whose field borrows off it. The function hands a text where the
+/// node's field holds the record; it is refused where it is given, as it is
+/// with the connection written first.
+#[test]
+fn a_function_written_above_the_connection_holds_a_node_s_borrowed_record_field_to_the_record() {
+    let program = |given: &str, used: &str| {
+        format!(
+            "function m() {{\n  g(graph<N> {{ V: {given} }})\n}}\nc = connect crm\nnode N {{\n  V: <c-[:Deal]->.Value>\n}}\nfunction g(n: <N>) {{\n  {used}\n}}\n"
+        )
+    };
+    for used in ["write c-[:Deals]-> { Name: \"n\", Value: n.V }", "x: <number> = n.V.amount"] {
+        assert_eq!(codes_below_the_import(&program("\"oops\"", used), "{}"), ["MOV_GRAPH_FIELD_TYPE"], "{used}");
     }
 }
 
