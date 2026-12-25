@@ -829,6 +829,44 @@ fn a_declared_node_s_own_name_as_a_hop_is_no_record_type_and_no_borrow() {
     assert_eq!(own.0, Vec::<String>::new(), "{own:?}");
 }
 
+/// The type a borrowed field has at check is the type the run reads it as:
+/// these rows are the engine's (`a_borrowed_field_is_read_off_the_type_its_hop_names_as_the_check_reads_it`),
+/// each a hop's name, a field and what the field is, text or a choice of the
+/// options listed. A read field is its read type, a write shape's field wins
+/// over a read field of the same name, and a root collection's name is the
+/// record it holds.
+#[test]
+fn a_borrowed_field_has_the_type_the_run_reads_it_as() {
+    let root = |fields: serde_json::Value| json!({ "fields": fields, "requiredFields": [], "resultShape": { "externalId": "text" } });
+    let catalog = crm(json!({
+        "positions": {
+            "Base": { "properties": { "Name": "text" }, "edges": {} },
+            "tblB": {
+                "properties": { "Stage": { "kind": "enum", "options": ["Won", "Lost"] }, "Tier": { "kind": "enum", "options": ["A", "B"] } },
+                "edges": {},
+                "displayName": "Deals"
+            }
+        },
+        "collections": { "Bases": { "target": "Base" } },
+        "writableRoots": { "tblB": root(json!({ "Stage": "text", "Note": "text" })), "Ops": root(json!({ "Note": "text" })) }
+    }));
+    let rows: [(&str, &str, Option<[&str; 2]>); 5] = [("Bases", "Name", None), ("Deals", "Stage", None), ("Deals", "Tier", Some(["A", "B"])), ("Deals", "Note", None), ("Ops", "Note", None)];
+    let mut wrong = Vec::new();
+    for (hop, field, options) in rows {
+        let held = |value: &str| refusals_against(&catalog, CRM_PRELUDE, &format!("s: <crm-[:{hop}]->.{field}> = {value}\n")).0;
+        // What a value the type takes, then one it refuses, are each held to.
+        let (taken, refused) = match options {
+            None => (held("\"x\""), held("1")),
+            Some([first, _]) => (held(&format!("\"{first}\"")), held("\"C\"")),
+        };
+        let refusal = if options.is_none() { "MOV_BINDING_TYPE" } else { "MOV_ENUM_UNKNOWN_VALUE" };
+        if !taken.is_empty() || refused != [refusal] {
+            wrong.push(format!("{hop}.{field}: {taken:?} then {refused:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// The walk of a borrowed type is walked once, where the type is written,
 /// however often the type is read: a walk that lands nowhere says the walk's
 /// own refusal once and nothing about the field, and a field the table

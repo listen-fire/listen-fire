@@ -364,22 +364,39 @@ mod tests {
     /// The run reads a borrowed type's hop as the check does: a type's
     /// shown name, a type only written to, or a root collection's name for
     /// the record it holds; the write shape's field winning.
+    /// The rows are the checker's (`a_borrowed_field_has_the_type_the_run_reads_it_as`),
+    /// each a hop's name, a field and what the field is, text or a choice of
+    /// the options listed; a field of a union, which no check lends, is none.
     #[test]
     fn a_borrowed_field_is_read_off_the_type_its_hop_names_as_the_check_reads_it() {
         let root = |fields: serde_json::Value| json!({ "fields": fields, "requiredFields": [], "resultShape": { "externalId": "text" } });
         let schema: InstanceSchema = serde_json::from_value(json!({
             "positions": {
                 "Base": { "properties": { "Name": "text" }, "edges": {} },
-                "tblB": { "properties": { "Stage": { "kind": "enum", "options": ["Won", "Lost"] } }, "edges": {}, "displayName": "Deals" }
+                "tblB": {
+                    "properties": { "Stage": { "kind": "enum", "options": ["Won", "Lost"] }, "Tier": { "kind": "enum", "options": ["A", "B"] } },
+                    "edges": {},
+                    "displayName": "Deals"
+                }
             },
             "collections": { "Bases": { "target": "Base" } },
-            "writableRoots": { "tblB": root(json!({ "Stage": "text" })), "Ops": root(json!({ "Note": "text" })) }
+            "unions": { "Party": ["Base", "tblB"] },
+            "writableRoots": { "tblB": root(json!({ "Stage": "text", "Note": "text" })), "Ops": root(json!({ "Note": "text" })) }
         }))
         .unwrap();
         let text = Some(FieldType::Scalar(Scalar::Text));
-        assert_eq!(borrowable_field(&schema, "Bases", "Name"), text);
-        assert_eq!(borrowable_field(&schema, "Deals", "Stage"), text);
-        assert_eq!(borrowable_field(&schema, "Ops", "Note"), text);
-        assert_eq!(borrowable_field(&schema, "Bases", "Nope"), None);
+        let choice = |options: [&str; 2]| Some(FieldType::Composite(Composite::Enum { options: options.map(String::from).to_vec(), open: None }));
+        let rows = [
+            ("Bases", "Name", text.clone()),
+            ("Deals", "Stage", text.clone()),
+            ("Deals", "Tier", choice(["A", "B"])),
+            ("Deals", "Note", text.clone()),
+            ("Ops", "Note", text),
+            ("Bases", "Nope", None),
+            ("Party", "Name", None),
+        ];
+        for (hop, field, expected) in rows {
+            assert_eq!(borrowable_field(&schema, hop, field), expected, "{hop}.{field}");
+        }
     }
 }
