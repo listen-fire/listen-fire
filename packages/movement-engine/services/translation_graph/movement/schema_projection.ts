@@ -438,8 +438,8 @@ export function instanceSchemaFromDescriptors(input: {
   /**
    * The FULL entry list when `entries` is a scoped subset (types-scoped
    * describe). Scope-INVARIANT facts derive from here so the efficient path
-   * never contradicts the expensive one: edge TARGET names always resolve to
-   * their natural displayName (never a raw out-of-scope typeId). Defaults to
+   * never contradicts the expensive one: the name an edge's TARGET shows is
+   * always its natural displayName, even for an out-of-scope type. Defaults to
    * `entries` (full describe).
    */
   allEntries?: SchemaEntryPoint[];
@@ -459,9 +459,9 @@ export function instanceSchemaFromDescriptors(input: {
   if (twoTypesOneId !== undefined) throw new Error(`${input.adapterType} ${twoTypesOneId}`);
   const notes: string[] = [];
   const reached = input.reached ?? [];
-  // Edge targets resolve to a natural name across everything KNOWN — meta
-  // edges and traversed types alike — so a scoped describe never surfaces a
-  // raw internal id the full one would have named.
+  // The name an edge's target shows is looked up across everything KNOWN —
+  // meta edges and traversed types alike — so a scoped describe shows the
+  // name the full one would have.
   const allEntries = [...(input.allEntries ?? input.entries), ...reached];
   const metaEdgeTypeIds = new Set((input.allEntries ?? input.entries).map((e) => e.typeId));
 

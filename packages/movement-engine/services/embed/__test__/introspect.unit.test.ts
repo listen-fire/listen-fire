@@ -68,7 +68,8 @@ describe('introspectAdapter', () => {
     const listing = (second: object): Adapter => {
       const adapter = cron({}, [SCHEDULE]);
       const first = { typeId: 'tick', displayName: 'Tick', collectionName: 'Ticks', writable: false, readable: false, listenable: true };
-      return { ...adapter, listEntryPoints: async () => JSON.parse(JSON.stringify([first, { ...first, ...second }])) };
+      const answered: SchemaEntryPoint[] = JSON.parse(JSON.stringify([first, { ...first, ...second }]));
+      return { ...adapter, listEntryPoints: async () => answered };
     };
     await expect(introspectAdapter(listing({ displayName: 'Beat' }), MANIFEST)).rejects.toThrow(
       "cron lists two different types under the id 'tick' ('Tick' and 'Beat'): give each type its own id",
