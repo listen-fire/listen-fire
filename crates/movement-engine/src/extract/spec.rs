@@ -311,8 +311,8 @@ fn primitive(name: &str) -> Option<FieldType> {
 /// property of that name (writable wins: select options live there), an
 /// update's write shape counting as the root's. The written root is program
 /// text, read by the rule the check reads a borrowed type's hop by
-/// (`type_borrowed_by`): the name a type shows, a type only written to by
-/// its key, else a root collection's name for the record it holds.
+/// (`type_borrowed_by`): the name a type shows, else a root collection's
+/// name for the record it holds, else a type only written to.
 pub fn borrowable_field(schema: &InstanceSchema, root: &str, field: &str) -> Option<FieldType> {
     // The check refuses a root that stands for no one type; a run handed one
     // anyway finds no field.

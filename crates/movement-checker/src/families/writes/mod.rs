@@ -106,7 +106,7 @@ pub struct Landing {
 /// name as it alone.
 fn type_address(instance: &crate::types::position::InstanceRef, key: &str) -> Option<String> {
     let shown = crate::types::position::shown_name(&instance.schema, key);
-    let alone = crate::types::position::type_name_borrowed(&instance.schema, shown) == crate::types::position::TypeName::Stands(key.to_string());
+    let alone = crate::types::position::type_borrowed_by(&instance.schema, shown) == crate::types::position::TypeName::Stands(key.to_string());
     alone.then(|| format!("{}-[:{}]->", spell_name(&instance.name), spell_name(shown)))
 }
 

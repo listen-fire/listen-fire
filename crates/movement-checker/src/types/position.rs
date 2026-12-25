@@ -727,23 +727,25 @@ fn read_types(schema: &InstanceSchema) -> impl Iterator<Item = (&str, &str)> {
     unions.chain(named.map(|(key, _)| (key.as_str(), shown_name(schema, key))))
 }
 
-/// `type_name_in`, and each type only written to (a writable root or an
-/// update shape with no position): what a borrowed type may name. It shows
-/// the name its write shape carries, else its key.
-pub fn type_name_borrowed(schema: &InstanceSchema, name: &str) -> TypeName {
+/// `type_name_among` over each type only written to (a writable root or an
+/// update shape with no position), by the name its write shape carries, else
+/// its key.
+fn type_name_written_only(schema: &InstanceSchema, name: &str) -> TypeName {
     let shapes = schema.writable_roots.keys().chain(schema.update_shapes.iter().flat_map(|u| u.keys()));
-    let written_only = shapes.filter(|key| named_position(schema, key).is_none()).map(|key| (key.as_str(), shown_name(schema, key)));
-    type_name_among(name, &read_types(schema).chain(written_only).collect::<Vec<_>>())
+    let written_only: Vec<(&str, &str)> = shapes.filter(|key| named_position(schema, key).is_none()).map(|key| (key.as_str(), shown_name(schema, key))).collect();
+    type_name_among(name, &written_only)
 }
 
 /// The key of the type a borrowed type's one plain hop named `name` names:
-/// the type it stands for among every type the connection reads or only
-/// writes (`type_name_borrowed`), else what the root collection of that
-/// name holds, as a record type's hop reads it (`type_landed_by`). The check
-/// and the run read a borrowed type's hop by this one rule.
+/// what a record type's hop of that name names (`type_landed_by`: the type
+/// the name stands for, else what the root collection of that name holds),
+/// and only where that names nothing, a type only written to. So a name a
+/// read type and a type only written to both show is the read type's, as the
+/// record type's. The check and the run read a borrowed type's hop by this
+/// one rule.
 pub fn type_borrowed_by(schema: &InstanceSchema, name: &str) -> TypeName {
-    match type_name_borrowed(schema, name) {
-        TypeName::Unknown => schema.collections.get(name).map_or(TypeName::Unknown, |collection| TypeName::Stands(collection.target.clone())),
+    match type_landed_by(schema, name) {
+        TypeName::Unknown => type_name_written_only(schema, name),
         named => named,
     }
 }
