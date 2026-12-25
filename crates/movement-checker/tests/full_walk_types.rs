@@ -359,6 +359,26 @@ fn a_return_type_naming_an_adapter_is_refused_as_a_parameter_s_is() {
     }
 }
 
+/// The parser's refusal of `body`, which must not check at all.
+fn refused_to_parse(body: &str) -> String {
+    let source = format!("{PRELUDE}{body}");
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    check_source(&source, &two_bases(), options).map(|found| panic!("{source}: {found:#?}")).unwrap_err().message
+}
+
+/// The node an extraction names may borrow a field's type through one hop;
+/// a walk of more hops is refused by the parser, and one that names no type
+/// by the checker.
+#[test]
+fn an_extracted_node_s_field_type_through_a_walk_that_lands_nowhere_is_refused() {
+    let extracting = |borrowed: &str| format!("node Found {{\n  Got: <{borrowed}>\n}}\nfunction main(d: <{OPS}>) {{\n  return extractOne([d.Amount], Found)?.Got\n}}\n");
+    let two_hops = refused_to_parse(&extracting("pipeline-[:Bases]->-[:Deals]->.Stage"));
+    assert!(two_hops.starts_with("A borrowed type names a FIELD"), "{two_hops}");
+    let one_hop = checked(&extracting("pipeline-[:Nope]->.Stage"));
+    assert_eq!(codes(&one_hop), ["MOV_BORROW_UNKNOWN_ROOT"], "{one_hop:#?}");
+    assert!(one_hop[0].message.starts_with("'pipeline' has no 'Nope' to borrow from"), "{}", one_hop[0].message);
+}
+
 /// One code per diagnostic, sorted, so two lists compare as multisets: a
 /// refusal reported twice is not the refusal reported once.
 fn sorted_codes(found: &[Diagnostic]) -> Vec<String> {
