@@ -617,6 +617,24 @@ describe('writes and deletes off a traversed record', () => {
       expect(flat(rust)).toContain('record "attio" 7');
     });
 
+    it('links a walked record to a written one, its lock by the numbers', async () => {
+      const { rust } = await onRust({
+        body: [
+          '  p = write crm-[:people]-> { name: msg.`subject`, email: msg.`text` }',
+          '  crm-[c:companies]-> {',
+          '    link p -[:company]-> c',
+          '  }',
+        ].join('\n'),
+        crm: { numeric: true, companies: [{ id: 7 as unknown as string, fields: { name: 'Acme' } }] },
+      });
+      expect(flat(rust)).toEqual(['edge "attio" 101 "company" 7']);
+      expect(rust.result?.writes[1]).toMatchObject({
+        kind: 'link',
+        link: { edgeName: 'company', toRecordType: 'company', toExternalId: 7 },
+        provenance: { from: [{ kind: 'write', write: 0 }], to: [] },
+      });
+    });
+
     it('a delete, a link and an unlink of numeric ids lock by the numbers', async () => {
       const { rust } = await onRust({
         body: [
