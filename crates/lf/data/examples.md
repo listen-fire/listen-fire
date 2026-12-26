@@ -654,6 +654,20 @@ hex   = Number.toBaseText(255, 16) ?? ""
 
 A function that has no answer for some numbers (a power past the largest number, the square root of a negative) answers absent, so give it a fallback with `??`.
 
+### read-a-url
+
+Read a URL's parts, its query, or encode a text for a link
+search: url uri parse parts query string host path port scheme fragment origin percent encode decode escape link resolve relative query parameters
+
+```body
+parts = Url.parse(m.Body) ?? { path: "" }
+page  = Url.merge("https://acme.com/docs/", "../team") ?? ""
+tags  = Url.parseQuery(parts.query ?? "") ?? []
+found = Url.toText({ scheme: "https", host: "acme.com", path: "/search", query: Url.queryToText([["q", m.Subject]]) })
+```
+
+A text that is no URL answers absent, so give it a fallback with `??`; `Url.percentEncode` and `Url.percentDecode` write and read one value of a link.
+
 ### map-and-filter
 
 Transform or filter a list

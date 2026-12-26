@@ -320,5 +320,27 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 }
 `,
     },
+    {
+      construct: 'the URL functions from Gleam: Url.parse/toText/origin/merge/pathSegments/parseQuery/queryToText/percentEncode/percentDecode',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/resend\` using mail
+crm   = connect \`@lf/attio\` using acme
+
+function \`Intake\`(m: <inbox-[:Emails]->>) {
+  parts  = Url.parse(m.Subject) ?? { path: "" }
+  query  = Url.parseQuery(parts.query ?? "") ?? []
+  page   = Url.merge("https://acme.com/a/b", parts.path) ?? ""
+  site   = Url.origin(page) ?? ""
+  target = Url.toText({ scheme: "https", host: "acme.com", path: "/q", query: Url.queryToText(query) })
+  encoded = Url.percentEncode(m.Subject)
+  write crm-[:Companies]-> {
+    unique by (\`Name\`)
+    Name:        "\${site} \${target} \${Url.percentDecode(encoded) ?? ""}"
+    \`Team Size\`: count(Url.pathSegments(parts.path)) + count(query) + (parts.port ?? 0)
+  }
+}
+`,
+    },
   ],
 };

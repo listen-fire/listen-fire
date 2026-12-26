@@ -765,6 +765,61 @@ host  = Url.host("https://WWW.Acme.com:8080/deals/1")   # "www.acme.com"
 host2 = Url.host("acme.com")                             # "acme.com" — no scheme needed
 ```
 
+The other Url functions read a URL by RFC 3986, not as `Url.host` does: nothing is lower cased or added, and an address with no scheme (`acme.com`) is a path.
+
+### Url.parse
+
+`Url.parse(text)` → `{ scheme, userinfo, host, port, path, query, fragment } | absent` — the URL's seven parts, each absent where the URL has none, `port` a number and `path` always text. Absent for text that is no URL (a space, a broken percent escape, a port past the largest number).
+
+```
+parts = Url.parse("https://acme.com:8080/a?b=c#d") ?? { path: "" }
+port  = parts.port ?? 443
+```
+
+### Url.toText
+
+`Url.toText(parts)` → `text` — the parts `Url.parse` answers, written as text, a part left out where it is absent. A path with a host before it starts with a slash. A part of the wrong type fails the run.
+
+```
+link = Url.toText({ scheme: "https", host: "acme.com", path: "/deals", query: "id=7" })   # "https://acme.com/deals?id=7"
+```
+
+### Url.origin
+
+`Url.origin(text)` → `text | absent` — the scheme, host and port of an `http` or `https` URL, lower cased, without the scheme's own port. Absent for any other scheme and for a URL with no host.
+
+### Url.merge
+
+`Url.merge(base, relative)` → `text | absent` — `relative` resolved against `base` as RFC 3986 says (`..` and `.` resolved, a trailing slash kept). Absent when `base` has no scheme and host, or either is no URL.
+
+```
+next = Url.merge("https://acme.com/a/b", "../c") ?? ""   # "https://acme.com/c"
+```
+
+### Url.pathSegments
+
+`Url.pathSegments(path)` → `text[]` — the segments of a path, `.` and `..` resolved and empty segments dropped, each as written (still percent encoded).
+
+### Url.parseQuery
+
+`Url.parseQuery(query)` → `[text, text][] | absent` — each `key=value` of a query as a pair, both percent decoded and a `+` read as a space. A key with no `=` has the value `""`. Absent for a broken escape.
+
+```
+pairs = Url.parseQuery("a=1&b=x%20y") ?? []   # [["a", "1"], ["b", "x y"]]
+```
+
+### Url.queryToText
+
+`Url.queryToText(pairs)` → `text` — pairs of a key and a value written as a query, each percent encoded. `[]` is the empty text.
+
+### Url.percentEncode
+
+`Url.percentEncode(text)` → `text` — every character but letters, digits and `-._~` written as the percent escapes of its UTF-8 bytes. It writes `!'()*` too, which JavaScript's `encodeURIComponent` leaves.
+
+### Url.percentDecode
+
+`Url.percentDecode(text)` → `text | absent` — the text a percent encoding stands for. A `+` stays a plus. Absent for a broken escape and for bytes that are no text.
+
 ## List
 
 ### List.includes
