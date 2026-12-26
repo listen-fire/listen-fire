@@ -55,8 +55,9 @@ pub struct TypeRef {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hops_raw: Option<String>,
     /// A field's type borrowed by path, `<crm-[:Company]->.Stage>` or off a
-    /// walk, `<crm-[b:Bases WHERE b.Name == "Ops"]->-[:Deals]->.Amount>`:
-    /// the field read off the records the address lands on. Only a typed
+    /// walk, `<crm-[b:Bases WHERE b.Name == "Ops"]->-[:Deals]->.Amount>`,
+    /// or off a record type a name is, with no hop (`<Ops.Name>`): the
+    /// field read off the records the address lands on. Only a typed
     /// variable's and a named type's type is written so.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub field: Option<BorrowedField>,
