@@ -220,6 +220,37 @@ test('a text that may be absent passes through the URL built ins that read a tex
   refused(12);
 });
 
+const NOT_PAIRS = `${HEADER}function notPairs(run: <manual-[:Invocations]->>) {
+  a = Url.queryToText("a=1")
+  b = Url.queryToText(5)
+  c = Url.queryToText(["a", "1"])
+  d = List.unzip("ab")
+  e = List.transpose(["a", "b"])
+  f = List.keyFind(7, "a")
+  g = Url.queryToText([["a", "1"]])
+  h = List.unzip([[1, "a"], [2, "b"]])
+  i = List.keyFind([["a", 1]], "a")
+  return g
+}
+
+listen to manual-[:Invocations]-> fire notPairs
+`;
+
+test('a text, a number or a flat list handed where a list of pairs or of lists is asked is refused at check, naming both', () => {
+  const dir = dealsProject(NOT_PAIRS);
+  const checked = lf(dir, 'check');
+  assert.equal(checked.code, 1, checked.out);
+  const said = (line: number, message: string) =>
+    assert.ok(new RegExp(`urls\\.mvt:${line}:[^\\n]*MOV_BUILTIN_ARG_TYPE`).test(checked.out) && checked.out.includes(message), `${line}: ${message}\n${checked.out}`);
+  said(4, 'takes a list of lists or of pairs, and this is text');
+  said(5, 'takes a list of lists or of pairs, and this is number');
+  said(6, "Url.queryToText's 'pairs' takes a list of lists or of pairs, and this is text[]");
+  said(7, 'takes a list of lists or of pairs, and this is text');
+  said(8, "List.transpose's 'lists' takes a list of lists or of pairs, and this is text[]");
+  said(9, 'takes a list of lists or of pairs, and this is number');
+  for (const line of [10, 11, 12]) assert.ok(!new RegExp(`urls\\.mvt:${line}:`).test(checked.out), `${line}\n${checked.out}`);
+});
+
 const WRONG = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {
   t = "a b"
   a = Url.percent_encode(t)

@@ -108,6 +108,37 @@ fn a_value_of_another_type_is_refused() {
     assert_eq!(codes("  v = Url.merge(t, n)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
 }
 
+/// A list of pairs or of lists is a parameter type like any other: one value,
+/// or a list whose members are not lists, is refused where it is asked,
+/// naming both. The rule is the parameter's, so every function that takes one
+/// holds to it.
+#[test]
+fn a_value_that_is_no_list_of_pairs_is_refused_where_one_is_asked() {
+    let refused = |body: &str, given: &str| {
+        let said = told(body);
+        assert_eq!(said.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_BUILTIN_ARG_TYPE"], "{body}: {said:?}");
+        assert!(said[0].message.contains(&format!("takes a list of lists or of pairs, and this is {given}")), "{body}: {said:?}");
+    };
+    refused("  v = Url.queryToText(t)", "text");
+    refused("  v = Url.queryToText(n)", "number");
+    refused("  v = Url.queryToText(ys)", "text[]");
+    refused("  v = Url.queryToText([\"a\", \"1\"])", "text[]");
+    refused("  v = List.unzip(t)", "text");
+    refused("  v = List.transpose(ys)", "text[]");
+    refused("  v = List.keyFind(n, \"a\")", "number");
+    refused("  v = List.flat(ys)", "text[]");
+    for taken in [
+        "  v = Url.queryToText([[\"a\", \"1\"]])",
+        "  v = Url.queryToText([])",
+        "  v = Url.queryToText(Url.parseQuery(t) ?? [])",
+        "  v = List.unzip([[1, \"a\"], [2, \"b\"]])",
+        "  v = List.keyFind([[\"a\", 1]], \"a\")",
+        "  v = List.transpose([ys, ys])",
+    ] {
+        assert_eq!(codes(taken), Vec::<String>::new(), "{taken}");
+    }
+}
+
 #[test]
 fn a_word_of_another_language_names_the_built_in() {
     let said = messages("  v = encodeURIComponent(t)");

@@ -138,9 +138,10 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
         }
         // A dict is read for its keys and values, whose shapes it carries: it
         // is checked as a dict, not as one plain value. A list whose members
-        // are never read is checked as a list, whatever its members are.
+        // are never read is checked as a list, whatever its members are, and
+        // a list of lists or of pairs as a list whose members are lists.
         let read_whole = reads_as_value(param.ty);
-        if !read_whole && !matches!(param.ty, ParamType::Dict | ParamType::AnyList) {
+        if !read_whole && !matches!(param.ty, ParamType::Dict | ParamType::AnyList | ParamType::Nested) {
             continue;
         }
         if let Some(expr) = exprs.get(index)

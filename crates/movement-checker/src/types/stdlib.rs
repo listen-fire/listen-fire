@@ -655,11 +655,24 @@ pub fn param_accepts(param: ParamType, ty: &Ty) -> bool {
         Ty::Date => matches!(param, T::Scalar | T::Date),
         Ty::Datetime => matches!(param, T::Scalar | T::Datetime),
         Ty::File => param == T::File,
+        Ty::List { of, .. } if param == T::Nested => is_a_list(of),
+        Ty::Tuple { of, rest } if param == T::Nested => of.iter().flatten().all(is_a_list) && rest.as_ref().and_then(|rest| rest.of.as_deref()).is_none_or(is_a_list),
         // A list of numbers is a list here: its members are the member rule's
         // (families::calls `check_member_type`).
-        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::AnyList | T::Nested | T::Numbers | T::Dates | T::Datetimes | T::Texts),
+        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::AnyList | T::Numbers | T::Dates | T::Datetimes | T::Texts),
         Ty::Dict { .. } => param == T::Dict,
         Ty::Json | Ty::Record(_) | Ty::HeldRecord(_) => false,
+    }
+}
+
+/// Whether a member of a list handed where a list of lists or of pairs is
+/// asked is one. A member that may be absent is taken, as `List.flat` skips one.
+fn is_a_list(member: &Ty) -> bool {
+    match member {
+        Ty::List { .. } | Ty::Tuple { .. } | Ty::Absent | Ty::Never => true,
+        Ty::MaybeAbsent(of) | Ty::Branded { of, .. } => is_a_list(of),
+        Ty::Union(members) => members.iter().all(is_a_list),
+        _ => false,
     }
 }
 
