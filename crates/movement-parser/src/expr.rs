@@ -627,6 +627,11 @@ impl<'a> ExpressionParser<'a> {
                     }
                 }
                 let value = p.parse_where()?;
+                if matches!(&value, MExpr::Path { hops, .. } if !hops.is_empty()) && p.peek_is_punct("{")? {
+                    let tok = p.peek()?;
+                    let message = "Expected ')' to close the arguments, got '{': a walk with a block is a statement, not a value a call takes. Bind the walk first — `names = … { return … }` — then pass the name.";
+                    return p.unexpected(&tok, message.to_string());
+                }
                 args.push(CallArg { name, value });
                 if p.peek_is_punct(",")? {
                     p.advance()?;
@@ -1906,6 +1911,8 @@ mod tests {
     fn messages_name_what_was_found() {
         assert_eq!(error(""), ("Unexpected end of input".into(), 0));
         assert_eq!(error("f(a"), ("Expected ')' to close the arguments, got end of input".into(), 3));
+        assert!(error("first(c-[p:Peers]-> { return p.Name })").0.ends_with("Bind the walk first — `names = … { return … }` — then pass the name."));
+        assert_eq!(error("f(a {"), ("Expected ')' to close the arguments, got '{'".into(), 4));
         assert_eq!(error("a b"), ("Unexpected 'b'".into(), 2));
         assert_eq!(error("(a]"), ("Expected ')' to close '(', got ']'".into(), 2));
         assert_eq!(error("...a"), ("'...' splices a list's members into a list literal — it is written only inside '[ … ]'".into(), 0));
