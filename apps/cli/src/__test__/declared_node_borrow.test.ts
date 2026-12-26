@@ -181,6 +181,59 @@ test('listen-fire run: an extraction field typed <Ops.Kind> writes an answer amo
   assert.ok(`${refused.out}\n${shown}`.includes('Line'), `${refused.out}\n${shown}`);
 });
 
+const NESTED_TESTS = `crm = connect #acme_crm using acme
+
+node N {
+  node M {
+    Name: <text>
+  }
+}
+
+node Q {
+  node M {
+    Other: <text>
+  }
+}
+
+function tested(company: <crm-[:Company]->>) {
+  n = graph<N> { M: { Name: "fits" } }
+  n-[m:M]-> {
+    if (m is <N-[:M]->>) {
+      write crm-[:Company]-> { Name: "built N's M: \${m.Name}" }
+    }
+  }
+  q = graph<Q> { M: { Other: "misfit" } }
+  q-[m:M]-> {
+    if (m is <N-[:M]->>) {
+      write crm-[:Company]-> { Name: "built Q's M" }
+    }
+  }
+  if (company is <N-[:M]->>) {
+    write crm-[:Company]-> { Name: "a company is N's M" }
+  }
+  if (company is <Q-[:M]->>) {
+    write crm-[:Company]-> { Name: "a company is Q's M" }
+  }
+}
+
+listen to crm-[:Company]-> fire tested
+`;
+
+test('listen-fire run: x is <N-[:M]->> runs its arm for a value that is N\'s nested M, built or a system\'s record, and not for one that is not', () => {
+  const dir = project();
+  rmSync(join(dir, 'movements/companies.mvt'));
+  writeFileSync(join(dir, 'movements/nested.mvt'), NESTED_TESTS);
+  const check = lf(dir, 'check');
+  assert.equal(check.code, 0, check.out);
+  const ran = lf(dir, 'run', '--event', 'events/company_created.json');
+  assert.equal(ran.code, 0, `${ran.out}\n${lastRun(dir)}`);
+  const written = companies(dir);
+  assert.ok(written.includes('built N\'s M: fits'), `${written.join(', ')}\n${lastRun(dir)}`);
+  assert.ok(written.includes('a company is N\'s M'), `${written.join(', ')}\n${lastRun(dir)}`);
+  assert.ok(!written.includes('built Q\'s M'), written.join(', '));
+  assert.ok(!written.includes('a company is Q\'s M'), written.join(', '));
+});
+
 const PAYMENTS = `import { acme_crm, webhook } from adapters
 import { acme, FormsHook } from credentials
 
