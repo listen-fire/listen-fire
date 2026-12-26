@@ -110,7 +110,32 @@
     },
     {
       "namespace": "LIST",
-      "functions": [{ "name": "DISTINCT", "params": ["list"] }]
+      "functions": [
+        { "name": "DISTINCT", "params": ["list"] },
+        { "name": "TAKE", "params": ["list", "count"] },
+        { "name": "DROP", "params": ["list", "count"] },
+        { "name": "REST", "params": ["list"] },
+        { "name": "REVERSE", "params": ["list"] },
+        { "name": "SPLIT", "params": ["list", "at"] },
+        { "name": "ZIP", "params": ["a", "b"] },
+        { "name": "STRICT_ZIP", "params": ["a", "b"] },
+        { "name": "UNZIP", "params": ["pairs"] },
+        { "name": "TRANSPOSE", "params": ["lists"] },
+        { "name": "INTERLEAVE", "params": ["lists"] },
+        { "name": "INTERSPERSE", "params": ["list", "between"] },
+        { "name": "WINDOW", "params": ["list", "size"] },
+        { "name": "WINDOW_BY2", "params": ["list"] },
+        { "name": "SIZED_CHUNK", "params": ["list", "size"] },
+        { "name": "REPEAT", "params": ["value", "times"] },
+        { "name": "COMBINATIONS", "params": ["list", "size"] },
+        { "name": "COMBINATION_PAIRS", "params": ["list"] },
+        { "name": "PERMUTATIONS", "params": ["list"] },
+        { "name": "FLATTEN", "params": ["lists"] },
+        { "name": "KEY_FIND", "params": ["pairs", "key"] },
+        { "name": "KEY_FILTER", "params": ["pairs", "key"] },
+        { "name": "KEY_POP", "params": ["pairs", "key"] },
+        { "name": "KEY_SET", "params": ["pairs", "key", "value"] }
+      ]
     },
     {
       "namespace": "DICT",
