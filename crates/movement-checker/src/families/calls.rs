@@ -1718,7 +1718,11 @@ impl Checker<'_> {
                             // it for a function inside the read's chain, so nothing else would refuse it.
                             _ => {
                                 let key = &property.text;
-                                let form = self.method_as_function(object, (key, args), at_, scope).map(|form| format!(", here `{form}`")).unwrap_or_default();
+                                let form = match self.method_as_function(object, (key, args), at_, scope) {
+                                    Some(MethodForm::Written(form)) => format!(", here `{form}`"),
+                                    Some(MethodForm::Several(forms)) => format!(" ({})", several_forms_sentence(&forms)),
+                                    None => String::new(),
+                                };
                                 self.report(
                                     codes::FUNCTION_UNKNOWN,
                                     format!("'….{key}(…)' calls '{key}' on what a read gives, and there are no methods: a dot on a record or a walk reads a field. A function is called by its name, with the value as an argument{form}"),
@@ -1801,7 +1805,8 @@ impl Checker<'_> {
             return;
         }
         let function = match self.method_as_function(object_tree, (key, args), at_, scope) {
-            Some(form) => format!("Call a function by name ('{form}')"),
+            Some(MethodForm::Written(form)) => format!("Call a function by name ('{form}')"),
+            Some(MethodForm::Several(forms)) => format!("Call a function by name ({})", several_forms_sentence(&forms)),
             None => "Call a function by name".to_string(),
         };
         self.report(
@@ -1813,11 +1818,14 @@ impl Checker<'_> {
 
     /// A method shaped call (`n.Title.lower("a")`) written as the function
     /// call it was meant as (`Text.lower(n.Title)`), from the program's own
-    /// text: only where the vocabulary table holds exactly one function of
-    /// that name, the call gives it no more arguments than it takes after the
-    /// value, and the value's type is one its first parameter takes and is never absent. Where
-    /// the form could not check clean there is none to offer.
-    fn method_as_function(&self, object: &MExpr, call: (&str, &[movement_parser::tree::CallArg]), at_: TreeAt, scope: ScopeId) -> Option<String> {
+    /// text. A member that lives in more than one namespace (`split` is in
+    /// `Text` and in `List`) takes the namespace of the value's type: the one
+    /// whose first parameter takes it. Where that type is not known, or two
+    /// namespaces take it, no one is picked: each is named. Only where the
+    /// call gives the function no more arguments than it takes after the
+    /// value, and the value is never absent. Where the form could not check
+    /// clean there is none to offer.
+    fn method_as_function(&self, object: &MExpr, call: (&str, &[movement_parser::tree::CallArg]), at_: TreeAt, scope: ScopeId) -> Option<MethodForm> {
         let (key, args) = call;
         let TreeAt::Slot(slot) = at_ else { return None };
         if args.iter().any(|a| a.name.is_some()) {
@@ -1830,35 +1838,53 @@ impl Checker<'_> {
             .collect();
         forms.sort_unstable();
         forms.dedup();
-        let [(form, canonical)] = forms[..] else { return None };
-        let builtin = crate::types::stdlib::builtin_under(canonical)?;
-        let first = builtin.params.first()?;
         let given = args.len() + 1;
-        let (min, max) = builtin_arity(builtin);
-        if given < min || max.is_some_and(|max| given > max) {
+        let fitting: Vec<(&'static str, &'static Builtin)> = forms
+            .iter()
+            .filter_map(|(form, canonical)| {
+                let builtin = crate::types::stdlib::builtin_under(canonical)?;
+                builtin.params.first()?;
+                let (min, max) = builtin_arity(builtin);
+                (given >= min && max.is_none_or(|max| given <= max)).then_some((*form, builtin))
+            })
+            .collect();
+        if fitting.is_empty() {
             return None;
         }
         let lowered = movement_parser::lowering::lower_expression(object, &slot.raw).ok()?;
         let ty = {
             let env = self.typing_env(scope);
             let mut typing = Typing::new(&env, slot.span);
-            let ty = typing.infer(&lowered)?;
+            let ty = typing.infer(&lowered);
             // A read the value itself draws a refusal for (a walk off a record that may be absent) is no value to hand over yet.
             if !typing.diagnostics.is_empty() {
                 return None;
             }
-            ty
+            // A `json` value says nothing of what it holds, as an unknown one does.
+            ty.filter(|ty| !matches!(strip_absent(ty), Ty::Json))
         };
-        if !param_accepts(first.ty, &ty) || crate::types::field::is_maybe_absent(Some(&ty)) {
-            return None;
+        let taking: Vec<&'static str> = match &ty {
+            Some(ty) => {
+                if crate::types::field::is_maybe_absent(Some(ty)) {
+                    return None;
+                }
+                fitting.iter().filter(|(_, builtin)| builtin.params.first().is_some_and(|first| param_accepts(first.ty, ty))).map(|(form, _)| *form).collect()
+            }
+            None => fitting.iter().map(|(form, _)| *form).collect(),
+        };
+        match (taking[..].first(), taking.len(), ty.is_some()) {
+            (Some(form), 1, true) => {
+                let units: Vec<u16> = self.written_text(slot).encode_utf16().collect();
+                let text = |at: At| units.get(at.start..at.end).map(String::from_utf16_lossy);
+                let mut given = vec![text(object.at())?];
+                for arg in args {
+                    given.push(text(arg.value.at())?);
+                }
+                Some(MethodForm::Written(format!("{form}({})", given.join(", "))))
+            }
+            (_, 0 | 1, _) => None,
+            _ => Some(MethodForm::Several(taking)),
         }
-        let units: Vec<u16> = self.written_text(slot).encode_utf16().collect();
-        let text = |at: At| units.get(at.start..at.end).map(String::from_utf16_lossy);
-        let mut given = vec![text(object.at())?];
-        for arg in args {
-            given.push(text(arg.value.at())?);
-        }
-        Some(format!("{form}({})", given.join(", ")))
     }
 
     /// `checkCallInExpression`.
@@ -1976,6 +2002,20 @@ impl Checker<'_> {
             }
         })
     }
+}
+
+/// What the method message offers for a call shaped as a method.
+enum MethodForm {
+    /// The call as the function it was meant as.
+    Written(String),
+    /// The type of the value does not tell which namespace's function was
+    /// meant: each function that could be, as `Text.split`.
+    Several(Vec<&'static str>),
+}
+
+fn several_forms_sentence(forms: &[&str]) -> String {
+    let named: Vec<String> = forms.iter().map(|form| format!("`{form}`")).collect();
+    format!("'{}' is in more than one place, {}: write the one that takes this value", forms.first().and_then(|form| form.rsplit('.').next()).unwrap_or_default(), named.join(" and "))
 }
 
 /// Whether a plain call named `written` runs one of the functions the

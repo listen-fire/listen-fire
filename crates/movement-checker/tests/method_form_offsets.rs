@@ -12,7 +12,7 @@ use places::{Diagnostic, check_source, options};
 
 const WORLD: &str = include_str!("fixtures/list_world.json");
 
-const BEFORE: &str = "import { world } from adapters\ngame = connect world\nfunction m(monster: <game-[:Monster]->>, flag: <boolean>) {\n  ys = Text.split(\"a,b\", \",\")\n";
+const BEFORE: &str = "import { world } from adapters\ngame = connect world\nfunction m(monster: <game-[:Monster]->>, note: <game-[:Note]->>, flag: <boolean>) {\n  ys = Text.split(\"a,b\", \",\")\n";
 
 fn source(body: &str) -> String {
     format!("{BEFORE}{body}\n  return 1\n}}\n")
@@ -69,6 +69,27 @@ fn a_form_printed_for_a_call_in_each_place_is_the_call_as_written() {
     // The call first, the multi byte character after it.
     row("  x = Text.concat(monster.Name.upper(), \"é🙂\")", "monster.Name.upper()", Some("Text.upper(monster.Name)"));
     row("  write game-[:notes]-> {\n    Title: \"t\",\n    Kind: monster.Name.upper()\n  }", "monster.Name.upper()", Some("Text.upper(monster.Name)"));
+}
+
+/// A member in more than one namespace (`split` is in `Text` and in `List`)
+/// takes the namespace of the type the call is made on.
+#[test]
+fn a_member_in_two_namespaces_prints_the_form_of_the_receivers_type() {
+    row("  zs = note.Tags.split(1)", "note.Tags.split(1)", Some("List.split(note.Tags, 1)"));
+    row("  zs = monster.Name.split(\",\")", "monster.Name.split(\",\")", Some("Text.split(monster.Name, \",\")"));
+}
+
+/// Where the type of the receiver is not known, no one namespace is picked:
+/// the message names each that has the member.
+#[test]
+fn a_member_in_two_namespaces_on_a_receiver_of_no_known_type_names_each_namespace() {
+    let found = told(&source("  zs = note.Data.split(1)"));
+    let found: Vec<Diagnostic> = found.into_iter().filter(|d| d.code != "MOV_BUILTIN_ARG_TYPE").collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].code, "MOV_FUNCTION_UNKNOWN");
+    let message = &found[0].message;
+    assert!(message.contains("`Text.split`") && message.contains("`List.split`"), "{message}");
+    assert_eq!(printed(message), None, "{message}");
 }
 
 /// In a closure body and a WHERE.
