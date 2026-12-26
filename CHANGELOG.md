@@ -20,6 +20,11 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+### Added
+
+- The number functions of Gleam's standard library: `Number.power`, `Number.max`, `Number.min`, `Number.modulo`, `Number.truncate`, `Number.squareRoot`, `Number.exponential`, `Number.logarithm`, `Number.product`, `Number.looselyEquals`, `Number.toBaseText`, `Number.baseParse`, `Number.bitwiseAnd`, `Number.bitwiseOr`, `Number.bitwiseExclusiveOr`, `Number.bitwiseNot`, `Number.bitwiseShiftLeft` and `Number.bitwiseShiftRight`. Where Gleam answers an error, the function answers absent and its type says so (`Number.squareRoot(-4)` is absent, typed `number | null`). The handbook's built ins chapter has each one. A program that uses one is refused by an older 0.18 patch with "`Number` has no member …".
+- A function written as another language writes it is answered with the built in that does its job: `Number.pow(2, 8)` says to raise a number to a power with `Number.power(base, exponent)`, `2 ** 8` and `^` say the same, `&`, `|`, `~`, `<<` and `>>` name the bitwise functions, `Number.square_root` and `Text.power` name `Number.squareRoot(x)` and `Number.power(base, exponent)`, and a bare `pow(2, 8)` names `Number.power` too. `Number.max(xs)` names `Number.largest(list)`, and `Number.largest(a, b)` names `Number.max(a, b)`. `Math.max(1, 2)` still checks clean, as it did, and its run now fails naming `Number.max(a, b)` and `Number.largest(list)`.
+
 ## [0.18.2] - 2026-12-26
 
 A patch of the 0.18 key. It keys each record type by its module's id, lets a type be written by the walk that reaches it, and runs type tests 0.18.1 answered no to. **Which pins it reads:** `0.18.x`, as 0.18.1 did. It drops no pins. It holds 17 narrow breaks, shipped in a patch while few programs use the language; each is marked "Narrow break" under Added or Changed with who it affects and what to do. **Programs that checked clean on 0.18.1 are refused now**, as each narrow break says. Five new codes refuse: `MOV_TYPE_NAME_AMBIGUOUS`, `MOV_TYPE_WHERE_NOT_LITERAL`, `MOV_IS_WALK_WHERE_UNDECIDED`, `MOV_FILE_STATEMENT_NEVER_RUNS` and `MOV_LINK_END_NOT_RECORD`. Two new warnings, `MOV_IS_WHERE_MATCHES` and `MOV_IS_UNION_MATCHES`, name each type test whose arm now runs.
