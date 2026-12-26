@@ -19,7 +19,7 @@ function `Intake`(m: <inbox-[:Emails]->>) {
 function `Rewire`(m: <inbox-[:Emails]->>) {
   a = write crm-[:Companies]-> { Name: m.Subject }
   b = write crm-[:People]-> { Name: m.From }
-  unlink a -[:employs]-> b
+  unlink b -[:Company]-> a
   stale = write crm-[:Companies]-> { Name: m.Subject }
   delete stale
 }

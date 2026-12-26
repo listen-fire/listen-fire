@@ -290,7 +290,7 @@ crm   = connect \`@lf/attio\` using acme
 function \`Intake\`(m: <inbox-[:Emails]->>) {
   a = write crm-[:Companies]-> { Name: m.Subject }
   b = write crm-[:People]-> { Name: m.From }
-  link a -[:employs]-> b
+  link b -[:Company]-> a
 }
 `,
     },
@@ -457,7 +457,7 @@ crm   = connect \`@lf/attio\` using acme
 function \`Intake\`(m: <inbox-[:Emails]->>) {
   a = write crm-[:Companies]-> { Name: m.Subject }
   b = write crm-[:People]-> { Name: m.From }
-  unlink a -[:employs]-> b
+  unlink b -[:Company]-> a
 }
 `,
     },

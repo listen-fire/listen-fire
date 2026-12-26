@@ -142,7 +142,7 @@
   {
     "chapter": "writes",
     "construct": "bare-handle link statements between written handles",
-    "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  a = write crm-[:Companies]-> { Name: m.Subject }\n  b = write crm-[:People]-> { Name: m.From }\n  link a -[:employs]-> b\n}\n"
+    "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  a = write crm-[:Companies]-> { Name: m.Subject }\n  b = write crm-[:People]-> { Name: m.From }\n  link b -[:Company]-> a\n}\n"
   },
   {
     "chapter": "writes",
@@ -187,7 +187,7 @@
   {
     "chapter": "writes",
     "construct": "unlink statements between written handles",
-    "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  a = write crm-[:Companies]-> { Name: m.Subject }\n  b = write crm-[:People]-> { Name: m.From }\n  unlink a -[:employs]-> b\n}\n"
+    "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  a = write crm-[:Companies]-> { Name: m.Subject }\n  b = write crm-[:People]-> { Name: m.From }\n  unlink b -[:Company]-> a\n}\n"
   },
   {
     "chapter": "writes",

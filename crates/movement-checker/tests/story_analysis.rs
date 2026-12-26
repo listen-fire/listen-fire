@@ -165,8 +165,8 @@ fn link_unlink_delete_and_refresh_record_their_subjects() {
     assert_eq!(link["to"], json!({ "kind": "handle", "name": "employer" }));
     assert_eq!(link["scope"], scope_of(&a, 11));
     let unlink = on_line(&a, "unlink", 22);
-    assert_eq!((unlink["from"].as_str(), unlink["edge"].as_str()), (Some("a"), Some("employs")));
-    assert_eq!(unlink["to"], json!({ "kind": "handle", "name": "b" }));
+    assert_eq!((unlink["from"].as_str(), unlink["edge"].as_str()), (Some("b"), Some("Company")));
+    assert_eq!(unlink["to"], json!({ "kind": "handle", "name": "a" }));
     assert_eq!(on_line(&a, "delete", 24)["subject"], "stale");
     let until = analysis("until");
     let refresh = on_line(&until, "refresh", 15);
