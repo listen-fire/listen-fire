@@ -131,9 +131,9 @@ pub fn apply_flat(id: &str, args: &[Js]) -> Result<Js, EvalError> {
             let separator = arg(args, 1);
             let separator = if separator.is_nullish() { ",".to_string() } else { separator.to_js_string() };
             let text = a.to_js_string();
-            // `split("")` parts the text into its characters, an emoji whole.
+            // `split("")` parts the text into what a person sees as its characters, a flag whole.
             let parts: Vec<String> = if separator.is_empty() {
-                crate::js_string::split_chars(&text)
+                text_builtins::graphemes(&text).into_iter().map(String::from).collect()
             } else {
                 text.split(separator.as_str()).map(String::from).collect()
             };

@@ -1,8 +1,8 @@
 //! `CHUNKS` held to its frozen answers (tests/frozen/chunks.jsonl; see
 //! frozen/mod.rs): the refusal sentence for options a run cannot cut by,
-//! else the pieces and, in the entities mode, the estimate of each. Version
-//! 5 counts characters, where JavaScript counted UTF-16 units, so the size
-//! mode cuts an emoji whole. The entities mode reads this engine's own letter
+//! else the pieces and, in the entities mode, the estimate of each. It
+//! counts characters as a person sees them, where JavaScript counted UTF-16
+//! units, so the size mode cuts an emoji or a flag whole. The entities mode reads this engine's own letter
 //! tables (README "Known divergences"), so its cases are ASCII text.
 
 use movement_engine::chunks::{self, Spec};
@@ -19,7 +19,7 @@ fn chunks_cut_and_estimate_as_they_were_frozen() {
     let answered: Vec<_> = cases
         .iter()
         .map(|case| {
-            let text: Vec<char> = case["text"].as_str().unwrap().chars().collect();
+            let text = chunks::characters(case["text"].as_str().unwrap());
             let option = |key: &str| case["options"].get(key).map_or(Js::Undefined, js_of_json);
             let drop = ["error", "pieces", "estimates"];
             let spec = match chunks::read_spec(&option("size"), &option("entities"), &option("overlap")) {
@@ -30,11 +30,11 @@ fn chunks_cut_and_estimate_as_they_were_frozen() {
                 }
             };
             cut += 1;
-            let pieces: Vec<&[char]> = chunks::chunk(&text, spec).into_iter().map(|range| &text[range]).collect();
-            let mut answer = vec![("pieces", json!(pieces.iter().map(|p| p.iter().collect::<String>()).collect::<Vec<_>>()))];
+            let pieces: Vec<&[&str]> = chunks::chunk(&text, spec).into_iter().map(|range| &text[range]).collect();
+            let mut answer = vec![("pieces", json!(pieces.iter().map(|p| p.concat()).collect::<Vec<_>>()))];
             if let Spec::Entities { .. } = spec {
                 by_entities += 1;
-                answer.push(("estimates", json!(pieces.iter().map(|p| chunks::entities(p)).collect::<Vec<_>>())));
+                answer.push(("estimates", json!(pieces.iter().map(|p| chunks::entities(&p.concat().chars().collect::<Vec<_>>())).collect::<Vec<_>>())));
             }
             frozen::answer(case, &drop, answer)
         })

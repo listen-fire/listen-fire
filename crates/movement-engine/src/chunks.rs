@@ -2,8 +2,11 @@
 //! pieces (movement-lang expression/chunk.ts), and the entities estimate
 //! the second mode walks with (expression/density.ts).
 //!
-//! Every count, cut and search is over characters (code points), so a
-//! piece never cuts an emoji in two. The entities mode reads letters, numbers and capitals with Rust's own
+//! Every size, overlap and cut is over characters as a person sees them
+//! (graphemes, the owner's ruling of 2026-12-26), so a piece never cuts a
+//! flag or an accent written as two code points in two; a line break is a
+//! character that ends in `\n` (`\r\n` is one). The entities estimate reads
+//! a line's code points. The entities mode reads letters, numbers and capitals with Rust's own
 //! predicates (`char::is_alphanumeric`, `char::is_uppercase`; Henry's
 //! ruling, 2026-10-12: no regex dialect is grown for it), so on text with
 //! uncommon letters a piece boundary may move by a line from where
@@ -91,10 +94,22 @@ fn describe(value: &Js) -> String {
 }
 
 const CUT_WINDOW: f64 = 0.1;
-const NL: char = '\n';
 
-/// `chunkText`: the pieces, in order, as character ranges of `text`.
-pub fn chunk(text: &[char], spec: Spec) -> Vec<std::ops::Range<usize>> {
+fn is_line_break(character: &str) -> bool {
+    character.ends_with('\n')
+}
+
+fn is_space_or_tab(character: &str) -> bool {
+    matches!(character, " " | "\t")
+}
+
+/// A text's characters as `chunk` counts them.
+pub fn characters(text: &str) -> Vec<&str> {
+    crate::text_builtins::graphemes(text)
+}
+
+/// `chunkText`: the pieces, in order, as ranges of `text`'s characters.
+pub fn chunk(text: &[&str], spec: Spec) -> Vec<std::ops::Range<usize>> {
     if is_blank(text) {
         return Vec::new();
     }
@@ -105,11 +120,11 @@ pub fn chunk(text: &[char], spec: Spec) -> Vec<std::ops::Range<usize>> {
 }
 
 /// `text.trim().length === 0`.
-fn is_blank(text: &[char]) -> bool {
-    text.iter().all(|c| c.is_whitespace())
+fn is_blank(text: &[&str]) -> bool {
+    text.iter().all(|character| character.chars().all(char::is_whitespace))
 }
 
-fn by_size(text: &[char], size: usize, overlap: usize) -> Vec<std::ops::Range<usize>> {
+fn by_size(text: &[&str], size: usize, overlap: usize) -> Vec<std::ops::Range<usize>> {
     if text.len() <= size {
         return vec![std::ops::Range { start: 0, end: text.len() }];
     }
@@ -130,33 +145,33 @@ fn by_size(text: &[char], size: usize, overlap: usize) -> Vec<std::ops::Range<us
 
 /// `cutBefore`: the last break within the final tenth before the ceiling, a
 /// blank line over a line break over a space, else the ceiling.
-fn cut_before(text: &[char], start: usize, ceiling: usize, size: usize) -> usize {
+fn cut_before(text: &[&str], start: usize, ceiling: usize, size: usize) -> usize {
     let back = ((size as f64 * CUT_WINDOW).floor() as usize).max(1);
     let window_start = (start + 1).max(ceiling.saturating_sub(back));
     let window = &text[window_start.min(ceiling)..ceiling];
     if let Some(end) = last_paragraph_end(window) {
         return window_start + end;
     }
-    if let Some(line) = window.iter().rposition(|&u| u == NL) {
+    if let Some(line) = window.iter().rposition(|u| is_line_break(u)) {
         return window_start + line + 1;
     }
-    if let Some(space) = window.iter().rposition(|&u| u == ' ') {
+    if let Some(space) = window.iter().rposition(|&u| u == " ") {
         return window_start + space + 1;
     }
     ceiling
 }
 
 /// The end of the last `/\n[ \t]*\n/g` match.
-fn last_paragraph_end(window: &[char]) -> Option<usize> {
+fn last_paragraph_end(window: &[&str]) -> Option<usize> {
     let mut end = None;
     let mut at = 0;
     while at < window.len() {
-        if window[at] == NL {
+        if is_line_break(window[at]) {
             let mut next = at + 1;
-            while next < window.len() && matches!(window[next], ' ' | '\t') {
+            while next < window.len() && is_space_or_tab(window[next]) {
                 next += 1;
             }
-            if next < window.len() && window[next] == NL {
+            if next < window.len() && is_line_break(window[next]) {
                 end = Some(next + 1);
                 at = next + 1;
                 continue;
@@ -174,19 +189,20 @@ struct Line {
     blank: bool,
 }
 
-fn counted_lines(text: &[char]) -> Vec<Line> {
+fn counted_lines(text: &[&str]) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut start = 0;
     while start < text.len() {
-        let end = text[start..].iter().position(|&u| u == NL).map_or(text.len(), |at| start + at + 1);
+        let end = text[start..].iter().position(|u| is_line_break(u)).map_or(text.len(), |at| start + at + 1);
         let line = &text[start..end];
-        lines.push(Line { start, end, entities: entities_in_line(line), blank: is_blank(line) });
+        let code_points: Vec<char> = line.concat().chars().collect();
+        lines.push(Line { start, end, entities: entities_in_line(&code_points), blank: is_blank(line) });
         start = end;
     }
     lines
 }
 
-fn by_entities(text: &[char], entities: usize, overlap: usize) -> Vec<std::ops::Range<usize>> {
+fn by_entities(text: &[&str], entities: usize, overlap: usize) -> Vec<std::ops::Range<usize>> {
     let lines = counted_lines(text);
     let mut pieces = Vec::new();
     let mut first = 0;
@@ -238,7 +254,7 @@ fn cut_back_to_paragraph(lines: &[Line], first: usize, last: usize) -> (usize, u
 
 /// `estimateEntities`: the sum over the text's lines (split on `\n`).
 pub fn entities(text: &[char]) -> usize {
-    text.split(|&u| u == NL).map(entities_in_line).sum()
+    text.split(|&u| u == '\n').map(entities_in_line).sum()
 }
 
 /// `estimateEntitiesInLine`.
@@ -439,8 +455,8 @@ mod tests {
     }
 
     fn pieces(text: &str, spec: Spec) -> Vec<String> {
-        let chars = chars(text);
-        chunk(&chars, spec).into_iter().map(|r| chars[r].iter().collect()).collect()
+        let characters = crate::text_builtins::graphemes(text);
+        chunk(&characters, spec).into_iter().map(|r| characters[r].concat()).collect()
     }
 
     #[test]
@@ -451,6 +467,10 @@ mod tests {
         assert_eq!(pieces("abcdef", Spec::Size { size: 4, overlap: 2 }), ["abcd", "cdef"]);
         // A size counts characters: an emoji is one, and never cut in two.
         assert_eq!(pieces("😀😀😀😀😀", Spec::Size { size: 2, overlap: 0 }), ["😀😀", "😀😀", "😀"]);
+        // What a person sees as one character: a flag, and an accent written as two code points.
+        assert_eq!(pieces("🇩🇪🇩🇪🇩🇪", Spec::Size { size: 2, overlap: 0 }), ["🇩🇪🇩🇪", "🇩🇪"]);
+        assert_eq!(pieces("e\u{301}e\u{301}e\u{301}", Spec::Size { size: 2, overlap: 1 }), ["e\u{301}e\u{301}", "e\u{301}e\u{301}"]);
+        assert_eq!(pieces("ab\r\ncd", Spec::Size { size: 3, overlap: 0 }), ["ab\r\n", "cd"]);
     }
 
     #[test]

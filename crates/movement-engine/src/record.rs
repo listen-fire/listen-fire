@@ -351,7 +351,8 @@ pub fn get(value: &Js, key: &str) -> Result<Js, EvalError> {
         },
         Js::Array(list) if key == "length" => Ok(Js::Number(list.items().len() as f64)),
         Js::Array(list) => Ok(key.parse::<usize>().ok().and_then(|i| list.items().get(i).cloned()).unwrap_or(Js::Undefined)),
-        Js::String(text) if key == "length" => Ok(Js::Number(js::len_chars(text.as_str()) as f64)),
+        // What a person sees as one character, as `Text.length` counts.
+        Js::String(text) if key == "length" => Ok(Js::Number(crate::text_builtins::length(text.as_str()) as f64)),
         _ => Ok(Js::Undefined),
     }
 }

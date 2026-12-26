@@ -160,10 +160,6 @@ pub fn first_chars(text: &str, count: usize) -> &str {
     text.char_indices().nth(count).map_or(text, |(at, _)| &text[..at])
 }
 
-/// `split("")`: one text per character.
-pub fn split_chars(text: &str) -> Vec<String> {
-    text.chars().map(String::from).collect()
-}
 
 /// `JSON.stringify(text)`: the quoting JSON.stringify does (`\u00xx` in
 /// lower case for the controls it has no short escape for).
@@ -268,7 +264,6 @@ mod tests {
         assert_eq!(JsString::from("😀").len_chars(), 1);
         assert_eq!(first_chars("a😀b", 2), "a😀");
         assert_eq!(first_chars("ab", 5), "ab");
-        assert_eq!(split_chars("a😀"), ["a", "😀"]);
     }
 
     #[test]

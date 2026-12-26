@@ -974,21 +974,22 @@ impl<'a> Evaluator<'a> {
             }
             reader.trace(crate::trace::TraceEntry::Chunks(members));
         };
-        let chars: Vec<char> = match &text.value {
+        let whole = match &text.value {
             value if value.is_nullish() => {
                 traced(0.0, Vec::new(), None);
                 return Ok(Evaluated { value: Js::array(Vec::new()), prov });
             }
-            Js::String(text) => text.as_str().chars().collect(),
+            Js::String(text) => text.as_str().to_string(),
             other => {
                 return Err(EvalError::engine("MOVENG_RUNTIME", format!("CHUNKS() cuts a text, and this is {} — the checker should have caught this", other.type_of())));
             }
         };
-        let pieces: Vec<&[char]> = crate::chunks::chunk(&chars, spec).into_iter().map(|range| &chars[range]).collect();
+        let characters = crate::text_builtins::graphemes(&whole);
+        let pieces: Vec<&[&str]> = crate::chunks::chunk(&characters, spec).into_iter().map(|range| &characters[range]).collect();
         let estimates = matches!(spec, crate::chunks::Spec::Entities { .. })
-            .then(|| pieces.iter().map(|piece| Js::Number(crate::chunks::entities(piece) as f64)).collect());
+            .then(|| pieces.iter().map(|piece| Js::Number(crate::chunks::entities(&piece.concat().chars().collect::<Vec<_>>()) as f64)).collect());
         traced(pieces.len() as f64, pieces.iter().map(|piece| Js::Number(piece.len() as f64)).collect(), estimates);
-        Ok(Evaluated { value: Js::array(pieces.iter().map(|piece| Js::str(piece.iter().collect::<String>())).collect()), prov })
+        Ok(Evaluated { value: Js::array(pieces.iter().map(|piece| Js::str(piece.concat())).collect()), prov })
     }
 
     /// The origins a value's trail holds (`provenance.origins`).
