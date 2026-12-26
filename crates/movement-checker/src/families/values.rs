@@ -1556,6 +1556,8 @@ pub fn collection_ordering(typing: &Typing, expr: &Expression, position: Option<
         Expression::Aggregate { fn_: AggregationFunction::Collect, expression, .. } => collection_ordering(typing, expression, position),
         // A dict holds its keys as a set; a list's repeats removed keep its order.
         Expression::Function { fn_, .. } if fn_.starts_with("dict.") => (CollectionOrder::Unordered, None),
+        // Members chosen at random have no first one.
+        Expression::Function { fn_, .. } if fn_ == "list.sample" => (CollectionOrder::Unordered, None),
         Expression::Function { fn_, args } if fn_ == "list.distinct" => match args.first() {
             Some(list) => collection_ordering(typing, list, position),
             None => (CollectionOrder::Unknown, None),

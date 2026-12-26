@@ -262,18 +262,21 @@ pub struct Builtin {
 }
 
 /// A built-in's declared effects (`DeclaredEffectRow`): the sources it reads,
-/// by the name a row lists them under, whether it calls a model, and whether
-/// it reads the run's pinned instant.
+/// by the name a row lists them under, whether it calls a model, whether
+/// it reads the run's pinned instant, and whether it draws from the run's
+/// seed: what only a run can answer, as a clock read is.
 #[derive(Debug, Clone, Copy)]
 pub struct Effects {
     pub reads: &'static [&'static str],
     pub ai: bool,
     pub now: bool,
+    pub random: bool,
 }
 
-const PURE: Effects = Effects { reads: &[], ai: false, now: false };
+const PURE: Effects = Effects { reads: &[], ai: false, now: false, random: false };
 const AI_ROW: Effects = Effects { ai: true, ..PURE };
 const CLOCK: Effects = Effects { now: true, ..PURE };
+const RANDOM: Effects = Effects { random: true, ..PURE };
 const fn reads(sources: &'static [&'static str]) -> Effects {
     Effects { reads: sources, ..PURE }
 }
@@ -498,6 +501,8 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("LIST.KEY_FILTER", [p("pairs", T::Nested), p("key", T::Any)], R::Derived, "the values of every pair whose key equals a key — LIST.KEY_FILTER([[\"a\", 1], [\"b\", 2], [\"a\", 3]], \"a\") is [1, 3]; none is []", family),
     b!("LIST.KEY_POP", [p("pairs", T::Nested), p("key", T::Any)], R::Derived, "the value of the first pair whose key equals a key, with the pairs left — LIST.KEY_POP([[\"a\", 1], [\"b\", 2]], \"a\") is [1, [[\"b\", 2]]]; absent when no pair has it", family),
     b!("LIST.KEY_SET", [p("pairs", T::Nested), p("key", T::Any), p("value", T::Any)], R::Derived, "the pairs with a key's value set — LIST.KEY_SET([[\"a\", 1]], \"a\", 9) is [[\"a\", 9]]; the first pair with the key changes, and a key no pair has is added at the end", family),
+    b!("LIST.SHUFFLE", [p("list", T::AnyList)], R::Derived, "the same members in an order chosen at random, from the run's seed — LIST.SHUFFLE([1, 2, 3]) may be [3, 1, 2]; [] is []", family, effects: RANDOM),
+    b!("LIST.SAMPLE", [p("list", T::AnyList), p("count", T::Number)], R::Derived, "up to a count of members chosen at random, in no order, from the run's seed — LIST.SAMPLE([1, 2, 3], 2) may be [3, 1]; a count past the list is the whole list, and 0 or below is []", family, effects: RANDOM),
     b!("DICT.KEYS", [p("dict", T::Dict)], R::Derived, "a dict's keys, as a list of text in no order — each key once; sort them before taking the first, joining or folding", family),
     b!("DICT.VALUES", [p("dict", T::Dict)], R::Derived, "a dict's values, as a list in no order — a dict of groups answers its groups", family),
     b!("DICT.ENTRIES", [p("dict", T::Dict)], R::Derived, "a dict's entries, each a `{ key, value }` dict, as a list in no order — sort them by their key before taking the first, joining or folding", family),
@@ -526,6 +531,7 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("NUMBER.BITWISE_NOT", [p("n", T::Number)], R::MaybeAbsentNumber, "a whole number with every bit flipped — NUMBER.BITWISE_NOT(5) is -6; absent for a fraction or a number past 2^53 - 1", family),
     b!("NUMBER.BITWISE_SHIFT_LEFT", [p("n", T::Number), p("by", T::Number)], R::MaybeAbsentNumber, "a whole number's bits moved left — NUMBER.BITWISE_SHIFT_LEFT(1, 4) is 16; absent when the answer passes 2^53 - 1", family),
     b!("NUMBER.BITWISE_SHIFT_RIGHT", [p("n", T::Number), p("by", T::Number)], R::MaybeAbsentNumber, "a whole number's bits moved right, keeping its sign — NUMBER.BITWISE_SHIFT_RIGHT(-16, 2) is -4", family),
+    b!("NUMBER.RANDOM", [p("max", T::Number)], R::MaybeAbsentNumber, "a whole number chosen at random from 0 up to, not including, max — NUMBER.RANDOM(6) is one of 0 to 5, from the run's seed; absent for a max of 0 or below, a fraction, or past 2^53 - 1. Not for secrets or anything an attacker must not guess", family, effects: RANDOM),
     b!("BOOLEAN.TO_TEXT", [p("boolean", T::Boolean).known()], R::Text, "a boolean written as text — \"true\" or \"false\"", family),
     b!("DATETIME.PARSE", [converted("text", T::Text)], R::MaybeAbsentDatetime, "a written date and time read as an instant, in UTC with milliseconds — DATETIME.PARSE(\"2026-03-12T10:00:00+01:00\") is \"2026-03-12T09:00:00.000Z\"; a date alone is midnight UTC, text with no offset is UTC, and unreadable text is absent", family, converts_to: Datetime),
     b!("DATETIME.TO_DATE", [converted("datetime", T::Datetime).known()], R::Date, "a date and time's calendar date in UTC — DATETIME.TO_DATE of \"2026-03-12T23:30:00-05:00\" is \"2026-03-13\"", family, converts_to: Date),

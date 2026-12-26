@@ -1778,7 +1778,8 @@ fn predicate_of(expr: &Expression, call: &dyn Fn(&Expression) -> bool) -> bool {
 
 /// Why a call in a filter cannot be judged on each arrival, in words after
 /// its name; `None` when it can: a built-in that declares no effect (no
-/// clock, no model, no source read), or a plugin that declares itself pure.
+/// clock, no draw at random, no model, no source read), or a plugin that
+/// declares itself pure.
 pub fn impurity_of(fn_: &str, purity: PluginPurity) -> Option<String> {
     if let Some(pure) = purity(fn_) {
         return (!pure).then(|| "does not declare itself pure, so its answer to the same value could change from one arrival to the next".to_string());
@@ -1791,6 +1792,8 @@ pub fn impurity_of(fn_: &str, purity: PluginPurity) -> Option<String> {
         Some("fails the run, and a filter cannot fail: it answers yes or no for each arrival".to_string())
     } else if effects.now {
         Some("reads the clock".to_string())
+    } else if effects.random {
+        Some("draws at random from the run's seed".to_string())
     } else if effects.ai {
         Some("calls a model".to_string())
     } else if let Some(source) = effects.reads.first() {

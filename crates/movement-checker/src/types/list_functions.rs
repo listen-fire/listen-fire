@@ -27,7 +27,8 @@ pub fn read_by_place(function: &str) -> &'static [usize] {
 /// it builds from a value); `None` where it is not one of these functions.
 pub fn answer_order_of(function: &str) -> Option<&'static [usize]> {
     match function {
-        "list.repeat" => Some(&[]),
+        // A shuffle's answer is in the order it drew, whatever its list's.
+        "list.repeat" | "list.shuffle" => Some(&[]),
         "list.zip" | "list.strict_zip" => Some(&[0, 1]),
         "list.take" | "list.drop" | "list.rest" | "list.reverse" | "list.split" | "list.unzip" | "list.transpose" | "list.interleave" | "list.intersperse" | "list.window" | "list.window_by2"
         | "list.sized_chunk" | "list.combinations" | "list.combination_pairs" | "list.permutations" | "list.flat" | "list.key_filter" | "list.key_pop" | "list.key_set" => Some(&[0]),
@@ -39,7 +40,7 @@ pub fn answer_order_of(function: &str) -> Option<&'static [usize]> {
 /// numbers, so a literal with a fraction is refused where it is written.
 pub fn whole_number_args(function: &str) -> &'static [usize] {
     match function {
-        "list.take" | "list.drop" | "list.split" | "list.window" | "list.sized_chunk" | "list.repeat" | "list.combinations" => &[1],
+        "list.take" | "list.drop" | "list.split" | "list.window" | "list.sized_chunk" | "list.repeat" | "list.combinations" | "list.sample" => &[1],
         _ => &[],
     }
 }
@@ -94,6 +95,8 @@ pub fn answer_type(function: &str, args: &[Option<Ty>]) -> Option<Option<Ty>> {
         "list.window_by2" | "list.combination_pairs" => members(0).map(|of| list_of(pair(of.clone(), of), order(0))),
         // A built list is in the order it was built.
         "list.repeat" => given(0).map(|value| list_of(value.clone(), CollectionOrder::Ordered)),
+        "list.shuffle" => members(0).map(|of| list_of(of, CollectionOrder::Ordered)),
+        "list.sample" => members(0).map(|of| list_of(of, CollectionOrder::Unordered)),
         "list.key_find" => value_of_pairs(&members(0)?).map(maybe_absent),
         "list.key_filter" => value_of_pairs(&members(0)?).map(|of| list_of(of, order(0))),
         "list.key_pop" => {
