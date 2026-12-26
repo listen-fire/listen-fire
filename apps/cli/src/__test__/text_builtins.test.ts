@@ -34,6 +34,9 @@ const TEXTS = `${HEADER}function texts(run: <manual-[:Invocations]->>) {
   return {
     length: Text.length(cafe),
     lengthOfFlag: Text.length(flag),
+    chunks: Text.chunks("${FLAG}${FLAG}${FLAG}", { size: 2 }),
+    chunksOfAccents: Text.chunks("${ACCENT}${ACCENT}${ACCENT}", { size: 2 }),
+    splitIntoCharacters: Text.split(cafe, ""),
     startsWith: Text.startsWith(name, "Os"),
     startsWithEmpty: Text.startsWith(name, ""),
     startsWithOtherCase: Text.startsWith(name, "os"),
@@ -103,6 +106,9 @@ listen to manual-[:Invocations]-> fire texts
 const ANSWERS = {
   length: 4,
   lengthOfFlag: 1,
+  chunks: [`${FLAG}${FLAG}`, FLAG],
+  chunksOfAccents: [`${ACCENT}${ACCENT}`, ACCENT],
+  splitIntoCharacters: ['C', 'a', 'f', ACCENT],
   startsWith: true,
   startsWithEmpty: true,
   startsWithOtherCase: false,

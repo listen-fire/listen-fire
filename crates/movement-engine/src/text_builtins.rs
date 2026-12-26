@@ -336,6 +336,16 @@ mod tests {
     }
 
     #[test]
+    fn a_texts_length_property_and_a_split_into_characters_count_what_a_person_sees() {
+        let property = |text: &str| plain(&crate::record::get(&Js::str(text), "length").unwrap());
+        assert_eq!(property(FLAG), json!(1));
+        assert_eq!(property(CAFE), json!(4));
+        let split = |text: &str| plain(&apply_flat("split", &[Js::str(text), Js::str("")]).unwrap());
+        assert_eq!(split(CAFE), json!(["C", "a", "f", ACCENT]));
+        assert_eq!(split(FLAG), json!([FLAG]));
+    }
+
+    #[test]
     fn starts_with_and_ends_with_compare_whole_characters() {
         assert_eq!(answer("text.starts_with", json!(["Osprey", "Os"])), json!(true));
         assert_eq!(answer("text.starts_with", json!(["Osprey", ""])), json!(true));
