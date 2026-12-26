@@ -723,10 +723,11 @@ impl Checker<'_> {
     /// `bracketed` is as `report_param_position`'s.
     pub fn position_from_type_ref(&self, reference: &TypeRef, scope: ScopeId, bracketed: bool) -> Option<Position> {
         let Resolution::Found(id) = self.scopes.resolve(scope, &reference.graph) else { return None };
-        // A declaration IS its root node, so `<Doc>` starts there; a hop off
-        // the name is the retired meta-node form (refused where it is written).
+        // A declaration IS its root node, so `<Doc>` starts there, and a
+        // walk off it follows its nested nodes (refused, where it is
+        // written, by its own name).
         if self.scopes.symbol(id).kind == crate::scope::SymbolKind::Shape {
-            return if reference.hops_raw.is_none() { self.declared_root(id) } else { None };
+            return if reference.hops_raw.is_none() { self.declared_root(id) } else { self.kept_address(reference, scope, bracketed).landed };
         }
         if reference.hops_raw.is_some() {
             return self.kept_address(reference, scope, bracketed).landed;

@@ -2224,12 +2224,17 @@ impl crate::checker::Checker<'_> {
         }
         if symbol.kind == crate::scope::SymbolKind::Shape {
             let graph = &reference.graph;
+            let walk = crate::binding_types::WrittenWalk::of(reference);
+            let first_hop = walk.steps().unwrap_or_default().into_iter().find_map(|step| match step {
+                TraversalStep::Edge(edge) => Some(edge.edge_type_id),
+                _ => None,
+            });
+            let own_name = first_hop.as_deref() == Some(graph.as_str());
             let name = reference.position.as_deref().unwrap_or("name");
-            // A borrow off a declared node is refused before its record is typed (`borrow_source`).
             let message = match used {
-                WalkUse::Type | WalkUse::Borrow => format!(
-                    "'{graph}' is a declared node — the structure a parameter is checked against — and it IS the record it describes, so there is nothing to hop through: write '<{graph}>'. Its nested nodes are edges you traverse off the parameter instead ('d-[x:{name}]->')"
-                ),
+                // A nested node is an edge of the node, so its record type is a walk off the node's own record.
+                WalkUse::Type | WalkUse::Borrow if !own_name => return Some(self.declared_node_address(address, id, scope, unsaid)),
+                WalkUse::Type | WalkUse::Borrow => self.own_name_hop(id, ""),
                 WalkUse::Test { subject } => format!(
                     "'{graph}' is a declared node — it IS the record it describes, so there is nothing to hop through: write '{}'. Its nested nodes are edges you traverse off the value instead ('{subject}-[x:{}]->')",
                     self.code(&format!("{subject} IS <{}>", crate::families::names::spell_name(graph))),
@@ -2600,6 +2605,37 @@ impl crate::checker::Checker<'_> {
             return refuse(unsaid, codes::IS_WALK_WHERE_UNDECIDED, shared.message());
         }
         unsaid.typed(Some(landed))
+    }
+
+    /// A record type written as a walk off a declared node (`<N-[:M]->>`):
+    /// the walk starts at the node's own record and follows its nested
+    /// nodes as edges, typed as a body's walk off a value of the node is.
+    fn declared_node_address(&self, address: &Address<'_>, symbol: crate::scope::SymbolId, scope: ScopeId, mut unsaid: Unsaid) -> KeptAddress {
+        let walk = crate::binding_types::WrittenWalk::of(address.reference);
+        let steps = walk.steps().unwrap_or_default();
+        let edges: Vec<EdgeStep> = steps.iter().filter_map(|step| match step {
+            TraversalStep::Edge(edge) => Some(edge.clone()),
+            _ => None,
+        }).collect();
+        if let Some(message) = self.type_where_foreign(&edges, scope) {
+            unsaid.diagnostics.push(Diagnostic::error(codes::TYPE_WHERE_NOT_LITERAL, message, walk.span));
+            return unsaid.refused();
+        }
+        let env = self.typing_env(scope);
+        let mut typing = Typing::new(&env, walk.span);
+        typing.address = true;
+        let landed = typing.walk_steps(self.declared_root(symbol), &steps, false);
+        unsaid.diagnostics.extend(std::mem::take(&mut typing.diagnostics));
+        unsaid.calls = std::mem::take(&mut typing.plugin_calls);
+        let refused = unsaid.diagnostics.iter().any(Diagnostic::is_error);
+        match landed.filter(|_| !refused) {
+            Some(landed) => unsaid.typed(Some(landed)),
+            None if refused => unsaid.refused(),
+            None => {
+                unsaid.diagnostics.push(Diagnostic::error(codes::UNKNOWN_POSITION, format!("'<{}{}>' names no position", walk.graph, walk.hops.trim()), walk.span));
+                unsaid.refused()
+            }
+        }
     }
 
     /// The keys the run compares a record's stamp with for a type test's
