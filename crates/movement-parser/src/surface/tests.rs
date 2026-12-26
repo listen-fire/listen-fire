@@ -568,8 +568,8 @@ fn a_wrong_spelling_of_a_text_built_in_is_answered_with_the_one_it_means() {
     assert_eq!(hint("Text.starts_with").as_deref(), Some("did you mean `Text.startsWith`?"));
     assert_eq!(hint("string.trim_start").as_deref(), Some("did you mean `Text.trimStart`?"));
     assert_eq!(hint("Text.toCodepoints").as_deref(), Some("did you mean `Text.toCodePoints`?"));
-    assert_eq!(hint("Text.replace").as_deref(), Some("replace every match in a text, as written, with `Text.replaceAll(text, each, with)`"));
-    assert_eq!(hint("string.replace").as_deref(), Some("replace every match in a text, as written, with `Text.replaceAll(text, each, with)`"));
+    assert_eq!(hint("Text.replace").as_deref(), Some("replace every match in a text with `Text.replaceAll(text, each, with)`"));
+    assert_eq!(hint("string.replace").as_deref(), Some("replace every match in a text with `Text.replaceAll(text, each, with)`"));
     assert_eq!(hint("Text.fromCodepoints").as_deref(), Some("make a text from its code points with `Text.fromCodePoint(numbers)`"));
     assert_eq!(hint("string.from_utf_codepoints").as_deref(), Some("make a text from its code points with `Text.fromCodePoint(numbers)`"));
     assert_eq!(hint("string.to_utf_codepoints").as_deref(), Some("list the code points of a text with `Text.toCodePoints(text)`"));

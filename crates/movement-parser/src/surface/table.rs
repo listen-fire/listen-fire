@@ -751,6 +751,30 @@ pub const SPELLINGS: &[Spelling] = &[
     row("TEXT.PAIRS", "Text.pairs", Same),
     row("TEXT.SORT", "Text.sort", SortKey),
     new("CONTAINS", "Text.includes", Contains),
+    // Text, from Gleam's `string`: counted and cut by grapheme
+    row("TEXT.STARTS_WITH", "Text.startsWith", Same),
+    row("TEXT.ENDS_WITH", "Text.endsWith", Same),
+    row("TEXT.REPLACE_ALL", "Text.replaceAll", Same),
+    row("TEXT.TRIM_START", "Text.trimStart", Same),
+    row("TEXT.TRIM_END", "Text.trimEnd", Same),
+    row("TEXT.REMOVE_PREFIX", "Text.removePrefix", Same),
+    row("TEXT.REMOVE_SUFFIX", "Text.removeSuffix", Same),
+    row("TEXT.CROP", "Text.crop", Same),
+    row("TEXT.SPLIT_ONCE", "Text.splitOnce", Same),
+    row("TEXT.REPEAT", "Text.repeat", Same),
+    row("TEXT.CAPITALISE", "Text.capitalise", Same),
+    row("TEXT.FIRST", "Text.first", Same),
+    row("TEXT.LAST", "Text.last", Same),
+    row("TEXT.SLICE", "Text.slice", Same),
+    row("TEXT.DROP_START", "Text.dropStart", Same),
+    row("TEXT.DROP_END", "Text.dropEnd", Same),
+    row("TEXT.PAD_START", "Text.padStart", Same),
+    row("TEXT.PAD_END", "Text.padEnd", Same),
+    row("TEXT.REVERSE", "Text.reverse", Same),
+    row("TEXT.POP_GRAPHEME", "Text.popGrapheme", Same),
+    row("TEXT.TO_GRAPHEMES", "Text.toGraphemes", Same),
+    row("TEXT.TO_CODE_POINTS", "Text.toCodePoints", Same),
+    row("TEXT.FROM_CODE_POINT", "Text.fromCodePoint", Same),
     // Json
     row("TEXT.SERIALISE", "Json.stringify", JsonStringify),
     // Number
@@ -955,10 +979,29 @@ pub const OFFERED: &[Offered] = &[
     offered("List.intersperse", "put a value between the members of a list"),
     offered("List.repeat", "build a list of one value repeated"),
     offered("List.flat", "join the lists of a list into one"),
+    offered("Text.startsWith", "test whether a text starts with another"),
+    offered("Text.endsWith", "test whether a text ends with another"),
+    offered("Text.replaceAll", "replace every match in a text"),
+    offered("Text.trimStart", "remove the whitespace at the start of a text"),
+    offered("Text.trimEnd", "remove the whitespace at the end of a text"),
+    offered("Text.capitalise", "upper case the first character of a text and lower case the rest"),
+    Offered {
+        current: "Text.first",
+        does: "take the first character of a text",
+        also: Some("the last with `Text.last(text)`, or a list's member at a place with `xs[i]`"),
+    },
+    offered("Text.slice", "take the part of a text from a start up to, not including, an end"),
+    offered("Text.padStart", "pad the start of a text to a length"),
+    offered("Text.padEnd", "pad the end of a text to a length"),
+    offered("Text.reverse", "turn a text around"),
+    offered("Text.toGraphemes", "list the characters of a text"),
+    offered("Text.toCodePoints", "list the code points of a text"),
+    offered("Text.fromCodePoint", "make a text from its code points"),
 ];
 
 /// A word another language writes for a built-in, matched in any letter
-/// case, and the built-in (`OFFERED`) it means.
+/// case, and the built-in (`OFFERED`) it means. A word written twice means
+/// a built-in of each namespace: under one, its own; bare, the first.
 pub const OTHER_WORDS: &[(&str, &str)] = &[
     ("pow", "Number.power"),
     ("sqrt", "Number.sqrt"),
@@ -991,7 +1034,37 @@ pub const OTHER_WORDS: &[(&str, &str)] = &[
     ("replicate", "List.repeat"),
     ("flat", "List.flat"),
     ("flatten", "List.flat"),
+    ("hasPrefix", "Text.startsWith"),
+    ("hasSuffix", "Text.endsWith"),
+    ("replace", "Text.replaceAll"),
+    ("lstrip", "Text.trimStart"),
+    ("ltrim", "Text.trimStart"),
+    ("trimLeft", "Text.trimStart"),
+    ("rstrip", "Text.trimEnd"),
+    ("rtrim", "Text.trimEnd"),
+    ("trimRight", "Text.trimEnd"),
+    ("capitalize", "Text.capitalise"),
+    ("ucfirst", "Text.capitalise"),
+    ("charAt", "Text.first"),
+    ("at", "Text.first"),
+    ("substring", "Text.slice"),
+    ("substr", "Text.slice"),
+    ("padLeft", "Text.padStart"),
+    ("rjust", "Text.padStart"),
+    ("padRight", "Text.padEnd"),
+    ("ljust", "Text.padEnd"),
+    ("reversed", "Text.reverse"),
+    ("graphemes", "Text.toGraphemes"),
+    ("to_utf_codepoints", "Text.toCodePoints"),
+    ("fromCodepoints", "Text.fromCodePoint"),
+    ("fromCodePoints", "Text.fromCodePoint"),
+    ("from_utf_codepoints", "Text.fromCodePoint"),
 ];
+
+/// A word whose arguments mean something other than the built-in's it
+/// names: JavaScript's `substr` takes a length where `Text.slice` takes an
+/// end. The message names the built-in, and no edit renames the call.
+pub const OTHER_WORDS_OTHER_ARGUMENTS: &[&str] = &["substr"];
 
 /// A namespace of another language (Gleam's modules, JavaScript's `Math`),
 /// matched in any letter case, and the namespace it means.
@@ -1029,12 +1102,14 @@ pub fn other_form(id: &str, given: usize) -> Option<&'static str> {
 pub struct Meant {
     pub current: &'static str,
     offered: Option<&'static Offered>,
+    /// Whether the arguments written mean what the built-in's do.
+    same_arguments: bool,
 }
 
 impl Meant {
     /// A built-in meant by another language's word for it: offered by what it does.
     fn of(current: &'static str) -> Meant {
-        Meant { current, offered: OFFERED.iter().find(|o| o.current == current) }
+        Meant { current, offered: OFFERED.iter().find(|o| o.current == current), same_arguments: true }
     }
 
     /// The call as its signature writes it (`Number.power(base, exponent)`),
@@ -1060,7 +1135,7 @@ impl Meant {
     /// Whether a call of `given` arguments carries over to it one to one, so
     /// a fix may rename the callee alone.
     pub fn takes(&self, given: usize) -> bool {
-        family_function(self.current).is_none_or(|f| (f.arity.min..=f.arity.max).contains(&given))
+        self.same_arguments && family_function(self.current).is_none_or(|f| (f.arity.min..=f.arity.max).contains(&given))
     }
 }
 
@@ -1098,11 +1173,17 @@ fn same_name(member: &str, namespace: Option<&str>) -> Option<Meant> {
         .filter(|s| s.current.split_once('.').is_some_and(|(ns, m)| plain(m) == member && namespace.is_none_or(|n| n == ns)))
         .map(|s| s.current);
     let first = found.next()?;
-    found.all(|other| other == first).then_some(Meant { current: first, offered: None })
+    found.all(|other| other == first).then_some(Meant { current: first, offered: None, same_arguments: true })
 }
 
-fn other_word(word: &str) -> Option<Meant> {
-    OTHER_WORDS.iter().find(|(w, _)| w.eq_ignore_ascii_case(word)).map(|(_, current)| Meant::of(current))
+/// Another language's word for a built-in: the one of `namespace` where a
+/// row names one there, else the first row's.
+fn other_word(word: &str, namespace: Option<&str>) -> Option<Meant> {
+    let mut rows = OTHER_WORDS.iter().filter(|(w, _)| w.eq_ignore_ascii_case(word)).map(|(_, current)| *current).peekable();
+    let first = *rows.peek()?;
+    let current = rows.find(|current| namespace.is_some_and(|n| current.split_once('.').is_some_and(|(ns, _)| ns == n))).unwrap_or(first);
+    let same_arguments = !OTHER_WORDS_OTHER_ARGUMENTS.iter().any(|w| w.eq_ignore_ascii_case(word));
+    Some(Meant { same_arguments, ..Meant::of(current) })
 }
 
 /// The built-in a call written `written` means where it names none
@@ -1112,13 +1193,13 @@ fn other_word(word: &str) -> Option<Meant> {
 /// word comes first: `Math.max` means what JavaScript's does.
 pub fn meant(written: &str) -> Option<Meant> {
     let Some((namespace, member)) = written.rsplit_once('.') else {
-        return other_word(written).or_else(|| same_name(written, None));
+        return other_word(written, None).or_else(|| same_name(written, None));
     };
     if let Some(own) = NAMESPACES.iter().find(|n| n.eq_ignore_ascii_case(namespace)) {
-        return same_name(member, Some(own)).or_else(|| other_word(member)).or_else(|| same_name(member, None));
+        return same_name(member, Some(own)).or_else(|| other_word(member, Some(own))).or_else(|| same_name(member, None));
     }
     let (_, means) = OTHER_NAMESPACES.iter().find(|(other, _)| other.eq_ignore_ascii_case(namespace))?;
-    other_word(member).or_else(|| same_name(member, Some(means))).or_else(|| same_name(member, None))
+    other_word(member, Some(means)).or_else(|| same_name(member, Some(means))).or_else(|| same_name(member, None))
 }
 
 /// The built-in that does the job of an operator the language does not have.

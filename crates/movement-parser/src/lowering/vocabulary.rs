@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(v.namespaces(), ["CURRENCY", "DATE", "DATETIME", "TEXT", "URL", "NUMBER", "BOOLEAN", "LIST", "DICT"]);
         assert_eq!(
             v.family("TEXT").unwrap().describe(),
-            "REGEX_EXTRACT(text, pattern, group?), SLUG(text), PAIRS(record, separator?), SERIALISE(value, format), SORT(list, order?)"
+            "REGEX_EXTRACT(text, pattern, group?), SLUG(text), PAIRS(record, separator?), SERIALISE(value, format), SORT(list, order?), STARTS_WITH(text, prefix), ENDS_WITH(text, suffix), REPLACE_ALL(text, each, with), TRIM_START(text), TRIM_END(text), REMOVE_PREFIX(text, prefix), REMOVE_SUFFIX(text, suffix), CROP(text, before), SPLIT_ONCE(text, on), REPEAT(text, times), CAPITALISE(text), FIRST(text), LAST(text), SLICE(text, start, end?), DROP_START(text, count), DROP_END(text, count), PAD_START(text, length, pad), PAD_END(text, length, pad), REVERSE(text), POP_GRAPHEME(text), TO_GRAPHEMES(text), TO_CODE_POINTS(text), FROM_CODE_POINT(numbers)"
         );
         assert_eq!(
             v.options_for("chunks").unwrap().describe(),
