@@ -1838,7 +1838,7 @@ impl<'a> Typing<'a> {
                     .map(|ty| ty.as_ref().map(unbranded))
                     .collect();
                 self.observe_builtin(fn_);
-                crate::families::values::observe_call(self, fn_, args);
+                crate::families::values::observe_call(self, fn_, args, position);
                 crate::families::extraction::observe_function(self, fn_);
                 if crate::families::calls::check_call_operands(self, expr, fn_, args, &types) {
                     return (None, types);
@@ -2008,6 +2008,9 @@ impl<'a> Typing<'a> {
 
     /// A call's result type; its rules ran as it was typed.
     fn function_type(&mut self, function: &str, args: &[Option<Ty>]) -> Option<Ty> {
+        if let Some(answer) = super::list_functions::answer_type(function, args) {
+            return answer;
+        }
         match function {
             "file" => return Some(Ty::File),
             "read" => return crate::families::extraction::type_read_call(self, args),

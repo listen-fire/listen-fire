@@ -10,7 +10,7 @@ use movement_parser::catalog::types::CatalogSnapshot;
 
 const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
 
-const HEAD: &str = "function go(t: <text>, n: <number>, xs: <number[]>, ys: <text[]>, xss: <number[][]>, maybe: <number[] | null>) {\n  by = List.groupBy([\"a\", \"b\"], (s) => s)\n  pairs = List.zip(ys, xs)\n";
+const HEAD: &str = "function go(t: <text>, n: <number>, xs: <number[]>, ys: <text[]>, xss: <number[][]>, maybe: <(number | null)[]>) {\n  by = List.groupBy([\"a\", \"b\"], (s) => s)\n  pairs = List.zip(ys, xs)\n";
 
 fn source(body: &str) -> String {
     format!("{HEAD}{body}\n  return 1\n}}\n")
@@ -78,14 +78,15 @@ const TYPED: [(&str, &str); 23] = [
 fn each_list_built_in_checks_clean_and_is_typed_from_the_list_it_is_given() {
     for (call, ty) in TYPED {
         let body = format!("  v = {call}");
-        assert_eq!(codes(&body), Vec::<String>::new(), "{call}");
+        assert_eq!(codes(&body), Vec::<String>::new(), "{call}: {:?}", messages(&body));
         assert_eq!(type_of(&body, "v"), ty, "{call}");
     }
 }
 
 #[test]
-fn a_list_that_may_be_absent_is_an_empty_one_and_the_answer_that_may_be_absent_must_be_handled() {
+fn a_list_of_members_that_may_be_absent_keeps_them_and_the_answer_that_may_be_absent_must_be_handled() {
     assert_eq!(codes("  v = List.take(maybe, 2)"), Vec::<String>::new());
+    assert_eq!(type_of("  v = List.take(maybe, 2)", "v"), "(number | null)[]");
     assert_eq!(codes("  v = List.rest(xs) + 1"), vec!["MOV_ABSENT_REQUIRED"]);
     assert_eq!(codes("  v = List.rest(xs) ?? []"), Vec::<String>::new());
 }

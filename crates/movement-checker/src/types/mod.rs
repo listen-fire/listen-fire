@@ -17,6 +17,7 @@ pub mod declared;
 pub mod event_address;
 pub mod field;
 pub mod infer;
+pub mod list_functions;
 pub mod narrowing;
 pub mod pinned_member;
 pub mod position;

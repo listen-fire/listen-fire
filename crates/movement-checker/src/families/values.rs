@@ -180,10 +180,51 @@ pub fn observe(typing: &mut Typing, expr: &Expression, position: Option<&Positio
 
 /// A call's value rules, before any other rule reads it: `ISNULL(x)` of a
 /// text asks the wrong question.
-pub fn observe_call(typing: &mut Typing, function: &str, args: &[Expression]) {
+pub fn observe_call(typing: &mut Typing, function: &str, args: &[Expression], position: Option<&Position>) {
     if function == "isnull" && args.len() == 1 {
         refuse_text_presence_test(typing, &args[0], PresenceAsk::Absent);
     }
+    for index in crate::types::list_functions::read_by_place(function) {
+        if let Some(argument) = args.get(*index) {
+            check_list_function_order(typing, function, argument, position);
+        }
+    }
+    check_whole_number_literal(typing, function, args);
+}
+
+/// A list function that reads its list by the place of its members, given a
+/// list that comes back in no order: there is no first member to take.
+fn check_list_function_order(typing: &mut Typing, function: &str, argument: &Expression, position: Option<&Position>) {
+    let (order, subject) = collection_ordering(typing, argument, position);
+    if order != CollectionOrder::Unordered {
+        return;
+    }
+    let call = movement_parser::surface::phrase::spell_code(&function.to_ascii_uppercase());
+    let named = subject.as_ref().map_or("this collection".to_string(), |s| format!("'{s}'"));
+    let sort = "sort the list first (`Number.sort(list)`, `Text.sort(list)`)";
+    let order_by_fix = match &subject {
+        Some(subject) if matches!(argument, Expression::Traverse { steps, .. } if !steps.is_empty()) => format!(" Order the hop (`-[:{subject} ORDER BY `…` DESC]->`), or {sort}."),
+        _ => format!(" Order the traversal it came from, or {sort}."),
+    };
+    typing.report(
+        codes::FOLD_NEEDS_ORDER,
+        format!("{call} reads a list by the place of its members, and {named} comes back in no particular order — the same line would give different members run to run.{order_by_fix}"),
+    );
+}
+
+/// A count, a size or a position written with a fraction is no whole number
+/// of members: refused where it is written. One worked out fails the run.
+fn check_whole_number_literal(typing: &mut Typing, function: &str, args: &[Expression]) {
+    let Some(index) = crate::types::list_functions::whole_number_arg(function) else { return };
+    let Some(Expression::Static { value: StaticValue::Number(written) }) = args.get(index) else { return };
+    if written.0.fract() == 0.0 {
+        return;
+    }
+    let call = movement_parser::surface::phrase::spell_code(&function.to_ascii_uppercase());
+    typing.report(
+        codes::STDLIB_ARG_INVALID,
+        format!("{call} takes a whole number here — a count, a size or a place in a list — and {} has a fraction", movement_parser::util::js::number_to_string(written.0)),
+    );
 }
 
 /// `AT` off a record by a key (anything but a number): a record is no map, so
@@ -1494,6 +1535,15 @@ pub fn collection_ordering(typing: &Typing, expr: &Expression, position: Option<
             Some(list) => collection_ordering(typing, list, position),
             None => (CollectionOrder::Unknown, None),
         },
+        // A list built from lists keeps their order, or has none where one has none.
+        Expression::Function { fn_, args } if crate::types::list_functions::answer_order_of(fn_).is_some() => {
+            let given: Vec<_> = crate::types::list_functions::answer_order_of(fn_).unwrap_or_default().iter().filter_map(|i| args.get(*i)).map(|a| collection_ordering(typing, a, position)).collect();
+            match given.iter().find(|(order, _)| *order == CollectionOrder::Unordered) {
+                Some(unordered) => unordered.clone(),
+                None if given.iter().all(|(order, _)| *order == CollectionOrder::Ordered) => (CollectionOrder::Ordered, None),
+                None => (CollectionOrder::Unknown, None),
+            }
+        }
         Expression::Property { property_type_id: name, .. } | Expression::EdgeProperty { property_type_id: name, .. } | Expression::AliasRef { name } => {
             // A block that answers records holds them on the name, with the
             // order of the walk it ran over (`ns = c-[p:People]-> { return p }`).

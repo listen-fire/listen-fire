@@ -22,6 +22,10 @@ pub enum ParamType {
     Datetime,
     File,
     List,
+    /// A list whose members are lists or pairs (`List.transpose`, `List.keyFind`):
+    /// its members may differ in type from one place to the next, as a pair
+    /// of a text and a number does, so it is not read as one value.
+    Nested,
     /// A list whose members are numbers (`Number.sum`).
     Numbers,
     /// A list whose members are dates (`Date.earliest`).
@@ -52,6 +56,7 @@ impl ParamType {
             ParamType::Datetime => "datetime",
             ParamType::File => "file",
             ParamType::List => "list",
+            ParamType::Nested => "nestedList",
             ParamType::Numbers => "numberList",
             ParamType::Dates => "dateList",
             ParamType::Datetimes => "datetimeList",
@@ -382,6 +387,29 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("TEXT.SERIALISE", [p("value", T::Any), p("format", T::Text)], R::Text, "any value written out as text for a prompt, the same bytes every time it is the same value — TEXT.SERIALISE(deal, \"JSON\") is the record's fields as indented JSON with keys sorted, its nested nodes under their edge names as lists; an absent value is null, a file is its name/type/size and never its contents. The format is written down; \"JSON\" is the only one so far", family),
     b!("URL.HOST", [p("text", T::Text)], R::MaybeAbsentText, "the host of a URL or a scheme-less address, lowercased and otherwise verbatim (`www.` kept, no port, no path) — URL.HOST(\"https://WWW.Acme.com:8080/x\") is \"www.acme.com\", URL.HOST(\"acme.com:8080\") is \"acme.com\"; an email (`joe@acme.com`) is not a host, and text that names no address at all is absent", family),
     b!("LIST.DISTINCT", [p("list", T::List)], R::Derived, "a list of plain values with repeats removed (equal as `==` compares them), each kept where it first appears — an ordered list stays in order, one in no order stays in none", family),
+    b!("LIST.TAKE", [p("list", T::List), p("count", T::Number)], R::Derived, "the first members of a list — LIST.TAKE([1, 2, 3], 2) is [1, 2]; a count of 0 or below is [], and one past the list is the whole list. A list in no order has no first members", family),
+    b!("LIST.DROP", [p("list", T::List), p("count", T::Number)], R::Derived, "a list without its first members — LIST.DROP([1, 2, 3], 2) is [3]; a count of 0 or below is the whole list, and one past the list is []. A list in no order has no first members", family),
+    b!("LIST.REST", [p("list", T::List)], R::Derived, "a list without its first member — LIST.REST([1, 2, 3]) is [2, 3]; absent for []. A list in no order has no first member", family),
+    b!("LIST.REVERSE", [p("list", T::List)], R::Derived, "a list turned around — LIST.REVERSE([1, 2, 3]) is [3, 2, 1]. A list in no order has no order to turn", family),
+    b!("LIST.SPLIT", [p("list", T::List), p("at", T::Number)], R::Derived, "a list cut in two after its first members — LIST.SPLIT([1, 2, 3], 1) is [[1], [2, 3]]; 0 or below is [[], list], and past the list is [list, []]. A list in no order has no first members", family),
+    b!("LIST.ZIP", [p("a", T::List), p("b", T::List)], R::Derived, "two lists paired member by member — LIST.ZIP([1, 2, 3], [\"a\", \"b\"]) is [[1, \"a\"], [2, \"b\"]]; it stops at the shorter list. A list in no order has no pairs", family),
+    b!("LIST.STRICT_ZIP", [p("a", T::List), p("b", T::List)], R::Derived, "two lists paired member by member, or absent when their lengths differ — LIST.STRICT_ZIP([1, 2], [\"a\", \"b\"]) is [[1, \"a\"], [2, \"b\"]]", family),
+    b!("LIST.UNZIP", [p("pairs", T::Nested)], R::Derived, "a list of pairs taken apart into the list of their first members and the list of their second — LIST.UNZIP([[1, \"a\"], [2, \"b\"]]) is [[1, 2], [\"a\", \"b\"]]; [] is [[], []]", family),
+    b!("LIST.TRANSPOSE", [p("lists", T::Nested)], R::Derived, "the rows of a list of lists turned into its columns — LIST.TRANSPOSE([[1, 2, 3], [4, 5, 6]]) is [[1, 4], [2, 5], [3, 6]]; a shorter row adds what it has", family),
+    b!("LIST.INTERLEAVE", [p("lists", T::Nested)], R::Derived, "one member from each list in turn — LIST.INTERLEAVE([[1, 2], [10, 20]]) is [1, 10, 2, 20]; a list that has run out is skipped", family),
+    b!("LIST.INTERSPERSE", [p("list", T::List), p("between", T::Any)], R::Derived, "a value put between the members of a list — LIST.INTERSPERSE([1, 2, 3], 0) is [1, 0, 2, 0, 3]; [] and one member are unchanged", family),
+    b!("LIST.WINDOW", [p("list", T::List), p("size", T::Number)], R::Derived, "every run of a size of neighbouring members — LIST.WINDOW([1, 2, 3, 4], 2) is [[1, 2], [2, 3], [3, 4]]; a size past the list is []; a size below 1 fails the run", family),
+    b!("LIST.WINDOW_BY2", [p("list", T::List)], R::Derived, "each member paired with the next — LIST.WINDOW_BY2([1, 2, 3]) is [[1, 2], [2, 3]]; fewer than 2 members is []", family),
+    b!("LIST.SIZED_CHUNK", [p("list", T::List), p("size", T::Number)], R::Derived, "a list cut into pieces of a size — LIST.SIZED_CHUNK([1, 2, 3, 4, 5], 2) is [[1, 2], [3, 4], [5]]; the last piece may be shorter; a size below 1 fails the run", family),
+    b!("LIST.REPEAT", [p("value", T::Any), p("times", T::Number)], R::Derived, "a list of one value repeated — LIST.REPEAT(\"a\", 3) is [\"a\", \"a\", \"a\"]; 0 or fewer times is []. A run that would build more than the limit of one list's members fails before it builds", family),
+    b!("LIST.COMBINATIONS", [p("list", T::List), p("size", T::Number)], R::Derived, "every way to choose a size of members, in the list's order — LIST.COMBINATIONS([1, 2, 3], 2) is [[1, 2], [1, 3], [2, 3]]; a size of 0 is [[]], and one past the list is []. A run that would build more than the limit of one list's members fails before it builds", family),
+    b!("LIST.COMBINATION_PAIRS", [p("list", T::List)], R::Derived, "every pair of two members, in the list's order — LIST.COMBINATION_PAIRS([1, 2, 3]) is [[1, 2], [1, 3], [2, 3]]; fewer than 2 members is []", family),
+    b!("LIST.PERMUTATIONS", [p("list", T::List)], R::Derived, "every order the members can come in — LIST.PERMUTATIONS([1, 2, 3]) is [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]]; [] is [[]]. A run that would build more than the limit of one list's members fails before it builds", family),
+    b!("LIST.FLATTEN", [p("lists", T::Nested)], R::Derived, "a list of lists joined into one list, one level — LIST.FLATTEN([[1, 2], [3]]) is [1, 2, 3]; an absent member is skipped", family),
+    b!("LIST.KEY_FIND", [p("pairs", T::Nested), p("key", T::Any)], R::Derived, "the value of the first pair whose key equals a key — LIST.KEY_FIND([[\"a\", 1], [\"b\", 2]], \"b\") is 2; absent when no pair has it", family),
+    b!("LIST.KEY_FILTER", [p("pairs", T::Nested), p("key", T::Any)], R::Derived, "the values of every pair whose key equals a key — LIST.KEY_FILTER([[\"a\", 1], [\"b\", 2], [\"a\", 3]], \"a\") is [1, 3]; none is []", family),
+    b!("LIST.KEY_POP", [p("pairs", T::Nested), p("key", T::Any)], R::Derived, "the value of the first pair whose key equals a key, with the pairs left — LIST.KEY_POP([[\"a\", 1], [\"b\", 2]], \"a\") is [1, [[\"b\", 2]]]; absent when no pair has it", family),
+    b!("LIST.KEY_SET", [p("pairs", T::Nested), p("key", T::Any), p("value", T::Any)], R::Derived, "the pairs with a key's value set — LIST.KEY_SET([[\"a\", 1]], \"a\", 9) is [[\"a\", 9]]; the first pair with the key changes, and a key no pair has is added at the end", family),
     b!("DICT.KEYS", [p("dict", T::Dict)], R::Derived, "a dict's keys, as a list of text in no order — each key once; sort them before taking the first, joining or folding", family),
     b!("DICT.VALUES", [p("dict", T::Dict)], R::Derived, "a dict's values, as a list in no order — a dict of groups answers its groups", family),
     b!("DICT.ENTRIES", [p("dict", T::Dict)], R::Derived, "a dict's entries, each a `{ key, value }` dict, as a list in no order — sort them by their key before taking the first, joining or folding", family),
@@ -517,7 +545,7 @@ impl ParamType {
             T::Dates => Some(movement_parser::surface::table::MemberType::Date),
             T::Datetimes => Some(movement_parser::surface::table::MemberType::Datetime),
             T::Texts => Some(movement_parser::surface::table::MemberType::Text),
-            T::Scalar | T::Text | T::Number | T::Boolean | T::Date | T::Datetime | T::File | T::List | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
+            T::Scalar | T::Text | T::Number | T::Boolean | T::Date | T::Datetime | T::File | T::List | T::Nested | T::Any | T::Record | T::Dict | T::Options | T::Function | T::Type | T::Shape => None,
         }
     }
 }
@@ -541,7 +569,7 @@ pub fn param_accepts(param: ParamType, ty: &Ty) -> bool {
         Ty::File => param == T::File,
         // A list of numbers is a list here: its members are the member rule's
         // (families::calls `check_member_type`).
-        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::Numbers | T::Dates | T::Datetimes | T::Texts),
+        Ty::List { .. } | Ty::Tuple { .. } => matches!(param, T::List | T::Nested | T::Numbers | T::Dates | T::Datetimes | T::Texts),
         Ty::Dict { .. } => param == T::Dict,
         Ty::Json | Ty::Record(_) | Ty::HeldRecord(_) => false,
     }
@@ -558,6 +586,7 @@ pub fn describe_param_type(param: ParamType) -> &'static str {
         T::Datetime => "a date and time",
         T::File => "a file",
         T::List => "a list",
+        T::Nested => "a list of lists or of pairs",
         T::Numbers => "a list of numbers",
         T::Dates => "a list of dates",
         T::Datetimes => "a list of date and times",
