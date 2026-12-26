@@ -136,8 +136,8 @@ test('a person who arrives is linked to the company a walk finds: check, a deliv
     assert.deepEqual(companyOf(await personTitled(fake, 'Engineer')), [acme.id.record_id]);
     const runs = shown(dir);
     assert.equal(runs.length, 1, runs.join('\n'));
-    assert.match(runs[0]!, /"kind":"link"/, runs[0]);
-    assert.ok(runs[0]!.includes(acme.id.record_id), runs[0]);
+    const link = `"action":"link","committed":true,"values":{},"link":{"edgeName":"Company","toRecordType":"Companies","toExternalId":"${acme.id.record_id}"}`;
+    assert.ok(runs[0]!.includes(link), runs[0]);
   } finally {
     await fake.stop();
   }
@@ -172,8 +172,8 @@ test('listen-fire run links a tested only(…) end and unlinks two walked ends; 
     assert.deepEqual(companyOf(await personTitled(fake, 'Partner')), []);
 
     const runs = shown(dir);
-    assert.ok(runs.some((r) => r.includes('"kind":"link"')), runs.join('\n'));
-    assert.ok(runs.some((r) => r.includes('"kind":"unlink"')), runs.join('\n'));
+    assert.ok(runs.some((r) => r.includes('"action":"link"')), runs.join('\n'));
+    assert.ok(runs.some((r) => r.includes('"action":"unlink"')), runs.join('\n'));
   } finally {
     await fake.stop();
   }
