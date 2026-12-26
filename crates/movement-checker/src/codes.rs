@@ -125,6 +125,10 @@ pub const FIRE_CLOSURE_ARG: &str = "MOV_FIRE_CLOSURE_ARG";
 /// A `fire` written at the top of a file, outside any function: no run
 /// reaches it.
 pub const FIRE_OUTSIDE_FUNCTION: &str = "MOV_FIRE_OUTSIDE_FUNCTION";
+/// A statement at the top of a file that neither declares nor binds: code
+/// runs only by an export's run, a `fire` in another function or a listen's
+/// event, and none of them reaches it.
+pub const FILE_STATEMENT_NEVER_RUNS: &str = "MOV_FILE_STATEMENT_NEVER_RUNS";
 /// A resumed run still holds a value whose type is worked out again from
 /// the program (a record, a file, a closure), and the line that made it no
 /// longer gives it one (crate::resume_view). Never forgiven as past code.

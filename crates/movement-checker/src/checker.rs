@@ -449,6 +449,7 @@ impl<'c> Checker<'c> {
         // body's result infers it from the body there (`infer_movement`).
         let (bodies, own): (Vec<&Statement>, Vec<&Statement>) = statements.iter().partition(|statement| checks_a_body(statement));
         for statement in own.into_iter().chain(bodies) {
+            self.report_file_statement_never_runs(statement);
             self.check_statement_framed(statement, scope);
         }
     }

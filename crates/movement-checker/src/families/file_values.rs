@@ -7,9 +7,14 @@
 //! file-level value is a value: a literal, a built-in's value, a closure, a
 //! construction.
 //!
+//! A file's top level declares and binds, and runs nothing else: code runs
+//! only when an export is run, a `fire` in another function starts it, or a
+//! listen receives an event.
+//!
 //! - MOV_FILE_VALUE_RUNS
+//! - MOV_FILE_STATEMENT_NEVER_RUNS
 
-use movement_parser::ast::{RValue, Span};
+use movement_parser::ast::{RValue, Span, Statement};
 
 use crate::checker::Checker;
 use crate::codes;
@@ -58,4 +63,38 @@ impl Checker<'_> {
             span,
         );
     }
+
+    /// A statement of the file's top level that neither declares nor binds.
+    pub(crate) fn report_file_statement_never_runs(&mut self, statement: &Statement) {
+        let Some(what) = never_runs_at_file_level(statement) else { return };
+        self.report(
+            codes::FILE_STATEMENT_NEVER_RUNS,
+            format!(
+                "{what} is written at the top of the file, where it never runs: listen-fire never runs any code unless an export is explicitly run, a fire statement is executed in another function, or a listen receives an event. To run it, put it inside a function and run that function's export, fire that function from another function, or put it in a listen"
+            ),
+            statement.span(),
+        );
+    }
+}
+
+/// What the statement is, said to its author, when it never runs there.
+fn never_runs_at_file_level(statement: &Statement) -> Option<String> {
+    let what = match statement {
+        Statement::Import(_) | Statement::Assign(_) | Statement::Shape(_) | Statement::Type(_) | Statement::Movement(_) | Statement::Listen(_) => return None,
+        // Refused under their own codes, which already say nothing reaches them.
+        Statement::Fire(_) | Statement::Return(_) => return None,
+        Statement::Call(call) => return Some(format!("The call '{}(…)'", call.callee)),
+        Statement::Write(_) => "A write",
+        Statement::Match(_) => "A match",
+        Statement::Block(_) => "A walk",
+        Statement::Link(_) => "A link",
+        Statement::Unlink(_) => "An unlink",
+        Statement::Delete(_) => "A delete",
+        Statement::Refresh(_) => "A refresh",
+        Statement::If(_) => "An if",
+        Statement::Await(_) | Statement::Combinator(_) => "A wait",
+        Statement::Collection(_) => "A collection operation",
+        Statement::Error(_) => "A fail",
+    };
+    Some(what.to_string())
 }

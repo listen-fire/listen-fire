@@ -106,7 +106,7 @@ fn a_fire_carries_no_code() {
     // A function named as the argument is code too.
     assert!(codes(&go("fire Run(Decide)\n")).contains(&"MOV_FIRE_CLOSURE_ARG".to_string()));
     // The same call, not fired, takes the closure.
-    assert_eq!(codes("g = () => { return \"x\" }\nRun(g)\n"), NONE);
+    assert_eq!(codes(&go("g = () => { return \"x\" }\nRun(g)\n")), NONE);
 }
 
 /// A fire starts a run from inside one; written at the top of a file it
