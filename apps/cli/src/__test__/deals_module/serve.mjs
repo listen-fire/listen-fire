@@ -49,7 +49,7 @@ function answer(method, params) {
     case 'resolveEntity':
       return { candidates: [] };
     case 'getFieldValue':
-      return null;
+      return params.position?.identity?.data?.[params.fieldId] ?? null;
     case 'getRelated':
       return deals();
     default:
