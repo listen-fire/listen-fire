@@ -135,7 +135,9 @@ jobs:
       # browser, the engine's to the API only. The engine's warning line sits
       # about 256 KiB under its fail line, so the warning means the budget is
       # close (raised 2026-11-13 at 1,574,175 bytes; it grew about 65 KB in the
-      # fortnight before).
+      # fortnight before). Raised again 2026-12-26 at 2,085,237 bytes: the
+      # release adds 90 built ins and the Unicode tables text needs, and only
+      # the API fetches this file, never a browser.
       - name: Size budgets
         run: |
           budget() {
@@ -152,4 +154,4 @@ jobs:
             fi
           }
           budget movement_parser.wasm 409600 614400
-          budget movement.wasm 1835008 2097152
+          budget movement.wasm 2097152 2359296
