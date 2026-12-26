@@ -111,13 +111,14 @@ impl Adapters for World {
         assert_eq!(request.adapter_type, "world");
         ready(Ok(AdapterInstance {
             id: "w".into(),
-            methods: ["createRecord", "updateRecord", "resolveEntity", "getFieldValue", "getRelated", "awaitKeys", "describe"].map(String::from).to_vec(),
+            methods: ["createRecord", "updateRecord", "resolveEntity", "getFieldValue", "getRelated", "awaitKeys", "describe", "linkRecords"].map(String::from).to_vec(),
         }))
     }
 
     fn call(&mut self, call: AdapterCall) -> HostFuture<AdapterReply> {
         self.calls.push((call.method.clone(), call.args.clone()));
         ready(Ok(match call.method.as_str() {
+            "linkRecords" => AdapterReply::ok(Data::map([("created", Data::Bool(true))])),
             "getFieldValue" if call.args.get("fieldId").and_then(Data::as_text) == Some("Scroll") => AdapterReply::ok(Data::File(FileRef::made(
                 1,
                 FileDescriptor { name: Some("scroll.txt".into()), content_type: Some("text/plain".into()), size: Some(12.0), handle: Some("blob-1".into()) },
@@ -580,6 +581,27 @@ fn a_line_drafted_through_a_described_field_reaches_the_model_and_is_written() {
     for words in ["Dragon", "Ada", "a reply to this monster's slayer", "one line that thanks the slayer by name"] {
         assert!(asked.contains(words), "{words} in {asked}");
     }
+}
+
+/// The monster a listen hands its function is linked to the note a walk
+/// found, along a `Lair` the world lets a program write: both records the
+/// run read, each sent by its id and its type.
+#[test]
+fn the_listens_record_is_linked_to_a_record_a_walk_found() {
+    let mut catalog: Json = serde_json::from_str(CATALOG).unwrap();
+    catalog["adapters"]["world"]["schemas"][""]["positions"]["Monster"]["edges"]["Lair"]["writable"] = json!(true);
+    let catalog = Catalog::from_json(&catalog.to_string()).unwrap();
+    let source = movement("", "  game-[n:notes]-> {\n    link monster -[:Lair]-> n\n  }\n");
+    let refused: Vec<Problem> = check(&source, &catalog, LANGUAGE_VERSION).into_iter().filter(|p| p.severity == Severity::Error).collect();
+    assert_eq!(refused, vec![]);
+    let mut world = World::default();
+    let ran = finished(block_on(run(&mut Hosts::new().adapters(&mut world), &input(&source).catalog(catalog))));
+    let linked: Vec<&Data> = world.calls.iter().filter(|(method, _)| method == "linkRecords").map(|(_, args)| args).collect();
+    assert_eq!(linked.len(), 1, "{:?}", world.calls);
+    let end = |side: &str, field: &str| linked[0].get(side).and_then(|end| end.get(field)).and_then(Data::as_text).map(str::to_string);
+    assert_eq!((end("from", "recordType"), end("from", "externalId")), (Some("Monster".into()), Some("m1".into())));
+    assert_eq!((end("to", "recordType"), end("to", "externalId")), (Some("Note".into()), Some("note-lair".into())));
+    assert_eq!(ran.writes.last().and_then(|row| row.get("kind")).and_then(Data::as_text), Some("link"), "{:?}", ran.writes);
 }
 
 /// The world with deals whose `Stage` is a choice of "Won" or "Lost", and
