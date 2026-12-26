@@ -146,3 +146,20 @@ fn a_wrong_spelling_of_a_text_built_in_names_the_one_it_means() {
     let said = messages("  v = Text.reversed(t)");
     assert!(said[0].contains("turn a text around with `Text.reverse(text)`"), "{said:?}");
 }
+
+/// A member that `Text` and `List` both hold, written bare, names each
+/// namespace that holds it, as a call written on a value of no known type does.
+#[test]
+fn a_member_of_two_namespaces_written_bare_names_each_namespace() {
+    for (call, member) in [("reverse(t)", "reverse"), ("repeat(t, 2)", "repeat")] {
+        let said = messages(&format!("  v = {call}"));
+        assert_eq!(said.len(), 1, "{call}: {said:?}");
+        let sentence = format!("Unknown function '{member}' — '{member}' is in more than one place, `Text.{member}` and `List.{member}`: write the one that takes this value — ");
+        assert!(said[0].starts_with(&sentence), "{call}: {said:?}");
+    }
+    // `last` is also the retired spelling of `List.last`.
+    let said = messages("  v = last(xs)");
+    assert_eq!(said, ["the retired spelling `last` is written `Text.last` or `List.last`: write the one that takes this value"], "{said:?}");
+    let said = messages("  v = split(t, \",\")");
+    assert_eq!(said, ["the retired spelling `split` is written `Text.split` or `List.split`: write the one that takes this value"], "{said:?}");
+}

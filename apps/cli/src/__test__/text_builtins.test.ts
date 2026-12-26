@@ -214,6 +214,9 @@ const WRONG = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {
   g = Text.lstrip(t)
   h = Text.repeat(t, 1.5)
   i = Text.startsWith(Text.first(t), "a")
+  j = reverse(t)
+  k = repeat(t, 2)
+  l = last(t)
   return a
 }
 
@@ -235,6 +238,10 @@ test('another language spelling of a text built in is refused with the built in 
   said(11, 'MOV_V5_UNKNOWN_MEMBER', '`Text` has no member `lstrip` — remove the whitespace at the start of a text with `Text.trimStart(text)`');
   said(12, 'MOV_STDLIB_ARG_INVALID', 'Text.repeat takes a whole number here');
   assert.ok(new RegExp('texts\\.mvt:13:[^\\n]*Text\\.startsWith').test(checked.out), checked.out);
+  for (const [line, member] of [[14, 'reverse'], [15, 'repeat']] as const) {
+    said(line, 'MOV_FUNCTION_UNKNOWN', `Unknown function '${member}' — '${member}' is in more than one place, \`Text.${member}\` and \`List.${member}\`: write the one that takes this value`);
+  }
+  said(16, 'MOV_V5_SPELLING', 'the retired spelling `last` is written `Text.last` or `List.last`: write the one that takes this value');
 });
 
 const LONG = `${HEADER}function long(run: <manual-[:Invocations]->>) {
