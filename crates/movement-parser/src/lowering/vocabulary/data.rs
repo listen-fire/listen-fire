@@ -165,6 +165,7 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "BITWISE_NOT", id: "number.bitwise_not", signature: "NUMBER.BITWISE_NOT(n)", arity: Arity { min: 1, max: 1 } },
                 FamilyFunction { name: "BITWISE_SHIFT_LEFT", id: "number.bitwise_shift_left", signature: "NUMBER.BITWISE_SHIFT_LEFT(n, by)", arity: Arity { min: 2, max: 2 } },
                 FamilyFunction { name: "BITWISE_SHIFT_RIGHT", id: "number.bitwise_shift_right", signature: "NUMBER.BITWISE_SHIFT_RIGHT(n, by)", arity: Arity { min: 2, max: 2 } },
+                FamilyFunction { name: "RANDOM", id: "number.random", signature: "NUMBER.RANDOM(max)", arity: Arity { min: 1, max: 1 } },
             ],
         },
         Family {
@@ -200,6 +201,8 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "KEY_FILTER", id: "list.key_filter", signature: "LIST.KEY_FILTER(pairs, key)", arity: Arity { min: 2, max: 2 } },
                 FamilyFunction { name: "KEY_POP", id: "list.key_pop", signature: "LIST.KEY_POP(pairs, key)", arity: Arity { min: 2, max: 2 } },
                 FamilyFunction { name: "KEY_SET", id: "list.key_set", signature: "LIST.KEY_SET(pairs, key, value)", arity: Arity { min: 3, max: 3 } },
+                FamilyFunction { name: "SHUFFLE", id: "list.shuffle", signature: "LIST.SHUFFLE(list)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "SAMPLE", id: "list.sample", signature: "LIST.SAMPLE(list, count)", arity: Arity { min: 2, max: 2 } },
             ],
         },
         Family {

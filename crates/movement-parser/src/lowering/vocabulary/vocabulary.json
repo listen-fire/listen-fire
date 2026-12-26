@@ -135,7 +135,8 @@
         { "name": "BITWISE_EXCLUSIVE_OR", "params": ["a", "b"] },
         { "name": "BITWISE_NOT", "params": ["n"] },
         { "name": "BITWISE_SHIFT_LEFT", "params": ["n", "by"] },
-        { "name": "BITWISE_SHIFT_RIGHT", "params": ["n", "by"] }
+        { "name": "BITWISE_SHIFT_RIGHT", "params": ["n", "by"] },
+        { "name": "RANDOM", "params": ["max"] }
       ]
     },
     {
@@ -168,7 +169,9 @@
         { "name": "KEY_FIND", "params": ["pairs", "key"] },
         { "name": "KEY_FILTER", "params": ["pairs", "key"] },
         { "name": "KEY_POP", "params": ["pairs", "key"] },
-        { "name": "KEY_SET", "params": ["pairs", "key", "value"] }
+        { "name": "KEY_SET", "params": ["pairs", "key", "value"] },
+        { "name": "SHUFFLE", "params": ["list"] },
+        { "name": "SAMPLE", "params": ["list", "count"] }
       ]
     },
     {

@@ -815,6 +815,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("NUMBER.BITWISE_NOT", "Number.bitwiseNot", Same),
     row("NUMBER.BITWISE_SHIFT_LEFT", "Number.bitwiseShiftLeft", Same),
     row("NUMBER.BITWISE_SHIFT_RIGHT", "Number.bitwiseShiftRight", Same),
+    row("NUMBER.RANDOM", "Number.random", Same),
     // A collection op: its function runs once per whole number.
     row("RANGE", "Number.range", SecondBeforeFunction),
     // Boolean
@@ -889,6 +890,8 @@ pub const SPELLINGS: &[Spelling] = &[
     row("LIST.KEY_FILTER", "List.keyFilter", Same),
     row("LIST.KEY_POP", "List.keyPop", Same),
     row("LIST.KEY_SET", "List.keySet", Same),
+    row("LIST.SHUFFLE", "List.shuffle", Same),
+    row("LIST.SAMPLE", "List.sample", Same),
     // List, from Gleam's `list`: the collection ops that take a function
     row("INDEXMAP", "List.indexMap", SettingsLast),
     row("INDEXFOLD", "List.indexFold", ReduceOrder),
@@ -1048,6 +1051,9 @@ pub const OFFERED: &[Offered] = &[
     offered("Url.queryToText", "write key and value pairs as a query"),
     offered("Url.percentEncode", "percent encode a text"),
     offered("Url.percentDecode", "percent decode a text"),
+    offered("Number.random", "draw a whole number at random"),
+    offered("List.shuffle", "put a list's members in a random order"),
+    offered("List.sample", "pick members of a list at random"),
 ];
 
 /// A word another language writes for a built-in, matched in any letter
@@ -1127,17 +1133,27 @@ pub const OTHER_WORDS: &[(&str, &str)] = &[
     ("urlparse", "Url.parse"),
     ("urljoin", "Url.merge"),
     ("urlencode", "Url.queryToText"),
+    ("random", "Number.random"),
+    ("random", "List.sample"),
+    ("rand", "Number.random"),
+    ("randint", "Number.random"),
+    ("randrange", "Number.random"),
+    ("randomInt", "Number.random"),
+    ("choice", "List.sample"),
 ];
 
 /// A word whose arguments mean something other than the built-in's it
 /// names: JavaScript's `substr` takes a length where `Text.slice` takes an
-/// end. The message names the built-in, and no edit renames the call.
-pub const OTHER_WORDS_OTHER_ARGUMENTS: &[&str] = &["substr"];
+/// end, Python's `randint` a lowest and a highest it may draw where
+/// `Number.random` takes a most it never draws, and `choice` one member where
+/// `List.sample` takes a count. The message names the built-in, and no edit
+/// renames the call.
+pub const OTHER_WORDS_OTHER_ARGUMENTS: &[&str] = &["substr", "randint", "choice"];
 
 /// A namespace of another language (Gleam's modules, JavaScript's `Math`),
 /// matched in any letter case, and the namespace it means.
 pub const OTHER_NAMESPACES: &[(&str, &str)] =
-    &[("string", "Text"), ("int", "Number"), ("float", "Number"), ("bool", "Boolean"), ("list", "List"), ("uri", "Url"), ("math", "Number")];
+    &[("string", "Text"), ("int", "Number"), ("float", "Number"), ("bool", "Boolean"), ("list", "List"), ("uri", "Url"), ("math", "Number"), ("random", "Number")];
 
 /// An operator the language does not have, and the built-in (`OFFERED`)
 /// that does its job.
@@ -1158,6 +1174,7 @@ pub const OTHER_FORMS: &[(&str, usize, &str)] = &[
     ("number.min", 1, "the smallest of a list is `Number.smallest(list)`"),
     ("number.largest", 2, "the larger of two numbers is `Number.max(a, b)`"),
     ("number.smallest", 2, "the smaller of two numbers is `Number.min(a, b)`"),
+    ("number.random", 0, "it draws from 0 up to, not including, `max`, and a fraction is `Number.random(1000000) / 1000000`"),
 ];
 
 /// What a call of the family function `id` with `given` arguments means instead.
