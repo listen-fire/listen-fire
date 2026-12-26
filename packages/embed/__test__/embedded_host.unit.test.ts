@@ -267,6 +267,27 @@ listen to book-[:Note]-> fire texted
     expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '1 4 éfaC --🇩🇪 é whole before' }]);
   });
 
+  it('runs List.indexMap, handing its function each member and its position', async () => {
+    const { host, notes, written } = setup();
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+    const source = `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function listed(note: <book-[:Note]->>) {
+  numbered = List.indexMap(["a", "b", "c"], (x, i) => "\${i}\${x}")
+  write book-[:Note]-> { Title: Text.join(numbered, " ") }
+}
+
+listen to book-[:Note]-> fire listed
+`;
+    expect(await host.save('acme', { name: 'listed', source })).toEqual({ saved: true, listens: 1 });
+    const [fired] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] })).runs;
+    expect(fired?.outcome).toMatchObject({ ok: true });
+    expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '0a 1b 2c' }]);
+  });
+
   it('parks a run that sleeps, and the tick past its wake steps it on to its write', async () => {
     let now = new Date('2026-10-27T09:00:00.000Z');
     const { host, notes, written } = setup({ now: () => now });
