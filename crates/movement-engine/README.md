@@ -55,7 +55,7 @@ the checker. The conformance corpora run on this engine.
 | `call` | calls of the movements a program declares: the call's step, the callee's scope, its arguments bound, its value, the depth |
 | `fire` | the `fire` statement: its arguments written for the new run to stand on alone and the host asked (`runs.fire`) to start it; `fire_fits`, whether arguments fit a function as its file reads now |
 | `write` | the `write` statement: targets (a WHERE on one included), fields, identity, update or create, the firing record |
-| `verbs` | `match`, `link`, `unlink`, `delete`: the identity half of a write on its own, edges between two handles, a record removed |
+| `verbs` | `match`, `link`, `unlink`, `delete`: the identity half of a write on its own, edges between two records of one connection (written, found or read), a record removed |
 | `traverse` | traversal blocks over adapter edges: the head's graph, the hop's fetch, the member gate, the WHERE per landed record, ORDER BY / LIMIT, the body per landing; the walks an expression reads, `EXISTS` and a pick |
 | `is_test` | a condition's `IS <type>`: the event, a handle, a landing, a node declaration's structure |
 | `order_limit` | a hop's pushdown (closed over its scope) and its ORDER BY / LIMIT over what came back, sorted as V8 sorted (the TypeScript it was ported from is gone) |
@@ -541,14 +541,20 @@ id per mint reproduces exactly (identity, in the TypeScript).
   under `readRecord`'s answer. A miss ends the enclosing scope quietly
   (`ScopeEndedQuietly`): a block's iteration skips, the movement's body
   stops, the run completes with what it wrote.
-- **`link a -[:e]-> b`** and **`unlink`**: both endpoints written (or
-  matched) handles in one graph; the edge, where the from side's type is
-  declared, must be one of its edges and land on the to side's type; then
-  `linkRecords` / `unlinkRecords` `{from: {recordType, externalId}, edgeName,
-  to, mutationContext}` under the edge's lock (`edge <system> <from> <edge>
+- **`link a -[:e]-> b`** and **`unlink`**: two records of one connection,
+  each found as `write x { … }` and `delete x` find theirs (a write's
+  handle, a walk's landing, the record a listen hands its function), by its
+  id, its type (the module's stamp for a record read) and its connection,
+  compared by name; the edge, where the from side's type is declared, must
+  be one of its edges and land on the to side's type; the from record's
+  carried values are thrown away, as an update's are; then `linkRecords` /
+  `unlinkRecords` `{from: {recordType, externalId}, edgeName, to,
+  mutationContext}` under the edge's lock (`edge <system> <from> <edge>
   <to>`), and a `kind: "link"` / `"unlink"` row with both endpoints' write
-  origins as provenance (`created` is what the adapter answered: `created`,
-  `removed`). An adapter without the method fails the statement by name.
+  origins as provenance, an empty trail for a record read (`created` is what
+  the adapter answered: `created`, `removed`). An end that is not one record
+  stops the run naming the statement. An adapter without the method fails
+  the statement by name.
 - **`link a -[:e]-> { … }`**: the body is a match (its row, its quiet end)
   and the link joins what it found.
 - **`delete x`**: the record a handle or a traversed record stands on (the
