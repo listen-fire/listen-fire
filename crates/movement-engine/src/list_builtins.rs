@@ -21,7 +21,7 @@ fn members(list: &Js, call: &str) -> Result<Vec<Js>, EvalError> {
 }
 
 /// A count, size or place: a whole number, clamped to what a list can hold.
-fn whole(value: &Js, call: &str, what: &str) -> Result<i64, EvalError> {
+pub(crate) fn whole(value: &Js, call: &str, what: &str) -> Result<i64, EvalError> {
     let x = if value.is_nullish() { f64::NAN } else { value.to_number() };
     if x.is_nan() || x.is_infinite() || x.fract() != 0.0 {
         let given = if value.is_nullish() { "absent".to_string() } else { value.to_js_string() };

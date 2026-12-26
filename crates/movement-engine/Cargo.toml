@@ -39,6 +39,10 @@ serde_json = { version = "1", features = ["float_roundtrip", "raw_value", "unbou
 # WHATWG URL parsing (src/url_parts.rs), in every build, wasm32 included: the
 # language reads a URL alike whatever runtime hosts the engine.
 url = "2.5.8"
+# Unicode's grapheme clusters (src/text_builtins.rs), in every build, wasm32
+# included, so a text counts what a person sees as one character alike
+# whatever runtime hosts the engine. No dependencies of its own.
+unicode-segmentation = "1.12"
 
 [features]
 # The environment services natively (src/env_services.rs): a zone database

@@ -13,6 +13,7 @@ use crate::js_date;
 use crate::js_regex::{Regex, RegexError};
 use crate::list_builtins;
 use crate::number;
+use crate::text_builtins;
 use movement_parser::lowering::expression::{FilterOperator, OrderDirection, SortCompare};
 
 /// The 17 flat built-ins `applyMovementFunction` runs (`coalesce` is the
@@ -95,7 +96,8 @@ pub fn apply_flat(id: &str, args: &[Js]) -> Result<Js, EvalError> {
         "length" => match &a {
             Js::Undefined | Js::Null => Js::Number(0.0),
             Js::Array(list) => Js::Number(list.items().len() as f64),
-            other => Js::Number(js::len_chars(&other.to_js_string()) as f64),
+            // What a person sees as one character (the owner's ruling, 2026-12-26): a flag is one.
+            other => Js::Number(text_builtins::length(&other.to_js_string()) as f64),
         },
         "abs" => Js::Number(a.to_number().abs()),
         "round" => Js::Number(a.to_number().round()),
@@ -162,6 +164,29 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "text.slug" => text_slug(&a, around.services),
         "text.pairs" => Ok(text_pairs(&a, &b)),
         "text.serialise" => text_serialise(&a, &b),
+        "text.starts_with" => Ok(text_builtins::starts_with(&a, &b)),
+        "text.ends_with" => Ok(text_builtins::ends_with(&a, &b)),
+        "text.replace_all" => text_builtins::replace_all(&a, &b, &arg(args, 2)),
+        "text.trim_start" => text_builtins::trim_start(&a),
+        "text.trim_end" => text_builtins::trim_end(&a),
+        "text.remove_prefix" => text_builtins::remove_prefix(&a, &b),
+        "text.remove_suffix" => text_builtins::remove_suffix(&a, &b),
+        "text.crop" => text_builtins::crop(&a, &b),
+        "text.split_once" => text_builtins::split_once(&a, &b),
+        "text.repeat" => text_builtins::repeat(&a, &b, &around.limits),
+        "text.capitalise" => text_builtins::capitalise(&a),
+        "text.first" => text_builtins::first(&a),
+        "text.last" => text_builtins::last(&a),
+        "text.slice" => text_builtins::slice(&a, &b, &arg(args, 2)),
+        "text.drop_start" => text_builtins::drop_start(&a, &b),
+        "text.drop_end" => text_builtins::drop_end(&a, &b),
+        "text.pad_start" => text_builtins::pad(text_builtins::End::Start, &a, &b, &arg(args, 2), &around.limits),
+        "text.pad_end" => text_builtins::pad(text_builtins::End::End, &a, &b, &arg(args, 2), &around.limits),
+        "text.reverse" => text_builtins::reverse(&a),
+        "text.pop_grapheme" => text_builtins::pop_grapheme(&a),
+        "text.to_graphemes" => Ok(text_builtins::to_graphemes(&a)),
+        "text.to_code_points" => Ok(text_builtins::to_code_points(&a)),
+        "text.from_code_point" => Ok(text_builtins::from_code_point(&a)),
         "url.host" => url_host(&a),
         "number.format" => Ok(number_format(&a, &b)),
         "number.sum" => Ok(number_fold(NumberFold::Sum, &a)),

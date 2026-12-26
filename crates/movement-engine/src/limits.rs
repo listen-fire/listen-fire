@@ -87,6 +87,15 @@ impl LimitExceeded {
         )
     }
 
+    /// A text built in whose answer would be longer than one text may be,
+    /// refused before the answer is built.
+    pub fn built_text(call: &str, bytes: u128, limit: usize) -> LimitExceeded {
+        LimitExceeded::new(
+            "MOVENG_LIMIT_TEXT_SIZE",
+            format!("{call} would build a text of {bytes} bytes, more than the {limit} one text may hold (MOVEMENT_MAX_TEXT_BYTES). Give it a shorter text or a smaller count"),
+        )
+    }
+
     pub fn result(bytes: usize, limit: usize) -> LimitExceeded {
         LimitExceeded::new("MOVENG_LIMIT_RESULT_SIZE", format!("this segment's result is {bytes} bytes, over the limit of {limit}"))
     }

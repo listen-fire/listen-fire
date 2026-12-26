@@ -1,5 +1,274 @@
 //! The text built ins modelled on Gleam's `string`
 //! (plans/next-release-2026-12-26/BUILTINS-PLAN.md, batch 3).
+//!
+//! Every count, cut and match is by what a person sees as one character, a
+//! grapheme cluster as Unicode's extended rules draw it (the owner's ruling,
+//! 2026-12-26): a flag, a family emoji and an accent written as two code
+//! points are each one. So a match must start and end where characters do:
+//! `e` is not a suffix of "Café" written with a combining accent.
+//!
+//! An absent text answers absent, as `Text.trim` does; a test of one is
+//! false, as `Number.looselyEquals` of an absent number is. A count, a
+//! length or a place that is no whole number fails the run naming it, and a
+//! function that can build a long text (`repeat`, the pads) holds its answer
+//! to the host's text limit before it builds it.
+
+use unicode_segmentation::UnicodeSegmentation;
+
+use crate::eval::EvalError;
+use crate::js::{self, Js};
+use crate::limits::{LimitExceeded, Limits};
+use crate::list_builtins::whole;
+
+/// A text's characters, as a person sees them.
+pub fn graphemes(text: &str) -> Vec<&str> {
+    text.graphemes(true).collect()
+}
+
+/// `Text.length` of a text.
+pub fn length(text: &str) -> usize {
+    text.graphemes(true).count()
+}
+
+fn text_of(value: &Js) -> Option<String> {
+    (!value.is_nullish()).then(|| value.to_js_string())
+}
+
+/// The answer of a function that answers text: absent where any text it
+/// reads is absent.
+fn texts<const N: usize>(values: [&Js; N], answer: impl FnOnce([String; N]) -> Result<Js, EvalError>) -> Result<Js, EvalError> {
+    let mut read: [String; N] = std::array::from_fn(|_| String::new());
+    for (slot, value) in read.iter_mut().zip(values) {
+        match text_of(value) {
+            Some(text) => *slot = text,
+            None => return Ok(Js::Null),
+        }
+    }
+    answer(read)
+}
+
+/// Where `needle`'s characters start in `hay`'s at or after `from`, matched
+/// character by character.
+fn find(hay: &[&str], needle: &[&str], from: usize) -> Option<usize> {
+    (from..=hay.len().checked_sub(needle.len())?).find(|&at| hay[at..at + needle.len()] == *needle)
+}
+
+fn joined(characters: &[&str]) -> Js {
+    Js::str(characters.concat())
+}
+
+pub fn starts_with(text: &Js, prefix: &Js) -> Js {
+    match (text_of(text), text_of(prefix)) {
+        (Some(text), Some(prefix)) => Js::Bool(graphemes(&text).starts_with(&graphemes(&prefix))),
+        _ => Js::Bool(false),
+    }
+}
+
+pub fn ends_with(text: &Js, suffix: &Js) -> Js {
+    match (text_of(text), text_of(suffix)) {
+        (Some(text), Some(suffix)) => Js::Bool(graphemes(&text).ends_with(&graphemes(&suffix))),
+        _ => Js::Bool(false),
+    }
+}
+
+/// Every match, left to right, replaced by `with` as written: no `$&`.
+pub fn replace_all(text: &Js, each: &Js, with: &Js) -> Result<Js, EvalError> {
+    texts([text, each, with], |[text, each, with]| {
+        let (hay, needle) = (graphemes(&text), graphemes(&each));
+        if needle.is_empty() {
+            return Ok(Js::str(text.as_str()));
+        }
+        let (mut out, mut at) = (String::new(), 0);
+        while let Some(found) = find(&hay, &needle, at) {
+            out.push_str(&hay[at..found].concat());
+            out.push_str(&with);
+            at = found + needle.len();
+        }
+        out.push_str(&hay[at..].concat());
+        Ok(Js::str(out))
+    })
+}
+
+pub fn trim_start(text: &Js) -> Result<Js, EvalError> {
+    texts([text], |[text]| Ok(Js::str(text.trim_start())))
+}
+
+pub fn trim_end(text: &Js) -> Result<Js, EvalError> {
+    texts([text], |[text]| Ok(Js::str(text.trim_end())))
+}
+
+pub fn remove_prefix(text: &Js, prefix: &Js) -> Result<Js, EvalError> {
+    texts([text, prefix], |[text, prefix]| {
+        let (all, prefix) = (graphemes(&text), graphemes(&prefix));
+        Ok(if all.starts_with(&prefix) { joined(&all[prefix.len()..]) } else { Js::str(text.as_str()) })
+    })
+}
+
+pub fn remove_suffix(text: &Js, suffix: &Js) -> Result<Js, EvalError> {
+    texts([text, suffix], |[text, suffix]| {
+        let (all, suffix) = (graphemes(&text), graphemes(&suffix));
+        Ok(if all.ends_with(&suffix) { joined(&all[..all.len() - suffix.len()]) } else { Js::str(text.as_str()) })
+    })
+}
+
+/// The text from the first match of `before` on; no match is the whole text.
+pub fn crop(text: &Js, before: &Js) -> Result<Js, EvalError> {
+    texts([text, before], |[text, before]| {
+        let all = graphemes(&text);
+        Ok(match find(&all, &graphemes(&before), 0) {
+            Some(at) => joined(&all[at..]),
+            None => Js::str(text.as_str()),
+        })
+    })
+}
+
+/// What comes before the first match of `on` and what comes after it, or
+/// absent where there is none. An empty `on` matches at the start, as
+/// `Text.startsWith` finds an empty prefix.
+pub fn split_once(text: &Js, on: &Js) -> Result<Js, EvalError> {
+    texts([text, on], |[text, on]| {
+        let (all, on) = (graphemes(&text), graphemes(&on));
+        Ok(match find(&all, &on, 0) {
+            Some(at) => Js::array(vec![joined(&all[..at]), joined(&all[at + on.len()..])]),
+            None => Js::Null,
+        })
+    })
+}
+
+/// The answer's size, held to the text limit before anything is built.
+fn within_limit(call: &str, bytes: u128, limits: &Limits) -> Result<(), EvalError> {
+    if bytes > limits.max_text_bytes as u128 {
+        return Err(EvalError::Limit(LimitExceeded::built_text(call, bytes, limits.max_text_bytes)));
+    }
+    Ok(())
+}
+
+pub fn repeat(text: &Js, times: &Js, limits: &Limits) -> Result<Js, EvalError> {
+    let times = whole(times, "Text.repeat", "times")?.max(0) as u128;
+    texts([text], |[text]| {
+        within_limit("Text.repeat", text.len() as u128 * times, limits)?;
+        Ok(Js::str(text.repeat(times as usize)))
+    })
+}
+
+pub fn capitalise(text: &Js) -> Result<Js, EvalError> {
+    texts([text], |[text]| {
+        let all = graphemes(&text);
+        Ok(match all.split_first() {
+            Some((first, rest)) => Js::str(js::to_upper_case(first) + &js::to_lower_case(&rest.concat())),
+            None => Js::str(""),
+        })
+    })
+}
+
+pub fn first(text: &Js) -> Result<Js, EvalError> {
+    texts([text], |[text]| Ok(graphemes(&text).first().map_or(Js::Null, |c| Js::str(*c))))
+}
+
+pub fn last(text: &Js) -> Result<Js, EvalError> {
+    texts([text], |[text]| Ok(graphemes(&text).last().map_or(Js::Null, |c| Js::str(*c))))
+}
+
+/// A place in a text of `count` characters, a negative one from its end, as
+/// JavaScript's `slice` reads it.
+fn place(at: i64, count: usize) -> usize {
+    let count = count as i64;
+    (if at < 0 { count + at } else { at }).clamp(0, count) as usize
+}
+
+/// From `start` up to, not including, `end`; no `end` is to the end.
+pub fn slice(text: &Js, start: &Js, end: &Js) -> Result<Js, EvalError> {
+    let start = whole(start, "Text.slice", "start")?;
+    let end = if end.is_nullish() { None } else { Some(whole(end, "Text.slice", "end")?) };
+    texts([text], |[text]| {
+        let all = graphemes(&text);
+        let (from, to) = (place(start, all.len()), end.map_or(all.len(), |end| place(end, all.len())));
+        Ok(if from >= to { Js::str("") } else { joined(&all[from..to]) })
+    })
+}
+
+pub fn drop_start(text: &Js, count: &Js) -> Result<Js, EvalError> {
+    let count = whole(count, "Text.dropStart", "count")?;
+    texts([text], |[text]| {
+        let all = graphemes(&text);
+        Ok(joined(&all[count.clamp(0, all.len() as i64) as usize..]))
+    })
+}
+
+pub fn drop_end(text: &Js, count: &Js) -> Result<Js, EvalError> {
+    let count = whole(count, "Text.dropEnd", "count")?;
+    texts([text], |[text]| {
+        let all = graphemes(&text);
+        Ok(joined(&all[..all.len() - count.clamp(0, all.len() as i64) as usize]))
+    })
+}
+
+/// Which end of the text a pad goes on.
+#[derive(Clone, Copy)]
+pub enum End {
+    Start,
+    End,
+}
+
+/// The text with `pad` repeated, and cut to fit, at one end until it is
+/// `length` characters; one that long already, or an empty pad, leaves it.
+pub fn pad(end: End, text: &Js, length: &Js, pad: &Js, limits: &Limits) -> Result<Js, EvalError> {
+    let call = match end {
+        End::Start => "Text.padStart",
+        End::End => "Text.padEnd",
+    };
+    let wanted = whole(length, call, "length")?;
+    texts([text, pad], |[text, pad]| {
+        let (count, pad) = (self::length(&text) as i64, graphemes(&pad));
+        if count >= wanted || pad.is_empty() {
+            return Ok(Js::str(text.as_str()));
+        }
+        let needed = (wanted - count) as usize;
+        let (whole_pads, part) = (needed / pad.len(), pad[..needed % pad.len()].concat());
+        let one = pad.concat();
+        within_limit(call, text.len() as u128 + one.len() as u128 * whole_pads as u128 + part.len() as u128, limits)?;
+        let padding = one.repeat(whole_pads) + &part;
+        Ok(Js::str(match end {
+            End::Start => padding + &text,
+            End::End => text + &padding,
+        }))
+    })
+}
+
+pub fn reverse(text: &Js) -> Result<Js, EvalError> {
+    texts([text], |[text]| Ok(Js::str(text.graphemes(true).rev().collect::<String>())))
+}
+
+/// The first character and the rest, or absent for an empty text.
+pub fn pop_grapheme(text: &Js) -> Result<Js, EvalError> {
+    texts([text], |[text]| {
+        let all = graphemes(&text);
+        Ok(match all.split_first() {
+            Some((first, rest)) => Js::array(vec![Js::str(*first), joined(rest)]),
+            None => Js::Null,
+        })
+    })
+}
+
+/// A function that answers a list reads an absent text as an empty one, as
+/// a list function reads an absent list.
+pub fn to_graphemes(text: &Js) -> Js {
+    Js::array(text_of(text).map_or_else(Vec::new, |text| graphemes(&text).into_iter().map(Js::str).collect()))
+}
+
+pub fn to_code_points(text: &Js) -> Js {
+    Js::array(text_of(text).map_or_else(Vec::new, |text| text.chars().map(|c| Js::Number(f64::from(u32::from(c)))).collect()))
+}
+
+/// The text of a list of code points, or absent where one is no Unicode
+/// scalar value (a half of a surrogate pair, a fraction, past U+10FFFF).
+pub fn from_code_point(numbers: &Js) -> Js {
+    let scalar = |member: &Js| match member {
+        Js::Number(n) if n.fract() == 0.0 && (0.0..=f64::from(u32::from(char::MAX))).contains(n) => char::from_u32(*n as u32),
+        _ => None,
+    };
+    crate::stdlib::members_of(numbers).iter().map(scalar).collect::<Option<String>>().map_or(Js::Null, Js::str)
+}
 
 #[cfg(test)]
 mod tests {
