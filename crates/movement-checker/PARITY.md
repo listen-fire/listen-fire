@@ -175,6 +175,7 @@ A code is at parity when every diagnostic of it on the corpus is matched exactly
 | MOV_LINKED_NEEDS_TYPE | writes | 35 | 35 | 0 | 0 | 0 | yes |
 | MOV_LINKED_TYPE_MISMATCH | writes | 18 | 18 | 0 | 0 | 0 | yes |
 | MOV_LINKED_UNKNOWN_EDGE | writes | 74 | 74 | 0 | 0 | 0 | yes |
+| MOV_LINK_END_NOT_RECORD | writes (added in 0.18.2, after the harness last ran: the TypeScript checker has no such code) | — | — | — | — | — | — |
 | MOV_LINK_MATCH_BODY_RETIRED | writes | 35 | 35 | 0 | 0 | 0 | yes |
 | MOV_LINK_UNSUPPORTED_EDGE | writes | 19 | 19 | 0 | 0 | 0 | yes |
 | MOV_LISTEN_ALIAS_DUPLICATE | listens | 6 | 6 | 0 | 0 | 0 | yes |

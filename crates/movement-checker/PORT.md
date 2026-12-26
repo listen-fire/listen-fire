@@ -335,6 +335,7 @@ The family is also the Rust module (`src/families/<family>.rs`).
 | MOV_LINKED_TARGET_NOT_WRITABLE | (declared, never raised) | 0 |
 | MOV_LINKED_TYPE_MISMATCH | check.ts:checkLinkedPath ×2 | 9 |
 | MOV_LINKED_UNKNOWN_EDGE | check.ts:checkLinkedPath | 29 |
+| MOV_LINK_END_NOT_RECORD | none: added in 0.18.2 in this crate only (`check_link_end`) | 0 |
 | MOV_LINK_MATCH_BODY_RETIRED | check.ts:reportLinkBodyRetired | 0 |
 | MOV_LINK_UNSUPPORTED_EDGE | check.ts:reportUnlinkableEdge | 9 |
 | MOV_MATCH_MISS_CONTINUES | check.ts:checkMatch | 0 |

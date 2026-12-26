@@ -9,8 +9,8 @@ use super::{EdgeNamed, EdgeUse, RecordOf, edges_declared_by, record_of};
 use crate::checker::Checker;
 use crate::codes;
 use crate::families::names::spell_name;
-use crate::scope::{Resolution, ScopeId, SymbolKind};
-use crate::types::field::{Ty, spell_type, strip_absent, union_members};
+use crate::scope::{Resolution, ScopeId};
+use crate::types::field::{Ty, collection_element_of, spell_type, strip_absent, union_members};
 use crate::types::position::{InstanceRef, Position, describe_position, display_name_of, instance_of_ref, is_of, same_instance};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -48,51 +48,57 @@ pub struct LinkEnds<'a> {
 }
 
 impl Checker<'_> {
-    /// `checkLink` and `checkUnlink`, the ends: each is a record the run
-    /// wrote or matched, as the engine joins only those. A name that holds
-    /// a record the run read is refused, with what does the job instead.
+    /// `checkLink` and `checkUnlink`, the ends: each is one record, however
+    /// the run came to hold it, read by the rule `write x { … }` reads its
+    /// record by. A list or a value is refused; then the edge.
     pub fn check_link_ends(&mut self, ends: LinkEnds<'_>, scope: ScopeId) {
-        if !self.report_read_end(ends, scope) {
+        let names = std::iter::once(ends.from).chain(ends.to);
+        let records = names.map(|name| self.check_link_end(ends, name, scope)).fold(true, |all, one| all && one);
+        if records {
             self.check_link_edge(ends, scope);
         }
     }
 
-    /// Whether an end of `ends` holds a record the run read: reported.
-    fn report_read_end(&mut self, ends: LinkEnds<'_>, scope: ScopeId) -> bool {
-        let LinkEnds { verb, from, edge, to, span } = ends;
-        let Some((name, read)) = std::iter::once(from).chain(to).find_map(|name| Some((name, self.read_record(name, scope)?))) else {
-            return false;
+    /// Whether `name`, an end of `ends`, may hold one record: a list or a
+    /// value is reported.
+    fn check_link_end(&mut self, ends: LinkEnds<'_>, name: &str, scope: ScopeId) -> bool {
+        let Resolution::Found(id) = self.scopes.resolve(scope, name) else { return true };
+        let symbol = self.scopes.symbol(id);
+        let (types, kind) = (symbol.types.clone(), symbol.kind);
+        let message = match record_of(&types, kind) {
+            RecordOf::Record(_) => return true,
+            RecordOf::Value(what) => format!("'{name}' is {what}; a link joins two records"),
+            RecordOf::Unknown => match types.field.as_ref().and_then(collection_element_of) {
+                Some(element) => self.list_end_message(ends, name, &element),
+                None => return true,
+            },
         };
-        let remedy = if name == from && verb == LinkVerb::Link {
-            format!(" To make a new record joined to '{from}', write it through the edge: `{}` creates the record and the relationship together.", self.code(&format!("write {from}-[:{edge}]-> {{ … }}")))
-        } else {
-            String::new()
-        };
-        self.report(
-            codes::LINK_READ_RECORD,
-            format!(
-                "'{name}' is {read}, a record this run read, and {} joins only records the run itself wrote or matched, so every run would stop here.{remedy}",
-                verb.one()
-            ),
-            span,
-        );
-        true
+        self.report(codes::LINK_END_NOT_RECORD, message, ends.span);
+        false
     }
 
-    /// What `name` holds when it is a record the run read rather than
-    /// wrote: a walk's alias, or what arrived for a listen's function. A
-    /// parameter of another function holds what its caller hands it.
-    fn read_record(&self, name: &str, scope: ScopeId) -> Option<&'static str> {
-        let Resolution::Found(id) = self.scopes.resolve(scope, name) else { return None };
-        let symbol = self.scopes.symbol(id);
-        if matches!(symbol.types.pos, Some(Position::Local(_))) {
-            return None;
-        }
-        match symbol.kind {
-            SymbolKind::Alias => Some("a walk's alias"),
-            SymbolKind::Param if symbol.holds_arrival => Some("the record a listen hands this function"),
+    /// `name` holds a list of `element`: the block that links each, over
+    /// the collection that lands on the records' type where one does.
+    fn list_end_message(&self, ends: LinkEnds<'_>, name: &str, element: &Ty) -> String {
+        let LinkEnds { verb, from, edge, to, .. } = ends;
+        let record = match strip_absent(element) {
+            Ty::Record(Some(position)) => Some(&**position),
             _ => None,
-        }
+        };
+        let listed = record.map_or_else(|| spell_type(element), describe_position);
+        let head = format!("'{name}' is a list of {listed}; a link joins one record to one record.");
+        let walk = record.and_then(|position| {
+            let instance = instance_of_ref(Some(position))?;
+            let key = match position {
+                Position::Position(p) => p.position.as_str(),
+                _ => return None,
+            };
+            let (collection, _) = instance.schema.collections.iter().find(|(_, c)| c.target == key)?;
+            Some(format!("{}-[p:{collection}]->", instance.name))
+        });
+        let Some(walk) = walk else { return format!("{head} Link inside the block of the walk that finds them, one record at a time.") };
+        let (from, to) = if name == from { ("p", to.unwrap_or("…")) } else { (from, "p") };
+        format!("{head} Link inside a walk's block: {}", self.code(&format!("{walk} {{ {} {from} -[:{edge}]-> {to} }}", verb.word())))
     }
 
     /// `checkLink`, the rules half: a body form is retired.
@@ -151,31 +157,31 @@ impl Checker<'_> {
     }
 
     /// The to side of `ends` is of the type `declared` lands on, when both
-    /// ends are records of `instance` whose types are known.
+    /// ends' types are known: a type belongs to its connection, so a record
+    /// of another connection than `instance` is never it.
     fn check_link_lands(&mut self, ends: LinkEnds<'_>, instance: &InstanceRef, declared: &EdgeSchema, scope: ScopeId) {
         let LinkEnds { from, edge, to, span, .. } = ends;
         let Some(to) = to else { return };
-        if declared.polymorphic == Some(true) {
-            return;
-        }
         let Some(to_type) = self.symbol_position(to, scope) else { return };
-        let key = match &to_type {
-            Position::Position(p) if same_instance(&p.instance, instance) => p.position.as_str(),
-            Position::Handle(h) if same_instance(&h.instance, instance) => h.position.as_deref().unwrap_or(&h.written_type),
+        let (to_instance, key) = match &to_type {
+            Position::Position(p) => (&p.instance, p.position.as_str()),
+            Position::Handle(h) => (&h.instance, h.position.as_deref().unwrap_or(&h.written_type)),
             _ => return,
         };
-        if is_of(&instance.schema, &declared.target, key) {
+        // By the connection's name as well as its system: the engine joins
+        // two records of one connection, and two connections of one system
+        // (one module, one credential) are two connections to it.
+        let elsewhere = !same_instance(to_instance, instance) || to_instance.name != instance.name;
+        if !elsewhere && (declared.polymorphic == Some(true) || is_of(&instance.schema, &declared.target, key)) {
             return;
         }
-        self.report(
-            codes::LINKED_TYPE_MISMATCH,
-            format!(
-                "'-[:{edge}]->' off '{from}' lands on {}, but '{to}' is {}",
-                spell_name(&display_name_of(instance, &declared.target)),
-                describe_position(&to_type)
-            ),
-            span,
-        );
+        let lands_on = spell_name(&display_name_of(instance, &declared.target));
+        let message = if elsewhere {
+            format!("'-[:{edge}]->' off '{from}' lands on {lands_on} of {}, but '{to}' is {} of {}", instance.name, describe_position(&to_type), to_instance.name)
+        } else {
+            format!("'-[:{edge}]->' off '{from}' lands on {lands_on}, but '{to}' is {}", describe_position(&to_type))
+        };
+        self.report(codes::LINKED_TYPE_MISMATCH, message, span);
     }
 
     /// An edge `declared` not linkable: the write that makes it is advised
