@@ -168,21 +168,25 @@ fn a_named_function_with_an_optional_parameter_fits_where_its_required_ones_are_
 /// parameter absent; it never shifts a member into it.
 #[test]
 fn a_list_operation_hands_its_count_and_leaves_the_optional_parameter_absent() {
-    assert_eq!(inside("", "  ys = map(xs, (x: <text>, y?: <number>) => x)"), CLEAN);
-    assert_eq!(inside("", "  ys: <(number | null)[]> = map(xs, (x: <text>, y?: <number>) => y)"), CLEAN);
-    let shifted = inside("", "  ys: <text[]> = map(xs, (x: <text>, y?: <number>) => y)");
-    assert_ne!(shifted, CLEAN);
+    // `map` hands no position, so a second parameter, optional or not, is
+    // refused, naming `List.indexMap`.
+    for refused in [inside("", "  ys = map(xs, (x: <text>, y?: <number>) => x)"), inside("", "  ys: <text[]> = map(xs, (x: <text>, y?: <number>) => y)")] {
+        assert_eq!(codes(&refused).first(), Some(&"MOV_COLLECTION_OP_ARITY"), "{refused:#?}");
+        assert!(message(&refused, "MOV_COLLECTION_OP_ARITY").contains("List.indexMap"), "{refused:#?}");
+    }
     assert_eq!(inside("", "  n = reduce(xs, (acc, x, extra?) => acc, 0)"), CLEAN);
     assert_eq!(inside("", "  n: <number> = reduce(xs, (acc, x, extra?) => extra ?? acc, 0)"), CLEAN);
     assert_eq!(inside("", "  ys = Number.sort(xs, (x, extra?) => Text.length(x))"), CLEAN);
     let named = "function pick(x: <text>, y?: <number>): <text> {\n  return x\n}\n";
-    assert_eq!(inside(named, "  ys = map(xs, pick)"), CLEAN);
+    assert_eq!(codes(&inside(named, "  ys = map(xs, pick)")), ["MOV_COLLECTION_OP_ARITY"]);
     let typed = "function each(xs: <text[]>, g: <(t: <text>, o?: <number>) => <text>>) {\n  return map(xs, g)\n}\n";
+    // A parameter typed as a function may hold a plugin, whose optional last
+    // parameter is its options: `map` leaving it absent is how it is called.
     assert_eq!(found(typed), CLEAN);
     let too_few = inside("", "  ys = map(xs, () => 1)");
     assert_eq!(codes(&too_few), ["MOV_COLLECTION_OP_ARITY"], "{too_few:#?}");
-    let too_many = inside("", "  ys = map(xs, (x, y, z?) => x)");
-    assert_eq!(codes(&too_many), codes(&inside("", "  ys = map(xs, (x, y) => x)")), "{too_many:#?}");
+    let too_many = inside("", "  ys = filter(xs, (x, y, z?) => true)");
+    assert_eq!(codes(&too_many), codes(&inside("", "  ys = filter(xs, (x, y) => true)")), "{too_many:#?}");
     assert!(message(&too_many, "MOV_COLLECTION_OP_ARITY").contains("this one takes 2 or 3"), "{too_many:#?}");
 }
 
