@@ -177,6 +177,34 @@ listen to book-[:Note]-> fire seen
     expect(written).toEqual([]);
   });
 
+  it('hands a function and a closure whose parameter a record type the file declares types the record they are called with', async () => {
+    const { host, notes, written } = setup();
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+    const source = `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+type Deal = <{ name: text, heat: number }>
+
+function hot(d: <Deal>): <number> {
+  return d.heat * 2
+}
+
+function copy(note: <book-[:Note]->>) {
+  r = { name: "a", heat: 1 }
+  warm = (d: <Deal>) => d.heat * 3
+  write book-[:Note]-> { Title: "\${hot(r)} \${warm(r)}" }
+}
+
+listen to book-[:Note]-> fire copy
+`;
+    expect(await host.save('acme', { name: 'deal', source })).toEqual({ saved: true, listens: 1 });
+    const [fired] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] })).runs;
+    expect(fired?.outcome).toMatchObject({ ok: true });
+    expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '2 3' }]);
+  });
+
   it('parks a run that sleeps, and the tick past its wake steps it on to its write', async () => {
     let now = new Date('2026-10-27T09:00:00.000Z');
     const { host, notes, written } = setup({ now: () => now });
