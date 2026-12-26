@@ -162,6 +162,7 @@ const TRACE_KINDS: &[&str] = &[
     "extraction",
     "plugin",
     "chunks",
+    "random",
     "field_miss",
     "recording",
     "statement",
@@ -203,6 +204,9 @@ pub struct SegmentInput<'a> {
     /// event started.
     pub args: Option<&'a [Js]>,
     pub fired_at: &'a str,
+    /// The run's seed, kept with it as its instant is (crate::runs); None
+    /// for a run kept before runs had one, and for a walk, which draws nothing.
+    pub seed: Option<u64>,
     pub catalog: &'a Js,
     pub dry_run: bool,
     /// The arrival log's mark the delivery that started the run carried: a
@@ -626,6 +630,9 @@ fn input_text(host: &SegmentHost<'_>, input: &SegmentInput<'_>) -> Result<String
     }
     segment.insert("spend".into(), spend);
     segment.insert("now".into(), json!(input.fired_at));
+    if let Some(seed) = input.seed {
+        segment.insert("seed".into(), json!(seed));
+    }
     let mut serves = SERVES.to_vec();
     if host.fires.is_some() {
         serves.push("runs.fire");

@@ -170,7 +170,7 @@ listen to manual-[:Invocations]-> fire draws
   const text = lf(dir, 'runs', 'show', id);
   assert.equal(text.code, 0, text.out);
   assert.match(text.out, /seed 42/);
-  assert.match(text.out, new RegExp(`random: call Number\\.random, seed 42, from 0, draws 1, answer ${roll}`));
+  assert.match(text.out, new RegExp(`random Number\\.random: ${roll} \\(seed 42; drew 1 after 0\\)`));
 });
 
 /** A draw function that has already made `made` draws of the seed. */
@@ -181,12 +181,12 @@ function replay(seed: number, made: number): (max: number) => number {
 }
 
 const WAITS = (wait: string) => `${HEADER}function draws(run: <manual-[:Invocations]->>) {
-  first = Number.random(1000000)
+  before = Number.random(1000000)
   order = List.shuffle([1, 2, 3, 4, 5])
 ${wait}
-  second = Number.random(1000000)
+  after = Number.random(1000000)
   picked = List.sample([1, 2, 3, 4, 5], 2)
-  return { first: first, order: order, second: second, picked: picked }
+  return { before: before, order: order, after: after, picked: picked }
 }
 
 listen to manual-[:Invocations]-> fire draws
@@ -222,12 +222,12 @@ test('a run given no seed gets a fresh one from the host, kept with the run', ()
     assert.equal(run.status, 'completed', JSON.stringify(run));
     assert.ok(Number.isSafeInteger(run.seed) && (run.seed as number) >= 0, String(run.seed));
     const draw = draws(run.seed as number);
-    assert.equal((run.returned.value as { first: number }).first, draw(1000000));
+    assert.equal((run.returned.value as { before: number }).before, draw(1000000));
     return run.seed;
   });
   assert.notEqual(seeds[0], seeds[1]);
   const refused = lf(dir, 'run', 'draws', '--seed', '1.5');
-  assert.equal(refused.code, 2, refused.out);
+  assert.equal(refused.code, 1, refused.out);
   assert.match(refused.out, /--seed 1\.5: a whole number from 0 to 9007199254740991/);
 });
 

@@ -147,6 +147,10 @@ fn text(run: &Js, typing: &Typing) -> String {
     if let Some(version) = field("languageVersion") {
         when.push(format!("language {}", plain(version)));
     }
+    // What the run draws at random from: with it, `listen-fire run --seed` repeats the run.
+    if let Some(seed) = field("seed") {
+        when.push(format!("seed {}", plain(seed)));
+    }
     out.push(when.join(", "));
     if let Some(Js::Num(spent)) = field("costMicrodollars")
         && let Some(spent) = spent.as_f64().filter(|spent| *spent > 0.0)
@@ -435,6 +439,8 @@ fn trace_line(entry: &Js, cut: &mut bool) -> String {
             None => format!("failed {}", get("code")),
         },
         "parked" => "waits here (the run parks)".to_string(),
+        // A shuffle's or a sample's answer is the place each member came from.
+        "random" => format!("random {}: {} (seed {}; drew {} after {})", get("call"), value(entry.get("answer").unwrap_or(&Js::Null), cut), get("seed"), get("draws"), get("from")),
         "values_left_out" => format!("values left out of {} steps (the run's value budget was spent)", get("steps")),
         "warning" => format!("warning {}: {}", get("code"), get("message")),
         "field_miss" => format!("field miss: {}.{} read null; the record has {}", get("binding"), get("field"), entry.get("available").and_then(Js::as_array).unwrap_or_default().iter().map(plain).collect::<Vec<_>>().join(", ")),

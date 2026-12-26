@@ -321,8 +321,8 @@ fn no_json_form(command: &str) -> String {
 
 const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resume|runs|deliveries|drain|serve|cancel|upgrade|modules|connect|credential|completion|add|install|update|remove> [--dir <project folder>] [--ephemeral] [--store <state.db|postgres://…>] [--team <uuid>]
        listen-fire example [<words>…]
-       listen-fire run <movement> [--text <text>] [--dry-run] [--record <none|places|values>]
-       listen-fire run --event <file.json> [--record <none|places|values>]
+       listen-fire run <movement> [--text <text>] [--dry-run] [--record <none|places|values>] [--seed <n>]
+       listen-fire run --event <file.json> [--record <none|places|values>] [--seed <n>]
        listen-fire run --poll <movement>
        listen-fire run --webhook <external> --body <file> [--install <credential>] [--header k:v]...
        listen-fire resume [<run-id>]
@@ -358,7 +358,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   example   unsure how to write something? ask in your own words (`listen-fire example create or update`): a few checked lines of listen-fire doing it; with no words, every example's intent
   catalog   each connection the project holds, as a program reads, writes and listens to it: its record types with their fields, edges and writes, in the notation of `modules show`, its live types included (--json: the catalog snapshot the files are checked against); `catalog '<address>'`: one connection ('@lf/slack:team_workspace', '#acme_crm'; a position as connect writes it, '@lf/airtable:acme { baseId: \"x\" }') or one place in it, written as a program hops ('@lf/slack:team_workspace-[:Channels]->-[:Messages]->'): its fields, and each edge leaving it with the fields where it lands. Single quotes: in double quotes a shell runs a backticked edge name
   lsp       the language server (LSP over stdin/stdout): diagnostics, completion, hover, definitions and fixes for the movement files
-  run       run <movement>: one manual invocation, to the `listen to manual-[:Invocations]-> fire <movement>` listens (--text: the Invocation's Text); --event: judge the event file's arrivals against the listens on their edges and run each; --poll <movement>: poll now, once, each polled edge a listen that fires it is on, once for every listen sharing the poll; --record: what the trace records of each step, `none` (today's kinds without their data), `places` (each step's file and line) or `values` (what each step set or saw, capped); its resumes and reruns record alike
+  run       run <movement>: one manual invocation, to the `listen to manual-[:Invocations]-> fire <movement>` listens (--text: the Invocation's Text); --event: judge the event file's arrivals against the listens on their edges and run each; --poll <movement>: poll now, once, each polled edge a listen that fires it is on, once for every listen sharing the poll; --record: what the trace records of each step, `none` (today's kinds without their data), `places` (each step's file and line) or `values` (what each step set or saw, capped); its resumes and reruns record alike; --seed: the seed the runs it starts draw at random from, so a run can be repeated (each run gets a fresh one when absent, kept with the run)
   resume    step every parked leaf of one run now; with no run, drain the due work and what is due in every parked run (a timer not yet come stays parked)
   upgrade   rewrite the movement files by the fixes that keep their meaning, and move the pin once none is left to fix by hand and no warning says a rewrite may have changed what a program does (--all: every fix offered, and the pin moved past those warnings once you have checked them; --check: print the diff, write nothing); exits 1 while the pin is held
   runs      the runs in the state file, most recent first (as `listen-fire runs`); `runs show <run-id>`: one run, its status, error, event, writes, trace, park and attempts (--json: the whole document); `runs rerun <run-id>`: run a failed run again as its next attempt, with its own event and the movement as the project holds it now (so a fix to the movement takes effect), from the start; refused unless the run's latest attempt failed, while another listen-fire holds the run, when the failed attempt already committed writes (they are listed), and when it failed on a write that may have been applied (--force reruns it anyway, making them again)
@@ -403,6 +403,8 @@ struct Args {
     dry_run: bool,
     /// `listen-fire run --record`: what the run's trace records of each step.
     record: Option<&'static str>,
+    /// `listen-fire run --seed`: the seed the runs it starts draw from.
+    seed: Option<u64>,
     event: Option<PathBuf>,
     webhook: Option<String>,
     poll: Option<String>,
@@ -469,6 +471,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         ephemeral: false,
         dry_run: false,
         record: None,
+        seed: None,
         event: None,
         webhook: None,
         poll: None,
@@ -554,6 +557,11 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                     "values" => "values",
                     other => return Err(format!("--record {other}: the trace records at none, places or values")),
                 });
+            }
+            "--seed" => {
+                let raw = value("--seed")?;
+                let max = runs::MAX_SEED;
+                args.seed = Some(raw.parse().ok().filter(|seed| *seed <= max).ok_or_else(|| format!("--seed {raw}: a whole number from 0 to {max}"))?);
             }
             "--contract-store" => args.contract_store = Some(value("--contract-store")?),
             "--contract-store-slot" => args.contract_store_slot = true,
@@ -732,7 +740,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             if let (Some(external), Some(body)) = (&args.webhook, &args.body) {
                 let project = load()?;
                 let store = store_of(&args, &project)?;
-                let session = runs::open_session(project, &runs::Opening { ephemeral: args.ephemeral, store: &store, role: runs::Role::Command, routes_listens: true }).await?.recording_at(args.record);
+                let session = runs::open_session(project, &runs::Opening { ephemeral: args.ephemeral, store: &store, role: runs::Role::Command, routes_listens: true }).await?.recording_at(args.record).seeded(args.seed);
                 let delivery = serve::WebhookFile { external, install: args.install.as_deref(), body, headers: &args.headers };
                 return match serve::receive_webhook(&session, delivery).await {
                     Ok(fired) => report_fired(&fired, args.json, &mut out),
@@ -747,7 +755,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
             if let Some(movement) = &args.poll {
                 let project = load()?;
                 let store = store_of(&args, &project)?;
-                let session = runs::open_session(project, &runs::Opening { ephemeral: args.ephemeral, store: &store, role: runs::Role::Command, routes_listens: true }).await?.recording_at(args.record);
+                let session = runs::open_session(project, &runs::Opening { ephemeral: args.ephemeral, store: &store, role: runs::Role::Command, routes_listens: true }).await?.recording_at(args.record).seeded(args.seed);
                 return report_fired(&session.run_poll(movement).await?, args.json, &mut out);
             }
             let Some(event_file) = &args.event else {
@@ -757,7 +765,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
                 };
                 let project = load()?;
                 let store = store_of(&args, &project)?;
-                let session = runs::open_session(project, &runs::Opening { ephemeral: args.ephemeral, store: &store, role: runs::Role::Command, routes_listens: false }).await?.recording_at(args.record);
+                let session = runs::open_session(project, &runs::Opening { ephemeral: args.ephemeral, store: &store, role: runs::Role::Command, routes_listens: false }).await?.recording_at(args.record).seeded(args.seed);
                 return report_fired(&session.run_manual(movement, args.text.as_deref(), args.dry_run).await?, args.json, &mut out);
             };
             let project = load()?;
@@ -766,7 +774,7 @@ async fn run(argv: Vec<String>) -> Result<i32, String> {
                 eprintln!("listen-fire: --ephemeral keeps its run state in a temporary file; it does not take a Postgres --store");
                 return Ok(2);
             }
-            let session = runs::open_session(project, &runs::Opening { ephemeral: args.ephemeral, store: &store, role: runs::Role::Command, routes_listens: true }).await?.recording_at(args.record);
+            let session = runs::open_session(project, &runs::Opening { ephemeral: args.ephemeral, store: &store, role: runs::Role::Command, routes_listens: true }).await?.recording_at(args.record).seeded(args.seed);
             let (external, event) = runs::read_event_file(event_file)?;
             // An event file holds arrivals (adapter protocol 2.6), judged
             // against the listens on their edges, as a delivery is.

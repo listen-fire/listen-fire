@@ -310,6 +310,9 @@ pub struct Session {
     /// run's stored trace is as it was before recording existed. A resumed
     /// or rerun run records at its own.
     recording: Option<&'static str>,
+    /// The seed `run --seed` gives the runs this command starts; none: a
+    /// fresh one for each run (crate::runs `fresh_seed`).
+    seed: Option<u64>,
 }
 
 impl Drop for Session {
@@ -507,6 +510,7 @@ pub async fn open_session(project: Project, opening: &Opening<'_>) -> Result<Ses
         watch_failed: Default::default(),
         said: Default::default(),
         recording: None,
+        seed: None,
     };
     let opening = if routes_listens { crate::resolve::Opening::Routing } else { crate::resolve::Opening::Kept };
     for line in crate::resolve::open(&session, &set, opening).await? {
@@ -900,6 +904,17 @@ struct Tally {
     stepped: usize,
 }
 
+/// The largest seed a run takes: the largest whole number a JSON number
+/// holds exactly, so a seed crosses every host as itself.
+pub const MAX_SEED: u64 = (1 << 53) - 1;
+
+/// A fresh seed for a run, from the system's own source of randomness.
+fn fresh_seed() -> Result<u64, String> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|e| format!("no seed could be made for the run: {e}"))?;
+    Ok(u64::from_le_bytes(bytes) & MAX_SEED)
+}
+
 /// The facts a run keeps so it can be resumed against the same program (`RunFacts`).
 struct RunFacts {
     source: String,
@@ -907,6 +922,9 @@ struct RunFacts {
     event: Js,
     movement_name: String,
     fired_at: String,
+    /// What the run draws at random from, handed to each of its segments as
+    /// its instant is. None for a run kept before runs had one.
+    seed: Option<u64>,
     /// A rehearsal (`--dry-run`): every segment of the run captures its
     /// writes, the ones after a park included.
     dry_run: bool,
@@ -953,6 +971,9 @@ impl RunFacts {
             "movementName" => Js::str(&self.movement_name),
             "firedAt" => Js::str(&self.fired_at),
         };
+        if let Some(seed) = self.seed {
+            facts.insert("seed".into(), Js::Num(seed.into()));
+        }
         if self.dry_run {
             facts.insert("dryRun".into(), Js::Bool(true));
         }
@@ -981,6 +1002,15 @@ impl RunFacts {
             None => Ok(None),
             Some(Js::Arr(args)) => Ok(Some(args.clone())),
             Some(other) => Err(format!("run {run_id}: its facts' args are not a list: {}", other.to_json())),
+        }
+    }
+
+    /// The seed a run's facts keep: none for a run kept before runs had one.
+    fn seed_in(run_id: &str, facts: &Js) -> Result<Option<u64>, String> {
+        match facts.get("seed") {
+            None => Ok(None),
+            Some(Js::Num(n)) if n.as_u64().is_some_and(|n| n <= MAX_SEED) => Ok(n.as_u64()),
+            Some(other) => Err(format!("run {run_id}: its facts' seed is not a whole number from 0 to {MAX_SEED}: {}", other.to_json())),
         }
     }
 
@@ -1030,6 +1060,7 @@ impl RunFacts {
             event: facts.get("event").cloned().unwrap_or(Js::Null),
             movement_name: text("movementName")?,
             fired_at: text("firedAt")?,
+            seed: RunFacts::seed_in(run_id, &facts)?,
             dry_run: facts.get("dryRun") == Some(&Js::Bool(true)),
             // Only a run's first entry reads it, and a fired run's first
             // entry is a later stretch than the one that made it.
@@ -1048,6 +1079,18 @@ impl Session {
     pub fn recording_at(mut self, level: Option<&'static str>) -> Session {
         self.recording = level;
         self
+    }
+
+    /// The seed every run this session starts draws from (`run --seed`), so
+    /// a test can repeat a run; none: a fresh one for each.
+    pub fn seeded(mut self, seed: Option<u64>) -> Session {
+        self.seed = seed;
+        self
+    }
+
+    /// The seed of a run this session starts.
+    fn seed_for_a_run(&self) -> Result<u64, String> {
+        self.seed.map_or_else(fresh_seed, Ok)
     }
 
     /// The files the session runs now, and what is built from them.
@@ -1805,6 +1848,7 @@ impl Session {
             event,
             movement_name: listen.movement_name.clone(),
             fired_at: fired_at.clone(),
+            seed: Some(self.seed_for_a_run()?),
             dry_run,
             trigger_mark: came_in.trigger_mark,
             chain: came_in.chain.to_vec(),
@@ -1960,6 +2004,7 @@ impl Session {
             event: &facts.event,
             args: facts.args.as_deref(),
             fired_at: &facts.fired_at,
+            seed: facts.seed,
             catalog: &set.catalog,
             dry_run: facts.dry_run,
             trigger_mark: facts.trigger_mark,
@@ -2002,6 +2047,7 @@ impl Session {
             event: &Js::Obj(Obj::new()),
             args: None,
             fired_at: &fired_at,
+            seed: None,
             catalog: &set.catalog,
             dry_run: false,
             trigger_mark: None,
@@ -2275,7 +2321,10 @@ impl Session {
             language_version: self.project.language_version.clone(),
             event: first.get("event").cloned().unwrap_or(Js::Null),
             movement_name: row.movement.clone(),
+            // A rerun runs from the start at a new instant, and draws anew as
+            // it does: neither is carried from the attempt it reruns.
             fired_at: iso(0),
+            seed: Some(fresh_seed()?),
             dry_run: first.get("dryRun") == Some(&Js::Bool(true)),
             trigger_mark: None,
             chain: crate::loop_breaker::chain_in(&first),
@@ -2685,6 +2734,8 @@ impl FireRuns for Firing<'_> {
             event: Js::Null,
             movement_name: function.to_string(),
             fired_at: fired_at.clone(),
+            // A fired run is a run of its own, with a seed of its own.
+            seed: Some(fresh_seed()?),
             dry_run: false,
             trigger_mark: None,
             chain: self.facts.chain.clone(),
