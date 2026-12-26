@@ -20,7 +20,9 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
-## [0.18.2]
+## [0.18.2] - 2026-12-26
+
+A patch of the 0.18 key. It keys each record type by its module's id, lets a type be written by the walk that reaches it, and runs type tests 0.18.1 answered no to. **Which pins it reads:** `0.18.x`, as 0.18.1 did. It drops no pins. It holds 17 narrow breaks, shipped in a patch while few programs use the language; each is marked "Narrow break" under Added or Changed with who it affects and what to do. **Programs that checked clean on 0.18.1 are refused now**, as each narrow break says. Five new codes refuse: `MOV_TYPE_NAME_AMBIGUOUS`, `MOV_TYPE_WHERE_NOT_LITERAL`, `MOV_IS_WALK_WHERE_UNDECIDED`, `MOV_FILE_STATEMENT_NEVER_RUNS` and `MOV_LINK_READ_RECORD`. Two new warnings, `MOV_IS_WHERE_MATCHES` and `MOV_IS_UNION_MATCHES`, name each type test whose arm now runs.
 
 ### Added
 

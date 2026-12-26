@@ -1,5 +1,13 @@
 # @listen-fire/engine-contracts
 
+## 0.18.2
+
+### Patch Changes
+
+- 070de1a: The engine's schema projection (what an embedder's `introspectAdapter` builds a catalog through) keys every type by its module's own id and shows its name beside it where the two differ, as `listen-fire` does: two types of one name in one connection are two types. `introspectAdapter` refuses a module that lists two different types under one id, in the tool's words (`oneTypePerId`, new in engine-contracts). A module whose ids are its names gets the catalog it had.
+- f2f7345: The kit's name resolver (`BaseAdapter.resolveTypeRef`, and the resolver a module reaches through `this.resolver`) answers a type id with itself and a display name one entry holds with that entry, for the type, a field, an edge and a collection. A display name two entries hold, such as `Deals` shown by `tblA` and `tblB`, is refused naming both ids, in the `try…` variants too (it took the last). The contract's comments say `recordType` is the type id and that a tool before 0.18.2 or a module not yet released again still sends the display name.
+- 74ace5b: Two tables a module gives one id, with different fields, are refused by name, naming both members, where the tool kept the first. A write's variant names its type by the name it shows or by its id; a name two types show builds no variant, with a note.
+
 ## 0.18.1
 
 ### Patch Changes
