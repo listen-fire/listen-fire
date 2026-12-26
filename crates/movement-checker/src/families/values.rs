@@ -213,18 +213,26 @@ fn check_list_function_order(typing: &mut Typing, function: &str, argument: &Exp
 }
 
 /// A count, a size or a position written with a fraction is no whole number
-/// of members: refused where it is written. One worked out fails the run.
+/// of members or characters: refused where it is written. One worked out
+/// fails the run.
 fn check_whole_number_literal(typing: &mut Typing, function: &str, args: &[Expression]) {
-    let Some(index) = crate::types::list_functions::whole_number_arg(function) else { return };
-    let Some(Expression::Static { value: StaticValue::Number(written) }) = args.get(index) else { return };
-    if written.0.fract() == 0.0 {
-        return;
+    let of_a_list = crate::types::list_functions::whole_number_args(function);
+    let (indices, counted) = if of_a_list.is_empty() {
+        (crate::types::text_functions::whole_number_args(function), "a count, a length or a place in a text")
+    } else {
+        (of_a_list, "a count, a size or a place in a list")
+    };
+    for index in indices {
+        let Some(Expression::Static { value: StaticValue::Number(written) }) = args.get(*index) else { continue };
+        if written.0.fract() == 0.0 {
+            continue;
+        }
+        let call = movement_parser::surface::phrase::spell_code(&function.to_ascii_uppercase());
+        typing.report(
+            codes::STDLIB_ARG_INVALID,
+            format!("{call} takes a whole number here — {counted} — and {} has a fraction", movement_parser::util::js::number_to_string(written.0)),
+        );
     }
-    let call = movement_parser::surface::phrase::spell_code(&function.to_ascii_uppercase());
-    typing.report(
-        codes::STDLIB_ARG_INVALID,
-        format!("{call} takes a whole number here — a count, a size or a place in a list — and {} has a fraction", movement_parser::util::js::number_to_string(written.0)),
-    );
 }
 
 /// `AT` off a record by a key (anything but a number): a record is no map, so
@@ -521,6 +529,23 @@ pub fn refuse_absent_number(typing: &mut Typing, operand: &Expression, ty: Optio
         .and_then(|text| crate::families::calls::callee_written(text));
     let message = absent_number_message(ty, operand_source(operand).as_deref(), call.as_deref(), reader);
     report_absent_number(typing, message);
+}
+
+/// A text that may be absent, handed to a built-in that answers a test of
+/// it (`Text.startsWith`): a test of no text has no answer, and one taken
+/// as false would pass silently.
+pub fn refuse_absent_text(typing: &mut Typing, operand: &Expression, ty: &Ty, builtin: &str, param: &str) {
+    if !matches!(ty, Ty::MaybeAbsent(_) | Ty::Absent) {
+        return;
+    }
+    let source = operand_source(operand);
+    let subject = source.as_deref().map_or("This value may be absent".to_string(), |s| format!("'{s}' may be absent"));
+    let remedy = match source.as_deref() {
+        Some(s) => format!("Guard it ('if ({s} != null) {{ … }}'), or fall back to a text that is always there ('{s} ?? \"\"')"),
+        None => "Guard it with a '!= null' test, or fall back to a text that is always there ('… ?? \"\"')".to_string(),
+    };
+    let builtin = movement_parser::surface::table::written(builtin);
+    typing.report(codes::ABSENT_REQUIRED, format!("{subject} ({}), and {builtin}'s '{param}' takes text: a test of no text has no answer. {remedy}.", spell_type(ty)));
 }
 
 fn report_absent_number(typing: &mut Typing, message: String) {

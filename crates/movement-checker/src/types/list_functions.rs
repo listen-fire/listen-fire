@@ -35,12 +35,12 @@ pub fn answer_order_of(function: &str) -> Option<&'static [usize]> {
     }
 }
 
-/// The argument of `function` that is a count, a size or a position: a whole
-/// number, so a literal with a fraction is refused where it is written.
-pub fn whole_number_arg(function: &str) -> Option<usize> {
+/// The arguments of `function` that are a count, a size or a position: whole
+/// numbers, so a literal with a fraction is refused where it is written.
+pub fn whole_number_args(function: &str) -> &'static [usize] {
     match function {
-        "list.take" | "list.drop" | "list.split" | "list.window" | "list.sized_chunk" | "list.repeat" | "list.combinations" => Some(1),
-        _ => None,
+        "list.take" | "list.drop" | "list.split" | "list.window" | "list.sized_chunk" | "list.repeat" | "list.combinations" => &[1],
+        _ => &[],
     }
 }
 

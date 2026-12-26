@@ -368,7 +368,9 @@ fn no_message_offers_a_retired_name() {
     for (file, literal) in found.iter().filter(|(_, l)| l.contains(' ') && l.as_str() != removed) {
         let spelled = spell_message(literal);
         for row in &retired {
-            let names_current = if row.current.contains('.') { spelled.contains(row.current) } else { names_code(&spelled, row.current) };
+            // `Text.fromCodePoint` is a name of its own, not `Text.from` written.
+            let names_dotted = || spelled.match_indices(row.current).any(|(at, _)| !spelled[at + row.current.len()..].chars().next().is_some_and(|c| c.is_ascii_alphanumeric() || c == '_'));
+            let names_current = if row.current.contains('.') { names_dotted() } else { names_code(&spelled, row.current) };
             assert!(!names_current && !names_word(&spelled, row.canonical), "{file}: {literal:?} names {}", row.current);
         }
     }

@@ -21,6 +21,7 @@ pub mod list_functions;
 pub mod narrowing;
 pub mod pinned_member;
 pub mod position;
+pub mod text_functions;
 pub mod scope_env;
 pub mod stdlib;
 pub mod union_walk;

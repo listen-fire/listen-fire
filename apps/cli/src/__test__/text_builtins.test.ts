@@ -221,7 +221,7 @@ test('another language spelling of a text built in is refused with the built in 
   const said = (line: number, code: string, message: string) =>
     assert.ok(new RegExp(`texts\\.mvt:${line}:[^\\n]*${code}`).test(checked.out) && checked.out.includes(`${code} ${message}`), `${line}: ${message}\n${checked.out}`);
   said(5, 'MOV_V5_UNKNOWN_MEMBER', '`Text` has no member `starts_with` — did you mean `Text.startsWith`?');
-  said(6, 'MOV_V5_UNKNOWN_MEMBER', '`Text` has no member `replace` — replace every match in a text, as written, with `Text.replaceAll(text, each, with)`');
+  said(6, 'MOV_V5_UNKNOWN_MEMBER', '`Text` has no member `replace` — replace every match in a text with `Text.replaceAll(text, each, with)`');
   said(7, 'MOV_V5_UNKNOWN_MEMBER', '`Text` has no member `capitalize` — upper case the first character of a text and lower case the rest with `Text.capitalise(text)`');
   said(8, 'MOV_V5_UNKNOWN_MEMBER', '`Text` has no member `fromCodepoints` — make a text from its code points with `Text.fromCodePoint(numbers)`');
   said(9, 'MOV_V5_UNKNOWN_MEMBER', '`Text` has no member `substring` — take the part of a text from a start up to, not including, an end with `Text.slice(text, start, end?)`');

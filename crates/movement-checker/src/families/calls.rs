@@ -165,6 +165,12 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
                 let reader = crate::families::values::NumberReader::Param { builtin: builtin.name, param: param.name };
                 crate::families::values::refuse_absent_number(typing, expr, Some(ty), &reader);
             }
+            if param.ty == ParamType::Text
+                && crate::types::text_functions::tests_its_text(builtin.name)
+                && let Some(expr) = exprs.get(index)
+            {
+                crate::families::values::refuse_absent_text(typing, expr, ty, builtin.name, param.name);
+            }
             continue;
         }
         typing.report(

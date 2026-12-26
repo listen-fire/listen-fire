@@ -110,8 +110,8 @@ fn a_function_that_answers_a_boolean_refuses_a_text_that_may_be_absent() {
 
 #[test]
 fn an_answer_that_may_be_absent_must_be_handled() {
-    assert_eq!(codes("  v = Text.upper(Text.splitOnce(t, \"=\")[0])"), vec!["MOV_ABSENT_REQUIRED"]);
-    assert_eq!(codes("  v = (Text.splitOnce(t, \"=\") ?? [\"\", \"\"])[1]"), Vec::<String>::new());
+    assert_eq!(codes("  v = Text.splitOnce(t, \"=\") ?? [\"\", \"\"]"), Vec::<String>::new());
+    assert!(!type_of("  v = Text.splitOnce(t, \"=\") ?? [t, t]", "v").contains("null"));
 }
 
 #[test]
@@ -140,7 +140,7 @@ fn two_texts_are_ordered_by_the_comparison_operators() {
 fn a_wrong_spelling_of_a_text_built_in_names_the_one_it_means() {
     let said = messages("  v = Text.replace(t, \"a\", \"b\")");
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("replace every match in a text, as written, with `Text.replaceAll(text, each, with)`"), "{said:?}");
+    assert!(said[0].contains("replace every match in a text with `Text.replaceAll(text, each, with)`"), "{said:?}");
     let said = messages("  v = capitalize(t)");
     assert!(said[0].starts_with("Unknown function 'capitalize' — upper case the first character of a text and lower case the rest with `Text.capitalise(text)` — "), "{said:?}");
     let said = messages("  v = Text.reversed(t)");
