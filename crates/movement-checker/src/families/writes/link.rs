@@ -26,6 +26,14 @@ impl LinkVerb {
             LinkVerb::Unlink => "unlink",
         }
     }
+
+    /// The statement as a message names one: "a link", "an unlink".
+    pub(crate) fn one(self) -> &'static str {
+        match self {
+            LinkVerb::Link => "a link",
+            LinkVerb::Unlink => "an unlink",
+        }
+    }
 }
 
 /// `verb from -[:edge]-> to`, as written at `span`; `to` is absent where a
@@ -63,8 +71,8 @@ impl Checker<'_> {
         self.report(
             codes::LINK_READ_RECORD,
             format!(
-                "'{name}' is {read}, a record this run read, and a {} joins only records the run itself wrote or matched, so every run would stop here.{remedy}",
-                verb.word()
+                "'{name}' is {read}, a record this run read, and {} joins only records the run itself wrote or matched, so every run would stop here.{remedy}",
+                verb.one()
             ),
             span,
         );

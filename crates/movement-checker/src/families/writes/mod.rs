@@ -72,10 +72,12 @@ pub(crate) enum EdgeUse {
 }
 
 impl EdgeUse {
-    fn word(self) -> &'static str {
+    /// The statement as a message names one: "a write", "an unlink".
+    fn one(self) -> &'static str {
         match self {
-            EdgeUse::Through(purpose) => purpose.word(),
-            EdgeUse::Along(verb) => verb.word(),
+            EdgeUse::Through(Purpose::Write) => "a write",
+            EdgeUse::Through(Purpose::Match) => "a match",
+            EdgeUse::Along(verb) => verb.one(),
         }
     }
 }
@@ -603,7 +605,7 @@ impl Checker<'_> {
             let why = match named {
                 EdgeUse::Through(Purpose::Write) => "a linked write creates the record AND the edge, so the parent's type must declare it".to_string(),
                 EdgeUse::Through(Purpose::Match) => "a match looks along an edge the parent's type declares".to_string(),
-                EdgeUse::Along(verb) => format!("a {} joins two records along an edge the from side's type declares", verb.word()),
+                EdgeUse::Along(verb) => format!("{} joins two records along an edge the from side's type declares", verb.one()),
             };
             let declares = if available.is_empty() { String::new() } else { format!("; it declares: {}", available.join(", ")) };
             self.report(codes::LINKED_UNKNOWN_EDGE, format!("{} has no edge '{edge_name}' — {why}{declares}", describe_position(parent)), span);
@@ -624,9 +626,9 @@ impl Checker<'_> {
             self.report(
                 codes::WRITE_READ_ONLY_EDGE,
                 format!(
-                    "'-[:{edge_name}]->' is read-only on {} — {cause}, so a {} can't create or attach along it{writes_along}",
+                    "'-[:{edge_name}]->' is read-only on {} — {cause}, so {} can't create or attach along it{writes_along}",
                     describe_position(parent),
-                    named.word()
+                    named.one()
                 ),
                 span,
             );
