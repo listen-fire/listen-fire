@@ -350,6 +350,11 @@
     "source": "\ncrm = connect `@lf/attio` using acme\n\nfunction `Mirror Company`(c: <crm-[:CompanyChange]->>) {\n  c-[rec:Company]-> {\n    write crm-[:Companies]-> {\n      unique by (Name)\n      Name: rec.Name\n      Description: \"Mirrored\"\n    }\n  }\n}\n\nlisten to crm-[:Companies]->-[c:Changes WHERE c.Field == \"Name\"]-> fire `Mirror Company`\n"
   },
   {
+    "chapter": "listeners",
+    "construct": "a record type written by its walk, where two bases each hold a table of one name",
+    "source": "\npipeline = connect `@lf/bases` using workspace\n\nfunction `Score`(d: <pipeline-[b:Bases WHERE b.Name == \"Ops\"]->-[:Deals]->>) {\n  return d.Amount\n}\n"
+  },
+  {
     "chapter": "reviews",
     "construct": "a function writes a message, waits on a reply raced against a sleep, then writes with a value read before the wait",
     "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme_main\nteam  = connect `@lf/slack` using team_workspace\n\nfunction Ask(m: <inbox-[:Emails]->>) {\n  ops = only(team-[ch:Channels WHERE ch.Name == \"ops\"]->)\n  if (ops == null) { fail(\"no #ops channel\") }\n  subject = m.Subject\n  msg = write ops-[:Messages]-> { Message: \"Pursue ${subject}?\" }\n\n  r = race(\n    () => {\n      reply = await msg-[:Replies]->\n      return reply.Message\n    },\n    () => { await sleep(14d) },\n  )\n  answer = r[0] ?? \"no answer\"\n  write crm-[:Companies]-> { unique by (Name), Name: \"${subject}: ${answer}\" }\n}\n\nlisten to inbox-[e:Emails WHERE e.Key == \"intake\"]-> fire Ask\n"

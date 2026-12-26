@@ -33,7 +33,7 @@ listen as "Deal intake"  to inbox-[e:Emails WHERE e.Key == "deals"]->  fire \`In
 listen as "Intro intake" to inbox-[e:Emails WHERE e.Key == "intros"]-> fire \`Intake\`
 \`\`\`
 
-- A fired function's one parameter is typed by what lands, addressed from the connection: the edge (\`<inbox-[:Emails]->>\`) or the record type (\`<chat-[:Interaction]->>\`). Where what lands may be one of several record types (a listen through a person-or-company's notes, each landing on its own type), the parameter takes each of them: \`<crm-[:Memo]-> | crm-[:Remark]->>\`.
+- A fired function's one parameter is typed by what lands, addressed from the connection: the edge (\`<inbox-[:Emails]->>\`) or the record type (\`<chat-[:Interaction]->>\`). Where what lands may be one of several record types (a listen through a person-or-company's notes, each landing on its own type), the parameter takes each of them: \`<crm-[:Memo]-> | crm-[:Remark]->>\`. Where two bases hold a record type of one name, write the walk to the one you mean (\`<pipeline-[b:Bases WHERE b.Name == "Ops"]->-[:Deals]->>\`).
 - Schedules are \`cron-[t:Ticks WHERE t.Schedule == "0 9 * * 1-5" AND t.Zone == "Europe/London"]->\`, and ad-hoc runs — "Run now", pasted text, uploaded files — are \`manual-[:Invocations]->\`; each has its own chapter.
 
 Saving the file registers its listeners; if one can't go live, the save says so.
@@ -206,6 +206,17 @@ function \`Mirror Company\`(c: <crm-[:CompanyChange]->>) {
 }
 
 listen to crm-[:Companies]->-[c:Changes WHERE c.Field == "Name"]-> fire \`Mirror Company\`
+`,
+    },
+    {
+      construct: 'a record type written by its walk, where two bases each hold a table of one name',
+      status: 'runs',
+      probe: `
+pipeline = connect \`@lf/bases\` using workspace
+
+function \`Score\`(d: <pipeline-[b:Bases WHERE b.Name == "Ops"]->-[:Deals]->>) {
+  return d.Amount
+}
 `,
     },
   ],

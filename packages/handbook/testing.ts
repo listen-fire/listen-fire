@@ -26,7 +26,7 @@
 // examples demand: the fixture is the union of what the examples demand, and an
 // example that names something no example demands is one it cannot back.
 
-import { LANGUAGE_VERSION, mockCatalogSnapshot, type AdapterSpec, type CatalogSnapshot, type InstanceSchema } from 'movement-lang';
+import { LANGUAGE_VERSION, mockCatalogSnapshot, parseMovementExpression, refinementKey, type AdapterSpec, type CatalogSnapshot, type InstanceSchema } from 'movement-lang';
 import { bundledPluginSpecs } from 'movement-engine/public/plugins';
 import { programCheck } from 'movement-engine/public/movement-engine';
 
@@ -59,6 +59,38 @@ const capturedSpecs = adapterSchemas.specs as Record<string, Omit<AdapterSpec, '
 export const HANDBOOK_KG_SPEC = kgOntology as AdapterSpec & { schema: InstanceSchema };
 
 /**
+ * The other schema here that is not captured: one login that sees two bases,
+ * each with a table `Deals`. No capture can hold it, since a real login's
+ * bases are its owner's own, and what the example under test needs is only
+ * that the name `Deals` is held twice. A base is selected by its name, keyed
+ * the way the checker looks a hop's WHERE up.
+ */
+function baseSelectedBy(name: string): string {
+  const parsed = parseMovementExpression(`__movement_path_root__-[b:Bases WHERE b.Name == "${name}"]->.\`__movement_path_probe__\``);
+  const hop = parsed.type === 'traverse' ? parsed.steps[0] : undefined;
+  if (hop?.type !== 'edge' || hop.expressionFilter === undefined) throw new Error(`no hop filter parsed out of the base named ${name}`);
+  return refinementKey({ type: 'Base', filter: hop.expressionFilter });
+}
+
+const HANDBOOK_TWO_BASES_SPEC: AdapterSpec & { schema: InstanceSchema } = {
+  package: '@lf/bases',
+  constructionArgs: [{ name: 'credentials', kind: 'credential', required: true }],
+  canFire: false,
+  schema: {
+    positions: {
+      Base: { properties: { Name: 'text' }, edges: {} },
+      'Base "Tracker"': { properties: { Name: 'text' }, edges: { Deals: { target: 'tblA' } } },
+      'Base "Ops"': { properties: { Name: 'text' }, edges: { Deals: { target: 'tblB' } } },
+      tblA: { properties: { Stage: 'text' }, edges: {}, displayName: 'Deals' },
+      tblB: { properties: { Amount: 'text' }, edges: {}, displayName: 'Deals' },
+    },
+    collections: { Bases: { target: 'Base' } },
+    refinements: { [baseSelectedBy('Tracker')]: 'Base "Tracker"', [baseSelectedBy('Ops')]: 'Base "Ops"' },
+    writableRoots: {},
+  },
+};
+
+/**
  * The credential names the chapters import. Chapters name credentials
  * illustratively (`acme`, `main_crm`, `team_chat`) — a workspace's connections
  * are its own — so each alias maps to the adapter whose REAL captured schema
@@ -78,6 +110,7 @@ const CREDENTIAL_ADAPTERS: Record<string, string> = {
   my_github: 'github',
   my_slack: 'slack',
   hiring: 'airtable',
+  workspace: 'bases',
 };
 
 /**
@@ -140,6 +173,7 @@ export const HANDBOOK_CATALOG: CatalogSnapshot = mockCatalogSnapshot({
       ]),
     ),
     kg: HANDBOOK_KG_SPEC,
+    bases: HANDBOOK_TWO_BASES_SPEC,
   },
   credentials: Object.fromEntries(Object.entries(CREDENTIAL_ADAPTERS).map(([name, adapter]) => [name, { adapter }])),
   // The real registry, not a hand-kept copy: a chapter teaching an argument

@@ -8665,6 +8665,73 @@
           "supportsInPlaceUpdate": true
         }
       }
+    },
+    "bases": {
+      "canFire": false,
+      "package": "@lf/bases",
+      "constructionArgs": [
+        {
+          "name": "credentials",
+          "kind": "credential",
+          "required": true
+        }
+      ],
+      "schemas": {
+        "workspace": {
+          "positions": {
+            "Base": {
+              "properties": {
+                "Name": "text"
+              },
+              "edges": {}
+            },
+            "Base \"Tracker\"": {
+              "properties": {
+                "Name": "text"
+              },
+              "edges": {
+                "Deals": {
+                  "target": "tblA"
+                }
+              }
+            },
+            "Base \"Ops\"": {
+              "properties": {
+                "Name": "text"
+              },
+              "edges": {
+                "Deals": {
+                  "target": "tblB"
+                }
+              }
+            },
+            "tblA": {
+              "properties": {
+                "Stage": "text"
+              },
+              "edges": {},
+              "displayName": "Deals"
+            },
+            "tblB": {
+              "properties": {
+                "Amount": "text"
+              },
+              "edges": {},
+              "displayName": "Deals"
+            }
+          },
+          "collections": {
+            "Bases": {
+              "target": "Base"
+            }
+          },
+          "refinements": {
+            "[\"Base\",\"{\\\"left\\\":{\\\"propertyTypeId\\\":\\\"Name\\\",\\\"type\\\":\\\"edge_property\\\"},\\\"op\\\":\\\"eq\\\",\\\"right\\\":{\\\"type\\\":\\\"static\\\",\\\"value\\\":\\\"Tracker\\\"},\\\"type\\\":\\\"compare\\\"}\"]": "Base \"Tracker\"",
+            "[\"Base\",\"{\\\"left\\\":{\\\"propertyTypeId\\\":\\\"Name\\\",\\\"type\\\":\\\"edge_property\\\"},\\\"op\\\":\\\"eq\\\",\\\"right\\\":{\\\"type\\\":\\\"static\\\",\\\"value\\\":\\\"Ops\\\"},\\\"type\\\":\\\"compare\\\"}\"]": "Base \"Ops\""
+          },
+          "writableRoots": {}
+        }
+      }
     }
   },
   "credentials": {
@@ -8731,6 +8798,11 @@
     "hiring": {
       "adapters": [
         "airtable"
+      ]
+    },
+    "workspace": {
+      "adapters": [
+        "bases"
       ]
     }
   },
