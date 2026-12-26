@@ -117,7 +117,7 @@ fn joined_order(a: CollectionOrder, b: CollectionOrder) -> CollectionOrder {
 
 /// What a pair holds in its first and second place: a tuple's two slots, or
 /// the one type a list of two members of a kind holds.
-fn pair_slots(pair: &Ty) -> Option<(Option<Ty>, Option<Ty>)> {
+pub(crate) fn pair_slots(pair: &Ty) -> Option<(Option<Ty>, Option<Ty>)> {
     match strip_absent(pair) {
         Ty::Tuple { of, rest } => {
             let at = |i: usize| match of.get(i) {

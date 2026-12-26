@@ -45,7 +45,9 @@ const CALL_FORMS: [&str; 8] = ["MAP", "FILTER", "REDUCE", "GROUPBY", "KEYBY", "M
 pub(crate) fn is_call_form(name: &str) -> bool {
     // `sort` by a function key (the tree's `SORTBY`, a typed sort's
     // `SORTBY_NUMBER` and the rest) is a collection op too.
-    CALL_FORMS.contains(&crate::js::to_upper_case(name).as_str()) || movement_parser::surface::table::keyed_sort(name).is_some()
+    CALL_FORMS.contains(&crate::js::to_upper_case(name).as_str())
+        || movement_parser::surface::table::keyed_sort(name).is_some()
+        || movement_parser::ast::CollectionOp::added(name).is_some()
 }
 
 /// `sortKeyOf`: `SORT(xs, key)`'s key, read once per member.

@@ -729,6 +729,11 @@ impl<'s> Canon<'s> {
                 Some(Edit { at, text: format!("{}({}, {}, {})", row.current, a(0), a(2), a(1)) }),
             ),
             Shape::ReduceOrder => (format!("`{written}` is written `{}`", row.current), Some(rename)),
+            Shape::SecondBeforeFunction if args.len() == 4 => (
+                format!("`{written}` is written `{}`, its function third", row.current),
+                Some(Edit { at, text: format!("{}({}, {}, {}, {})", row.current, a(0), a(1), a(3), a(2)) }),
+            ),
+            Shape::SecondBeforeFunction => (format!("`{written}` is written `{}`", row.current), Some(rename)),
             // The retired `sort` alone has this shape: refused by name
             // (`retired`), its arguments rewritten by `sort_arguments`.
             Shape::SortKey => (table::retired_message(row, written), None),
@@ -805,6 +810,7 @@ impl<'s> Canon<'s> {
                 return;
             }
             Shape::SettingsLast | Shape::ReduceOrder if args.len() == 3 => args.swap(1, 2),
+            Shape::SecondBeforeFunction if args.len() == 4 => args.swap(2, 3),
             Shape::SortKey => match self.sort_key(args, table::is_typed_sort(row.canonical)) {
                 SortReading::Plain => {}
                 // `sort(xs, f, settings)` is `SORTBY(xs, settings, f)`: a

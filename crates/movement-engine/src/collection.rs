@@ -23,7 +23,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use movement_parser::ast::{self, ArmExpression, CallArg, CallStatement, CollectionOp, CollectionOpExpression, MembersExpression, MovementParam, Statement};
+use movement_parser::ast::{self, ArmExpression, CallArg, CallStatement, CollectionOp, CollectionOpExpression, Handed, MembersExpression, MovementParam, Statement};
 use movement_parser::lowering::expression::{Expression, ObjectMember, StaticValue};
 
 use crate::bindings::{Binding, Scope};
@@ -253,6 +253,9 @@ fn builtin_form(written: &str) -> Option<Option<CollectionOp>> {
     if movement_parser::surface::table::keyed_sort(written).is_some() {
         return Some(Some(CollectionOp::Sort));
     }
+    if let Some(op) = CollectionOp::added(written) {
+        return Some(Some(op));
+    }
     match crate::js::to_lower_case(written).as_str() {
         "map" => Some(Some(CollectionOp::Map)),
         "filter" => Some(Some(CollectionOp::Filter)),
@@ -275,6 +278,7 @@ pub(crate) fn spelling(op: &CollectionOpExpression) -> &'static str {
         (CollectionOp::Groupby, None) => "GROUPBY",
         (CollectionOp::Keyby, None) => "KEYBY",
         (CollectionOp::Sort, None) => "sort",
+        (added, None) => added.added_name().and_then(movement_parser::surface::table::by_canonical).map_or("a list function", |row| row.current),
     }
 }
 
@@ -305,15 +309,7 @@ pub(crate) fn reading(call: &CallStatement, binds: bool) -> Result<Option<Readin
         };
         return Ok(Some(Reading::Members(MembersExpression { type_: type_.clone(), span: call.span, type_span: *span })));
     };
-    let configurable = matches!(op, CollectionOp::Map | CollectionOp::Filter | CollectionOp::Sort);
-    let counts: &[usize] = if op == CollectionOp::Reduce {
-        &[3]
-    } else if configurable {
-        &[2, 3]
-    } else {
-        &[2]
-    };
-    if !counts.contains(&call.args.len()) {
+    if !op.arguments().contains(&call.args.len()) {
         return Err(format!("'{}' is not given the arguments it takes", call.callee));
     }
     let value = |arg: &CallArg| match arg {
@@ -322,11 +318,16 @@ pub(crate) fn reading(call: &CallStatement, binds: bool) -> Result<Option<Readin
         _ => Err("an argument that is not a value".to_string()),
     };
     let source = value(&call.args[0])?;
+    // What comes between the collection and the function, in the tree's order.
+    let between = if op.takes_second() { 2 } else { 1 };
+    let second = if op.takes_second() { Some(value(&call.args[1])?) } else { None };
     let (mut init, mut config) = (None, None);
-    if op == CollectionOp::Reduce {
-        init = Some(value(&call.args[1])?);
-    } else if call.args.len() == 3 {
-        let slot = value(&call.args[1])?;
+    if op.carries() {
+        if call.args.len() > between + 1 {
+            init = Some(value(&call.args[between])?);
+        }
+    } else if call.args.len() == between + 2 {
+        let slot = value(&call.args[between])?;
         if !slot.raw.trim_start().starts_with('{') {
             return Err(format!("'{}' takes its settings as a record written in place", call.callee));
         }
@@ -351,7 +352,7 @@ pub(crate) fn reading(call: &CallStatement, binds: bool) -> Result<Option<Readin
         _ => return Err(format!("The function for '{}' is a function's name, or a closure", call.callee)),
     };
     let compare = movement_parser::surface::table::keyed_sort(&call.callee).flatten();
-    Ok(Some(Reading::Collection(CollectionOpExpression { op, source, init, config, r#fn, compare, span: call.span })))
+    Ok(Some(Reading::Collection(CollectionOpExpression { op, source, second, init, config, r#fn, compare, span: call.span })))
 }
 
 /// A width the checker read as a positive whole number.
@@ -464,21 +465,35 @@ impl Run<'_> {
         let entries = self.parameter_entries(function.declaration_path(), function.params.len()).await?;
         let source = self.evaluate_slot(&expr.source, scope).await?;
         let source_trail = self.trail_or_none(&source.prov, scope);
-        let Js::Array(list) = &source.value else {
-            // Nothing is what a read answers where the host holds no value
-            // (a field the record leaves empty), which no save check sees;
-            // a value of another type is one the check let through.
-            let message = if source.value.is_nullish() {
-                format!("'{spelling}' reads a collection of values and got nothing (the value it reads is empty)")
-            } else {
-                format!("'{spelling}' reads a collection of values and got {} — the checker should have caught this", source.value.type_of())
-            };
-            return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", message)));
+        let second = match &expr.second {
+            Some(second) => Some(self.evaluate_slot(second, scope).await?.value),
+            None => None,
         };
-        let members = list.items().clone();
-        let init = match (&expr.init, expr.op) {
-            (Some(init), CollectionOp::Reduce) => self.evaluate_slot(init, scope).await?.value,
+        let mut init = match &expr.init {
+            Some(init) if expr.op.carries() => self.evaluate_slot(init, scope).await?.value,
             _ => Js::Null,
+        };
+        // The members the function is run on, prepared once: a park keeps
+        // them, so a resume reads the same ones.
+        let members = if expr.op == CollectionOp::Range {
+            whole_numbers(spelling, &source.value, second.as_ref(), self.input.limits.max_collection_items)?
+        } else {
+            let mut members = listed(expr.op, spelling, &source.value)?;
+            match expr.op {
+                // Pairs, to the shorter list.
+                CollectionOp::Map2 => {
+                    let other = match &second {
+                        Some(other) => listed(expr.op, spelling, other)?,
+                        None => Vec::new(),
+                    };
+                    members = members.into_iter().zip(other).map(|(a, b)| Js::array(vec![a, b])).collect();
+                }
+                CollectionOp::ReduceRight => members.reverse(),
+                // The first member starts; `[]` answers absent.
+                CollectionOp::Reduce if expr.init.is_none() && !members.is_empty() => init = members.remove(0),
+                _ => {}
+            }
+            members
         };
         let read = if expr.op == CollectionOp::Sort { sort_descending(expr.config.as_ref()).map(|_| (OnError::Error, 1.0, 1.0)) } else { settings(expr.config.as_ref()) };
         let (on_error, concurrency, initial) = read.map_err(|problem| {
@@ -529,6 +544,11 @@ impl Run<'_> {
     pub(crate) async fn run_members(&self, run: &CollectionRun, indices: &[usize], answers: Vec<Option<Option<Js>>>) -> Result<Binding, Stop> {
         let spelling = spelling(&run.op);
         let fork = self.fork_writes();
+        // An op that stops at a member runs one member at a time (it takes no
+        // settings), so once an answer stops it nothing after it starts; on a
+        // resume, the answers it kept say whether one already has.
+        let op = run.op.op;
+        let stopped = std::cell::Cell::new(answers.iter().flatten().flatten().any(|answer| stops_at(op, answer)));
         let answers = RefCell::new(answers);
         let parked: RefCell<Vec<usize>> = RefCell::default();
         let failure: RefCell<Option<(usize, Stop)>> = RefCell::default();
@@ -546,6 +566,7 @@ impl Run<'_> {
         // The member at `position` of `indices`; true when it parked.
         let run_one = |position: usize| {
             let fork = &fork;
+            let stopped = &stopped;
             let answers = &answers;
             let parked = &parked;
             let failure = &failure;
@@ -558,7 +579,12 @@ impl Run<'_> {
                 let (outcome, mut state) = self.in_flow(state, self.member(run, index, &snapshot)).await;
                 let mut held = false;
                 match outcome {
-                    Ok(value) => answers.borrow_mut()[index] = Some(Some(value)),
+                    Ok(value) => {
+                        if stops_at(op, &value) {
+                            stopped.set(true);
+                        }
+                        answers.borrow_mut()[index] = Some(Some(value));
+                    }
                     Err(Stop::Parked(_)) => {
                         parked.borrow_mut().push(index);
                         held = true;
@@ -588,10 +614,11 @@ impl Run<'_> {
             let next = &next;
             let failure = &failure;
             let parked = &parked;
+            let stopped = &stopped;
             async move {
                 let slots = width.min(end.saturating_sub(next.get()));
                 let slot = || async move {
-                    while failure.borrow().is_none() && next.get() < end && !(self.limit_paused.get() && !parked.borrow().is_empty()) {
+                    while failure.borrow().is_none() && !stopped.get() && next.get() < end && !(self.limit_paused.get() && !parked.borrow().is_empty()) {
                         let position = next.get();
                         next.set(position + 1);
                         if run_one(position).await {
@@ -632,14 +659,23 @@ impl Run<'_> {
     /// `REDUCE` what the members before it carried), inside its boundary
     /// and, for a function named, as a call by that name.
     async fn member(&self, run: &CollectionRun, index: usize, answers: &[Option<Option<Js>>]) -> Result<Js, Stop> {
-        let member = run.members[index].clone();
-        let values = match run.op.op {
-            CollectionOp::Reduce => {
-                let before: Vec<Option<Js>> = answers[..index].iter().map(|a| a.clone().flatten()).collect();
-                vec![carried(&before, &run.init), member]
-            }
-            _ => vec![member],
-        };
+        let member = &run.members[index];
+        let op = run.op.op;
+        let values: Vec<Js> = op
+            .handed()
+            .iter()
+            .map(|handed| match handed {
+                Handed::Carried => {
+                    let before: Vec<Option<Js>> = answers[..index].iter().map(|a| a.clone().flatten()).collect();
+                    carried_by(op, &before, &run.init)
+                }
+                // `List.map2`'s members are the pairs it prepared.
+                Handed::Member if op == CollectionOp::Map2 => place(member, 0),
+                Handed::Member => member.clone(),
+                Handed::Second => place(member, 1),
+                Handed::Position => Js::Number(index as f64),
+            })
+            .collect();
         let at = run.function.call_root().child_written_in(crate::program::file_of_path(&run.function.path).0);
         // Its own name is declared where the closure is written.
         if let Some(name) = &run.function.self_name {
@@ -794,8 +830,57 @@ impl Run<'_> {
                 let order = crate::order_limit::sort_by_order_key_as(kind, &keys, Some(direction));
                 value(Js::array(order.into_iter().map(|i| members[i].clone()).collect()), source)
             }
-            CollectionOp::Reduce => value(carried(answers, init), transformed),
-            CollectionOp::Map => value(Js::array(answers.iter().flatten().cloned().collect()), transformed),
+            CollectionOp::Reduce | CollectionOp::IndexFold | CollectionOp::ReduceRight | CollectionOp::Range => value(carried(answers, init), transformed),
+            CollectionOp::FoldUntil => value(carried_by(op, answers, init), transformed),
+            CollectionOp::MapFold => {
+                let each = answers.iter().flatten().map(|pair| place(pair, 1)).collect();
+                value(Js::array(vec![carried_by(op, answers, init), Js::array(each)]), transformed)
+            }
+            CollectionOp::Map | CollectionOp::IndexMap | CollectionOp::Map2 | CollectionOp::Scan => value(Js::array(answers.iter().flatten().cloned().collect()), transformed),
+            CollectionOp::FlatMap => {
+                let mut joined = Vec::new();
+                for answer in answers.iter().flatten() {
+                    match answer {
+                        Js::Array(list) => joined.extend(list.items().iter().cloned()),
+                        absent if absent.is_nullish() => {}
+                        other => {
+                            return Err(Stop::Thrown(Failure::engine(
+                                "MOVENG_RUNTIME",
+                                format!("'{spelling}' joins the lists its function answers, and it answered {} — the checker should have caught this", other.type_of()),
+                            )));
+                        }
+                    }
+                }
+                value(Js::array(joined), transformed)
+            }
+            // Cut at the first member whose test did not answer `true`; the
+            // members after it were never tested.
+            CollectionOp::TakeWhile | CollectionOp::DropWhile | CollectionOp::SplitWhile => {
+                let cut = answers.iter().position(|a| !matches!(a, Some(Js::Bool(true)))).unwrap_or(members.len());
+                let (kept, rest) = members.split_at(cut.min(members.len()));
+                let answer = match op {
+                    CollectionOp::TakeWhile => Js::array(kept.to_vec()),
+                    CollectionOp::DropWhile => Js::array(rest.to_vec()),
+                    _ => Js::array(vec![Js::array(kept.to_vec()), Js::array(rest.to_vec())]),
+                };
+                value(answer, source)
+            }
+            // Runs of members whose keys are `==`, as `List.distinct` compares.
+            CollectionOp::Chunk => {
+                let mut runs: Vec<(Js, Vec<Js>)> = Vec::new();
+                for (member, key) in members.iter().zip(answers) {
+                    let key = key.clone().unwrap_or(Js::Null);
+                    let same = match runs.last() {
+                        Some((last, _)) => crate::list_builtins::same(last, &key).map_err(|e| Stop::Thrown(Failure::of_eval(e, spelling)))?,
+                        None => false,
+                    };
+                    match runs.last_mut() {
+                        Some((_, run)) if same => run.push(member.clone()),
+                        _ => runs.push((key, vec![member.clone()])),
+                    }
+                }
+                value(Js::array(runs.into_iter().map(|(_, run)| Js::array(run)).collect()), source)
+            }
             // The language's own truthiness: the function returns a boolean.
             CollectionOp::Filter => {
                 let kept = members.iter().zip(answers).filter(|(_, a)| matches!(a, Some(Js::Bool(true)))).map(|(m, _)| m.clone()).collect();
@@ -882,6 +967,78 @@ fn carried(answers: &[Option<Js>], init: &Js) -> Js {
     answers.iter().rev().flatten().next().cloned().unwrap_or_else(|| init.clone())
 }
 
+/// What an op carries past the members that answered: `List.mapFold`'s
+/// is the first place of the last pair, `List.foldUntil`'s the last
+/// answer's `value`, every other fold's the last answer itself.
+fn carried_by(op: CollectionOp, answers: &[Option<Js>], init: &Js) -> Js {
+    let Some(last) = answers.iter().rev().flatten().next() else { return init.clone() };
+    match op {
+        CollectionOp::MapFold => place(last, 0),
+        CollectionOp::FoldUntil => field_of(last, "value"),
+        _ => last.clone(),
+    }
+}
+
+/// A list's member at `index`, or null.
+fn place(value: &Js, index: usize) -> Js {
+    match value {
+        Js::Array(list) => list.items().get(index).cloned().unwrap_or(Js::Null),
+        _ => Js::Null,
+    }
+}
+
+/// A dict's value at `key`, or null.
+fn field_of(value: &Js, key: &str) -> Js {
+    match value {
+        Js::Object(map) => map.get(key).cloned().unwrap_or(Js::Null),
+        _ => Js::Null,
+    }
+}
+
+/// Whether a member's answer stops an op that `CollectionOp::stops`: a
+/// test that does not answer `true`, or `done: true`.
+fn stops_at(op: CollectionOp, answer: &Js) -> bool {
+    match op {
+        CollectionOp::FoldUntil => matches!(field_of(answer, "done"), Js::Bool(true)),
+        CollectionOp::TakeWhile | CollectionOp::DropWhile | CollectionOp::SplitWhile => !matches!(answer, Js::Bool(true)),
+        _ => false,
+    }
+}
+
+/// The members of the list an op reads. An op added from Gleam's `list`
+/// reads an absent list as an empty one, as every list function does.
+fn listed(op: CollectionOp, spelling: &str, value: &Js) -> Result<Vec<Js>, Stop> {
+    match value {
+        Js::Array(list) => Ok(list.items().clone()),
+        _ if value.is_nullish() && op.added_name().is_some() => Ok(Vec::new()),
+        // Nothing is what a read answers where the host holds no value
+        // (a field the record leaves empty), which no save check sees;
+        // a value of another type is one the check let through.
+        _ => {
+            let message = if value.is_nullish() {
+                format!("'{spelling}' reads a collection of values and got nothing (the value it reads is empty)")
+            } else {
+                format!("'{spelling}' reads a collection of values and got {} — the checker should have caught this", value.type_of())
+            };
+            Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", message)))
+        }
+    }
+}
+
+/// `Number.range`'s whole numbers from `from` towards `to`, `to` left out,
+/// counted before they are built against the members one list may hold.
+fn whole_numbers(spelling: &str, from: &Js, to: Option<&Js>, limit: usize) -> Result<Vec<Js>, Stop> {
+    let failed = |error| Stop::Thrown(Failure::of_eval(error, spelling));
+    let from = crate::list_builtins::whole(from, spelling, "from").map_err(failed)?;
+    let to = crate::list_builtins::whole(to.unwrap_or(&Js::Null), spelling, "to").map_err(failed)?;
+    let count = from.abs_diff(to);
+    if count > limit as u64 {
+        return Err(Stop::Thrown(Failure::Limit(crate::limits::LimitExceeded::built_list(spelling, u128::from(count), limit))));
+    }
+    let numbers: Vec<i64> = if from <= to { (from..to).collect() } else { ((to + 1)..=from).rev().collect() };
+    Ok(numbers.into_iter().map(|n| Js::Number(n as f64)).collect())
+}
+
 /// `isMemberFailure`: the member's own failure, which `onError` may forgive;
 /// the run's (its cost cap, the call depth, the call ceiling, its request limit, a lost lease)
 /// passes through, and so does this engine's own refusal of a reading the
@@ -937,7 +1094,7 @@ mod spelling_tests {
     fn op(op: CollectionOp, compare: Option<SortCompare>) -> CollectionOpExpression {
         let span = Span { start: Loc { line: 1, col: 1 }, end: Loc { line: 1, col: 2 } };
         let source = ExprSlot { raw: "rows".into(), span, eager: false };
-        CollectionOpExpression { op, source, init: None, config: None, r#fn: ArmExpression::Ref { name: "key".into(), span }, compare, span }
+        CollectionOpExpression { op, source, second: None, init: None, config: None, r#fn: ArmExpression::Ref { name: "key".into(), span }, compare, span }
     }
 
     /// A run-time refusal names the sort its author wrote.

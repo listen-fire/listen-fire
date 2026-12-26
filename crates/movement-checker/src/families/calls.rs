@@ -61,7 +61,7 @@ pub fn builtin_form(builtin: &Builtin) -> BuiltinForm {
         "MEMBERS" => BuiltinForm::Members,
         "EXTRACT" | "EXTRACTONE" => BuiltinForm::Extract,
         "MAP" | "FILTER" | "REDUCE" | "GROUPBY" | "KEYBY" => BuiltinForm::Collection,
-        name if movement_parser::surface::table::keyed_sort(name).is_some() => BuiltinForm::Collection,
+        name if movement_parser::surface::table::keyed_sort(name).is_some() || CollectionOp::added(name).is_some() => BuiltinForm::Collection,
         _ => BuiltinForm::Value,
     }
 }
@@ -1191,19 +1191,26 @@ fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
         "REDUCE" => CollectionOp::Reduce,
         "GROUPBY" => CollectionOp::Groupby,
         _ if compare.is_some() => CollectionOp::Sort,
-        _ => CollectionOp::Keyby,
+        name => CollectionOp::added(name).unwrap_or(CollectionOp::Keyby),
     };
     let compare = compare.flatten();
     // `sort` by a function key is spelled `sort` (or `Number.sort`) wherever
     // it is named: the tree's `SORTBY` is no spelling
     // (movement_parser::surface::table::SORT_BY).
     let sort_spelling = crate::families::closures::sort_spelling(compare);
-    let spelling = if op == CollectionOp::Sort { sort_spelling.as_str() } else { spelling.as_str() };
-    let configurable = matches!(op, CollectionOp::Map | CollectionOp::Filter | CollectionOp::Sort);
+    let added = op.added_name().and_then(movement_parser::surface::table::by_canonical).map(|row| row.current);
+    let spelling = if op == CollectionOp::Sort { sort_spelling.as_str() } else { added.unwrap_or(spelling.as_str()) };
+    let configurable = op.takes_settings();
     // The function comes second and the rest after it (`map(xs, f, { … })`,
     // `reduce(xs, f, start)`); the tree read here holds them with the
     // function last.
     let shape = if op == CollectionOp::Reduce {
+        format!("{spelling}(<collection>, <function>) or {spelling}(<collection>, <function>, <starting value>)")
+    } else if op == CollectionOp::Range {
+        format!("{spelling}(<from>, <to>, <function>, <starting value>)")
+    } else if op == CollectionOp::Map2 {
+        format!("{spelling}(<collection>, <collection>, <function>) or {spelling}(<collection>, <collection>, <function>, {{ <settings> }})")
+    } else if op.carries() {
         format!("{spelling}(<collection>, <function>, <starting value>)")
     } else if op == CollectionOp::Sort {
         format!("{spelling}(<collection>, <function>) or {spelling}(<collection>, <function>, {{ order: \"desc\" }})")
@@ -1214,22 +1221,34 @@ fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
     };
     let refused = |message: String| args_refusal(message, call.span);
     let args = &call.args;
-    let counts: &[usize] = if op == CollectionOp::Reduce { &[3] } else if configurable { &[2, 3] } else { &[2] };
+    let counts = op.arguments();
     if !counts.contains(&args.len()) {
-        return refused(if args.len() < 2 { format!("'{spelling}' takes {shape} — the function is missing") } else { format!("'{spelling}' takes {shape}") });
+        return refused(if args.len() < counts[0] { format!("'{spelling}' takes {shape} — the function is missing") } else { format!("'{spelling}' takes {shape}") });
     }
     let source = match value_slot(&args[0]) {
         Ok(slot) => slot.clone(),
         Err(why) => return refused(format!("{why} for the collection '{spelling}' reads")),
     };
-    let (mut init, mut config) = (None, None);
-    if op == CollectionOp::Reduce {
+    // What comes between the collection and the function, in the tree's order.
+    let mut between = 1;
+    let mut second = None;
+    if op.takes_second() {
         match value_slot(&args[1]) {
-            Ok(slot) => init = Some(slot.clone()),
-            Err(why) => return refused(format!("{why} for the value '{spelling}' starts from")),
+            Ok(slot) => second = Some(slot.clone()),
+            Err(why) => return refused(format!("{why} for the second value '{spelling}' reads")),
         }
-    } else if args.len() == 3 {
-        match value_slot(&args[1]) {
+        between = 2;
+    }
+    let (mut init, mut config) = (None, None);
+    if op.carries() {
+        if args.len() > between + 1 {
+            match value_slot(&args[between]) {
+                Ok(slot) => init = Some(slot.clone()),
+                Err(why) => return refused(format!("{why} for the value '{spelling}' starts from")),
+            }
+        }
+    } else if args.len() == between + 2 {
+        match value_slot(&args[between]) {
             Ok(slot) if slot.raw.trim_start().starts_with('{') => config = Some(slot.clone()),
             _ if op == CollectionOp::Sort => {
                 return refused(movement_parser::surface::table::sort_settings_rule(spelling));
@@ -1242,7 +1261,7 @@ fn collection_reading(call: &CallStatement, builtin: &Builtin) -> CallReading {
         }
     }
     match arm_of(&args[args.len() - 1], spelling) {
-        Ok(r#fn) => CallReading::Collection(CollectionOpExpression { op, source, init, config, r#fn, compare, span: call.span }),
+        Ok(r#fn) => CallReading::Collection(CollectionOpExpression { op, source, second, init, config, r#fn, compare, span: call.span }),
         Err(why) => refused(why),
     }
 }

@@ -29,9 +29,10 @@ pub const FLAT: [&str; 17] = [
 /// and the built-ins that run as calls (the collection ops, `MEMBERS`,
 /// `extract`). With `FLAT`, every flat built-in there is: held to the
 /// TypeScript's list by lf-platform's apps/api rust_builtin_names.unit.test.ts.
-pub const FORMS: [&str; 30] = [
+pub const FORMS: [&str; 43] = [
     "map", "filter", "reduce", "groupby", "keyby", "members", "extract", "extractone", "file", "read", "chunks", "ai", "llm_agg", "kg_exists",
     "kg_value", "extract_value", "first", "last", "only", "count", "sum", "avg", "min", "max", "join", "collect", "at", "sort", "concat", "exists",
+    "indexmap", "indexfold", "map2", "mapfold", "reduceright", "folduntil", "scan", "takewhile", "dropwhile", "splitwhile", "chunk", "flatmap", "range",
 ];
 
 /// Whether `name` (in any letter case) is a flat built-in (`lookupBuiltin`).

@@ -704,6 +704,10 @@ pub enum ArmExpression {
 pub struct CollectionOpExpression {
     pub op: CollectionOp,
     pub source: ExprSlot,
+    /// `List.map2`'s second list, `Number.range`'s end; `None` for every
+    /// other op.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub second: Option<ExprSlot>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub init: Option<ExprSlot>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -728,7 +732,136 @@ pub enum CollectionOp {
     /// ordered by what the function answers for each. The tree calls it
     /// `SORTBY`, a name no version reads as written (crate::surface::table).
     Sort,
+    /// `List.indexMap(xs, (x, i) => …, settings?)`.
+    IndexMap,
+    /// `List.indexFold(xs, (carried, x, i) => …, start)`.
+    IndexFold,
+    /// `List.map2(a, b, (x, y) => …, settings?)`.
+    Map2,
+    /// `List.mapFold(xs, (carried, x) => [carried, y], start)`.
+    MapFold,
+    /// `List.reduceRight(xs, (carried, x) => …, start)`.
+    ReduceRight,
+    /// `List.foldUntil(xs, (carried, x) => { value, done }, start)`.
+    FoldUntil,
+    /// `List.scan(xs, (carried, x) => …, start)`.
+    Scan,
+    /// `List.takeWhile(xs, (x) => test)`.
+    TakeWhile,
+    /// `List.dropWhile(xs, (x) => test)`.
+    DropWhile,
+    /// `List.splitWhile(xs, (x) => test)`.
+    SplitWhile,
+    /// `List.chunk(xs, (x) => key)`.
+    Chunk,
+    /// `List.flatMap(xs, (x) => list, settings?)`.
+    FlatMap,
+    /// `Number.range(from, to, (carried, n) => …, start)`.
+    Range,
 }
+
+/// One argument an op hands its function, in the order the function takes
+/// them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Handed {
+    /// What the members before carried, or the start.
+    Carried,
+    /// The member (`Number.range`'s whole number).
+    Member,
+    /// The member's position, counted from 0.
+    Position,
+    /// `List.map2`'s member of the second list at the same position.
+    Second,
+}
+
+impl CollectionOp {
+    /// What the op hands its function for each member, in order.
+    pub fn handed(self) -> &'static [Handed] {
+        use Handed::*;
+        match self {
+            CollectionOp::Map
+            | CollectionOp::Filter
+            | CollectionOp::Groupby
+            | CollectionOp::Keyby
+            | CollectionOp::Sort
+            | CollectionOp::TakeWhile
+            | CollectionOp::DropWhile
+            | CollectionOp::SplitWhile
+            | CollectionOp::Chunk
+            | CollectionOp::FlatMap => &[Member],
+            CollectionOp::IndexMap => &[Member, Position],
+            CollectionOp::Map2 => &[Member, Second],
+            CollectionOp::Reduce | CollectionOp::MapFold | CollectionOp::ReduceRight | CollectionOp::FoldUntil | CollectionOp::Scan | CollectionOp::Range => {
+                &[Carried, Member]
+            }
+            CollectionOp::IndexFold => &[Carried, Member, Position],
+        }
+    }
+
+    /// Whether the op starts from a value (`reduce`'s may be left out).
+    pub fn carries(self) -> bool {
+        self.handed().contains(&Handed::Carried)
+    }
+
+    /// Whether the op takes `map`'s settings, after its function.
+    pub fn takes_settings(self) -> bool {
+        matches!(self, CollectionOp::Map | CollectionOp::Filter | CollectionOp::Sort | CollectionOp::IndexMap | CollectionOp::Map2 | CollectionOp::FlatMap)
+    }
+
+    /// Whether a member's answer can stop the op, so it calls its function
+    /// on no member after that one.
+    pub fn stops(self) -> bool {
+        matches!(self, CollectionOp::TakeWhile | CollectionOp::DropWhile | CollectionOp::SplitWhile | CollectionOp::FoldUntil)
+    }
+
+    /// Whether the op reads a second value before its function: `List.map2`'s
+    /// second list, `Number.range`'s end.
+    pub fn takes_second(self) -> bool {
+        matches!(self, CollectionOp::Map2 | CollectionOp::Range)
+    }
+
+    /// The argument counts a call of the op may have.
+    pub fn arguments(self) -> &'static [usize] {
+        match self {
+            CollectionOp::Range => &[4],
+            CollectionOp::Map2 => &[3, 4],
+            CollectionOp::Reduce => &[2, 3],
+            op if op.takes_settings() => &[2, 3],
+            op if op.carries() => &[3],
+            _ => &[2],
+        }
+    }
+
+    /// The op a built-in's name as the tree holds it names (`INDEXMAP`), for
+    /// the ops that take a function and read members one by one, added from
+    /// Gleam's `list`; the older ops are read by name where they are called.
+    pub fn added(canonical: &str) -> Option<CollectionOp> {
+        ADDED_OPS.iter().find(|(name, _)| *name == canonical).map(|(_, op)| *op)
+    }
+
+    /// The tree's name of an op `added` reads.
+    pub fn added_name(self) -> Option<&'static str> {
+        ADDED_OPS.iter().find(|(_, op)| *op == self).map(|(name, _)| *name)
+    }
+}
+
+/// The tree's names of the ops added from Gleam's `list`, compared exactly:
+/// no program writes them.
+pub const ADDED_OPS: &[(&str, CollectionOp)] = &[
+    ("INDEXMAP", CollectionOp::IndexMap),
+    ("INDEXFOLD", CollectionOp::IndexFold),
+    ("MAP2", CollectionOp::Map2),
+    ("MAPFOLD", CollectionOp::MapFold),
+    ("REDUCERIGHT", CollectionOp::ReduceRight),
+    ("FOLDUNTIL", CollectionOp::FoldUntil),
+    ("SCAN", CollectionOp::Scan),
+    ("TAKEWHILE", CollectionOp::TakeWhile),
+    ("DROPWHILE", CollectionOp::DropWhile),
+    ("SPLITWHILE", CollectionOp::SplitWhile),
+    ("CHUNK", CollectionOp::Chunk),
+    ("FLATMAP", CollectionOp::FlatMap),
+    ("RANGE", CollectionOp::Range),
+];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

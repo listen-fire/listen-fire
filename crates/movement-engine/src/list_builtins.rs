@@ -49,7 +49,7 @@ fn pair(first: Js, second: Js) -> Js {
 
 /// `==`, as `List.distinct` and `List.includes` read it: a record by its
 /// identity, anything else by its value.
-fn same(left: &Js, right: &Js) -> Result<bool, EvalError> {
+pub(crate) fn same(left: &Js, right: &Js) -> Result<bool, EvalError> {
     match crate::record::compare_records(left, FilterOperator::Eq, right)? {
         Some(same) => Ok(same),
         None => crate::filter::compare_values(left, FilterOperator::Eq, right),

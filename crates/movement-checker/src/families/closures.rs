@@ -18,7 +18,7 @@
 
 use std::rc::Rc;
 use movement_parser::ast::{
-    ArmExpression, ClosureExpression, CollectionOp, CollectionOpExpression, CombinatorArms, CombinatorExpression, CombinatorKind, Loc, RValue,
+    ArmExpression, ClosureExpression, CollectionOp, CollectionOpExpression, CombinatorArms, CombinatorExpression, CombinatorKind, Handed, Loc, RValue,
     Span, Statement,
 };
 use movement_parser::lowering::expression::SortCompare;
@@ -67,6 +67,27 @@ fn op_spelling(op: &CollectionOpExpression) -> String {
         CollectionOp::Groupby => "GROUPBY".into(),
         CollectionOp::Keyby => "KEYBY".into(),
         CollectionOp::Sort => sort_spelling(op.compare),
+        added => added.added_name().map_or_else(String::new, movement_parser::surface::table::spell),
+    }
+}
+
+/// Whether a function handed to `map` takes a second parameter, optional or
+/// not: `map` never hands one, so it would always be absent (the position is
+/// `List.indexMap`'s).
+fn takes_position_from_map(kind: &str, takes: &std::ops::RangeInclusive<usize>) -> bool {
+    kind == "MAP" && *takes.end() > 1
+}
+
+/// What an op hands its function, said as a message says it, and the
+/// parameters to write for it.
+fn handed_words(handed: &[Handed]) -> (&'static str, &'static str) {
+    match handed {
+        [Handed::Member] => ("one member at a time", "(member)"),
+        [Handed::Carried, Handed::Member] => ("two things — the value carried so far and the next member", "(carried, member)"),
+        [Handed::Member, Handed::Position] => ("two things — the member and its position", "(member, position)"),
+        [Handed::Member, Handed::Second] => ("two things — a member of each list, at the same position", "(member, other)"),
+        [Handed::Carried, Handed::Member, Handed::Position] => ("three things — the value carried so far, the next member and its position", "(carried, member, position)"),
+        _ => ("its members", "(member)"),
     }
 }
 
@@ -117,12 +138,26 @@ fn edit(start: Loc, end: Loc, text: &str) -> serde_json::Value {
 /// What a collection op hands its function (`CollectionMembers`): each
 /// member, REDUCE's starting value, and what each may hold beyond its type.
 struct Members {
-    /// REDUCE hands its starting value first.
-    reduce: bool,
+    /// What the op hands, in order (`CollectionOp::handed`).
+    handed: &'static [Handed],
     element: Option<Ty>,
     element_may_hold: Option<Ty>,
+    /// `List.map2`'s member of its second list.
+    second: Option<Ty>,
     carried: Option<Ty>,
     carried_may_hold: Option<Ty>,
+}
+
+impl Members {
+    /// The type of what the op hands its function as `handed`.
+    fn of(&self, handed: Handed) -> Option<&Ty> {
+        match handed {
+            Handed::Carried => self.carried.as_ref(),
+            Handed::Member => self.element.as_ref(),
+            Handed::Position => Some(&Ty::Number),
+            Handed::Second => self.second.as_ref(),
+        }
+    }
 }
 
 /// A combinator's answer (`checkCombinator`'s value): its type, what its
@@ -438,8 +473,8 @@ impl Checker<'_> {
             .iter()
             .enumerate()
             .map(|(index, arm)| match race {
-                Some(race) => self.in_race_arm(race, index, |this| this.check_arm(arm, kind, scope, 0)),
-                None => self.check_arm(arm, kind, scope, 0),
+                Some(race) => self.in_race_arm(race, index, |this| this.check_arm(arm, kind, scope)),
+                None => self.check_arm(arm, kind, scope),
             })
             .collect();
         if let Some(race) = race {
@@ -487,19 +522,19 @@ impl Checker<'_> {
     /// `checkArm`: a closure written in place, or the name of a function; the
     /// combinator calls it with nothing, and what it returns is its slot.
     /// With what calling it may do.
-    fn check_arm(&mut self, arm: &ArmExpression, kind: &str, scope: ScopeId, expected: usize) -> (ReturnShape, EffectRow) {
+    fn check_arm(&mut self, arm: &ArmExpression, kind: &str, scope: ScopeId) -> (ReturnShape, EffectRow) {
         match arm {
             ArmExpression::Closure { closure, span } => {
                 let (body, row) = self.check_closure_walked(closure, scope, None, &format!("an arm of '{kind}'"), 0);
                 let arity = crate::types::position::written_arity(&closure.params);
-                if !arity.contains(&expected) {
-                    self.report_arm_arity(kind, expected, &arity, closure.params.first().map(|p| p.name.as_str()), *span);
+                if !arity.contains(&0) {
+                    self.report_arm_arity(kind, &[], &arity, closure.params.first().map(|p| p.name.as_str()), *span);
                 }
                 self.absorb(row);
                 (self.closure_returns(closure, body.value, scope), row)
             }
             ArmExpression::Ref { name, span } => {
-                let (_, row) = self.check_named_arm(name, *span, kind, scope, expected);
+                let (_, row) = self.check_named_arm(name, *span, kind, scope, &[]);
                 (self.named_function_return(name, scope), row)
             }
         }
@@ -507,7 +542,12 @@ impl Checker<'_> {
 
     /// An arm or an op's function given by name: whether it hands a value
     /// back, where known, and what calling it may do.
-    fn check_named_arm(&mut self, written: &str, span: Span, kind: &str, scope: ScopeId, expected: usize) -> (Option<bool>, EffectRow) {
+    fn check_named_arm(&mut self, written: &str, span: Span, kind: &str, scope: ScopeId, handed: &[Handed]) -> (Option<bool>, EffectRow) {
+        let expected = handed.len();
+        // A plugin's optional last parameter is its options, which `map`
+        // leaving absent is how it is called; a program's own function's is
+        // a position `map` never hands.
+        let refused = |arity: &std::ops::RangeInclusive<usize>| !arity.contains(&expected) || takes_position_from_map(kind, arity);
         let callee = written.to_string();
         self.record_callable_named(&callee, span, scope);
         let id = match self.resolve_named_function(&callee, scope) {
@@ -524,9 +564,9 @@ impl Checker<'_> {
             }
             self.call_movement(id);
             if let Some((arity, first)) = self.listens.movement_info(id).map(|info| (crate::types::position::written_arity(&info.params), info.params.first().map(|p| p.name.clone())))
-                && !arity.contains(&expected)
+                && refused(&arity)
             {
-                self.report_arm_arity(kind, expected, &arity, first.as_deref(), span);
+                self.report_arm_arity(kind, handed, &arity, first.as_deref(), span);
             }
             return (self.function_returns.get(&id).copied(), self.movement_row(id));
         }
@@ -541,7 +581,7 @@ impl Checker<'_> {
             let row = EffectRow { suspends: declared, ..EffectRow::default() };
             self.absorb(row);
             if !plugin.arity().contains(&expected) {
-                self.report_arm_arity(kind, expected, &plugin.arity(), plugin.params.first().map(|p| p.name.as_str()), span);
+                self.report_arm_arity(kind, handed, &plugin.arity(), plugin.params.first().map(|p| p.name.as_str()), span);
             }
             return (Some(plugin.returns.returns), row);
         }
@@ -551,8 +591,8 @@ impl Checker<'_> {
             }
             let row = self.closure_row(id);
             self.absorb(row);
-            if !closure.arity().contains(&expected) {
-                self.report_arm_arity(kind, expected, &closure.arity(), closure.params.first().map(|p| p.name.as_str()), span);
+            if refused(&closure.arity()) {
+                self.report_arm_arity(kind, handed, &closure.arity(), closure.params.first().map(|p| p.name.as_str()), span);
             }
             return (self.function_returns.get(&id).copied(), row);
         }
@@ -567,10 +607,11 @@ impl Checker<'_> {
         (None, EffectRow::default())
     }
 
-    /// `reportArmArity`.
-    fn report_arm_arity(&mut self, kind: &str, expected: usize, takes: &std::ops::RangeInclusive<usize>, param: Option<&str>, span: Span) {
+    /// `reportArmArity`. `expected` is what the op hands its function; none
+    /// for a combinator's arm.
+    fn report_arm_arity(&mut self, kind: &str, expected: &[Handed], takes: &std::ops::RangeInclusive<usize>, param: Option<&str>, span: Span) {
         let got = crate::families::calls::spell_count(takes);
-        if expected == 0 {
+        if expected.is_empty() {
             let which = param.map_or_else(|| "a parameter".to_string(), |p| format!("'{p}'"));
             self.report(
                 codes::COMBINATOR_ARM_TAKES_NOTHING,
@@ -579,10 +620,13 @@ impl Checker<'_> {
             );
             return;
         }
-        let message = if expected == 1 {
-            format!("'{kind}' calls its function with one member at a time, and this one takes {got}: write '(member) => {{ … }}'")
+        let (what, write) = handed_words(expected);
+        let message = if takes_position_from_map(kind, takes) {
+            format!(
+                "'{kind}' calls its function with one member at a time, and never with its position, so a second parameter could only ever arrive absent. For each member with its position, write `List.indexMap(xs, (x, i) => …)`"
+            )
         } else {
-            format!("'{kind}' calls its function with two things — the value carried so far and the next member — and this one takes {got}: write '(carried, member) => {{ … }}'")
+            format!("'{kind}' calls its function with {what}, and this one takes {got}: write '{write} => {{ … }}'")
         };
         self.report(codes::COLLECTION_OP_ARITY, message, span);
     }
@@ -612,39 +656,65 @@ impl Checker<'_> {
                 self.check_collection_config(config, spelling, None);
             }
         }
-        let element = self.collection_element(&op.source, source.expr.as_ref(), source.ty.as_ref(), spelling, scope);
-        let ordering = collection_order_of(source.ty.as_ref());
-        // The order-sensitive one, held to the rule every order-sensitive fold is.
-        if op.op == CollectionOp::Reduce && ordering == CollectionOrder::Unordered {
-            self.report(
-                codes::FOLD_NEEDS_ORDER,
-                "'REDUCE' reads the members one after another, so the answer depends on the order they are in — and nothing has given this collection one. Order the traversal it came from ('ORDER BY'), or fold it with something that answers the same over any order ('COUNT', 'NUMBER.SUM', 'NUMBER.SMALLEST', 'NUMBER.LARGEST', 'ONLY').",
-                op.source.span,
-            );
-        }
-        let members = Members {
-            reduce: op.op == CollectionOp::Reduce,
-            element: element.clone(),
-            element_may_hold: source.may_hold.as_ref().and_then(crate::types::field::collection_element_of),
-            carried: init.as_ref().and_then(|i| i.ty.clone()),
-            carried_may_hold: init.as_ref().and_then(|i| i.may_hold.clone()),
-        };
-        let carried = members.carried.clone();
-        let arity = if op.op == CollectionOp::Reduce { 2 } else { 1 };
-        // The function is called once per member, so a parameter it leaves
-        // untyped takes the member's type (REDUCE's first, the carried value's).
-        let as_value = |ty: Option<Ty>| PlaneType { field: ty, pos: None };
-        let supplied = if op.op == CollectionOp::Reduce {
-            vec![as_value(carried.clone()), as_value(element.clone())]
+        let second = op.second.as_ref().map(|second| self.check_expr_slot_with(second, scope, crate::checker::SlotOptions::default()));
+        // `Number.range` runs over the whole numbers between two numbers.
+        let element = if op.op == CollectionOp::Range {
+            for (slot, ty) in [(Some(&op.source), source.ty.as_ref()), (op.second.as_ref(), second.as_ref().and_then(|s| s.ty.as_ref()))] {
+                if let (Some(slot), Some(ty)) = (slot, ty)
+                    && !matches!(ty, Ty::Number | Ty::Never)
+                {
+                    self.report(codes::BUILTIN_ARG_TYPE, format!("'{spelling}' counts between two numbers, and this is `{}`", crate::types::field::spell_type(ty)), slot.span);
+                }
+            }
+            Some(Ty::Number)
         } else {
-            vec![as_value(element.clone())]
+            self.collection_element(&op.source, source.expr.as_ref(), source.ty.as_ref(), spelling, scope)
         };
+        let second_element = match (&op.second, &second) {
+            (Some(slot), Some(checked)) if op.op == CollectionOp::Map2 => self.collection_element(slot, checked.expr.as_ref(), checked.ty.as_ref(), spelling, scope),
+            _ => None,
+        };
+        let ordering = if op.op == CollectionOp::Range { CollectionOrder::Ordered } else { collection_order_of(source.ty.as_ref()) };
+        // The ops that read members by position, held to the rule every
+        // order-sensitive fold is; `List.flatMap` answers each member alone.
+        if !matches!(op.op, CollectionOp::Map | CollectionOp::Filter | CollectionOp::Groupby | CollectionOp::Keyby | CollectionOp::Sort | CollectionOp::FlatMap | CollectionOp::Range) {
+            let mut lists = vec![(&op.source, ordering)];
+            if let (Some(slot), Some(checked)) = (&op.second, &second) {
+                lists.push((slot, collection_order_of(checked.ty.as_ref())));
+            }
+            for (slot, order) in lists {
+                if order != CollectionOrder::Unordered {
+                    continue;
+                }
+                let message = if op.op == CollectionOp::Reduce {
+                    "'REDUCE' reads the members one after another, so the answer depends on the order they are in — and nothing has given this collection one. Order the traversal it came from ('ORDER BY'), or fold it with something that answers the same over any order ('COUNT', 'NUMBER.SUM', 'NUMBER.SMALLEST', 'NUMBER.LARGEST', 'ONLY').".to_string()
+                } else {
+                    format!("{spelling} reads a list by the place of its members, and this collection comes back in no particular order — the same line would give different members run to run. Order the traversal it came from, or sort the list first (`Number.sort(list)`, `Text.sort(list)`).")
+                };
+                self.report(codes::FOLD_NEEDS_ORDER, message, slot.span);
+            }
+        }
+        let handed = op.op.handed();
+        let element_may_hold = source.may_hold.as_ref().and_then(crate::types::field::collection_element_of);
+        // `reduce` with no start starts from the first member.
+        let (carried, carried_may_hold) = match &init {
+            Some(init) => (init.ty.clone(), init.may_hold.clone()),
+            None if op.op.carries() => (element.clone(), element_may_hold.clone()),
+            None => (None, None),
+        };
+        let members = Members { handed, element: element.clone(), element_may_hold, second: second_element, carried, carried_may_hold };
+        let carried = members.carried.clone();
+        let arity = handed.len();
+        // The function is called once per member, so a parameter it leaves
+        // untyped takes the type of what the op hands it there.
+        let as_value = |ty: Option<Ty>| PlaneType { field: ty, pos: None };
+        let supplied: Vec<PlaneType> = handed.iter().map(|h| as_value(members.of(*h).cloned())).collect();
         // `kept_present`: a FILTER's closure keeps only members that are there (`keepsPresent`).
         let (returns, shape, kept_present) = match &op.r#fn {
             ArmExpression::Closure { closure, span } => {
                 let takes = crate::types::position::written_arity(&closure.params);
-                if !takes.contains(&arity) {
-                    self.report_arm_arity(spelling, arity, &takes, closure.params.first().map(|p| p.name.as_str()), *span);
+                if !takes.contains(&arity) || takes_position_from_map(spelling, &takes) {
+                    self.report_arm_arity(spelling, handed, &takes, closure.params.first().map(|p| p.name.as_str()), *span);
                 }
                 let keeps = if op.op == CollectionOp::Filter { closure.params.first().map(|p| p.name.as_str()) } else { None };
                 let given = crate::checker::Supplied { count: arity, types: &supplied, keeps };
@@ -669,7 +739,7 @@ impl Checker<'_> {
                 (returns, self.closure_returns(closure, returned.value, scope), returned.kept_present)
             }
             ArmExpression::Ref { name, span } => {
-                let (returns, _) = self.check_named_arm(name, *span, spelling, scope, arity);
+                let (returns, _) = self.check_named_arm(name, *span, spelling, scope, handed);
                 let named: Vec<(ClosureParam, bool)> = self.named_function_params(name, scope).into_iter().map(|param| (param, true)).collect();
                 let callee = format!("'{name}'");
                 let wire = self.named_function_crosses_to_a_module(name, scope);
@@ -692,7 +762,7 @@ impl Checker<'_> {
         // — a MAP's members, a GROUPBY's groups or a KEYBY's values.
         use crate::types::field::{closure_not_data_message, may_be_closure};
         let returns_closure = shape.plane.pos.as_deref().is_some_and(crate::types::position::Position::is_closure) || may_be_closure(returned.as_ref()) || may_be_closure(shape.may_hold.as_ref());
-        if op.op == CollectionOp::Map && returns_closure {
+        if matches!(op.op, CollectionOp::Map | CollectionOp::IndexMap | CollectionOp::Map2 | CollectionOp::Scan) && returns_closure {
             self.report(
                 codes::CLOSURE_NOT_DATA,
                 closure_not_data_message(&format!("'{spelling}' answers a list of what its function returns, and its function returns")),
@@ -728,12 +798,45 @@ impl Checker<'_> {
                 ));
             }
         }
+        if op.op == CollectionOp::Chunk {
+            let diagnostics = {
+                let env = self.typing_env(scope);
+                let mut typing = crate::types::Typing::new(&env, arm_span(&op.r#fn));
+                crate::families::values::require_transparent(&mut typing, returned.as_ref(), &format!("the key '{spelling}' compares with `==`, which compares plain values"));
+                typing.diagnostics
+            };
+            for diagnostic in diagnostics {
+                self.push(diagnostic);
+            }
+        }
+        let ordered = |of: Ty| list_of(of, CollectionOrder::Ordered);
         let value = match op.op {
             CollectionOp::Map => returned.map(|r| list_of(r, ordering)),
             // Present, where the function's own test keeps only members that
             // are there (TypeScript's inferred type predicate).
             CollectionOp::Filter => element.map(|e| list_of(if kept_present { crate::types::field::strip_absent(&e).clone() } else { e }, ordering)),
-            CollectionOp::Reduce => returned.or(carried),
+            // With no start, an empty list answers absent.
+            CollectionOp::Reduce if op.init.is_none() => returned.or(carried).map(crate::types::field::maybe_absent),
+            CollectionOp::Reduce | CollectionOp::IndexFold | CollectionOp::ReduceRight | CollectionOp::Range => returned.or(carried),
+            CollectionOp::IndexMap | CollectionOp::Map2 => returned.map(ordered),
+            CollectionOp::FlatMap => returned.as_ref().and_then(crate::types::field::collection_element_of).map(|of| list_of(of, ordering)),
+            CollectionOp::Scan => returned.or(carried).map(ordered),
+            // `[carried, y]` from each member: the last carried value, and every `y`.
+            CollectionOp::MapFold => {
+                let (last, each) = returned.as_ref().and_then(crate::types::list_functions::pair_slots).unwrap_or((None, None));
+                Some(Ty::Tuple { of: Rc::new(vec![last.or(carried), each.map(ordered)]), rest: None })
+            }
+            // `{ value, done }` from each member: the value it stopped at.
+            CollectionOp::FoldUntil => match returned.as_ref().map(crate::types::field::strip_absent) {
+                Some(Ty::Dict { shape: Some(shape), .. }) => shape.0.get("value").cloned().flatten().or(carried),
+                _ => carried,
+            },
+            CollectionOp::TakeWhile | CollectionOp::DropWhile => element.map(ordered),
+            CollectionOp::SplitWhile => element.map(|e| {
+                let part = ordered(e);
+                Ty::Tuple { of: Rc::new(vec![Some(part.clone()), Some(part)]), rest: None }
+            }),
+            CollectionOp::Chunk => element.map(|e| ordered(ordered(e))),
             CollectionOp::Groupby => element.map(|e| Ty::Dict { of: Rc::new(list_of(e, ordering)), shape: None }),
             CollectionOp::Keyby => element.map(|e| Ty::Dict { of: Rc::new(e), shape: None }),
             // The members themselves, now in an order.
@@ -747,7 +850,8 @@ impl Checker<'_> {
         };
         let may_hold = match op.op {
             CollectionOp::Map => shape.may_hold.map(|held| list_of(held, ordering)),
-            CollectionOp::Reduce => shape.may_hold,
+            CollectionOp::IndexMap | CollectionOp::Map2 => shape.may_hold.map(|held| list_of(held, CollectionOrder::Ordered)),
+            CollectionOp::Reduce | CollectionOp::IndexFold | CollectionOp::ReduceRight | CollectionOp::Range => shape.may_hold,
             _ => None,
         };
         (ReturnShape { returns: true, plane: as_value(value), may_hold }, arms_each_return)
@@ -905,8 +1009,7 @@ impl Checker<'_> {
     /// function's parameters, against what the function's body needs of each
     /// record parameter — the call-site check, where the op makes the call.
     fn check_members_fields_in_hand(&mut self, spelling: &str, callee: &str, params: &[(ClosureParam, bool)], members: &Members, span: Span) {
-        let supplied = [members.carried.as_ref(), members.element.as_ref()];
-        let supplied: &[Option<&Ty>] = if members.reduce { &supplied } else { &supplied[1..] };
+        let supplied: Vec<Option<&Ty>> = members.handed.iter().map(|handed| members.of(*handed)).collect();
         for (index, (param, _)) in params.iter().enumerate() {
             let Some(given) = supplied.get(index).copied().flatten() else { continue };
             let need = crate::types::position::parameter_need_of(param.plane.pos.as_deref());
@@ -943,12 +1046,16 @@ impl Checker<'_> {
     /// parameter after it. Refused. `plugin` is the name of the plugin the
     /// members cross to, where they cross to a module.
     fn check_members_fit_params(&mut self, op: &CollectionOpExpression, spelling: &str, (callee, plugin): (&str, Option<&str>), params: &[(ClosureParam, bool)], members: &Members) {
-        let each = (members.element.as_ref(), members.element_may_hold.as_ref(), "each member", op.source.span);
-        let given = if op.op == CollectionOp::Reduce {
-            vec![(members.carried.as_ref(), members.carried_may_hold.as_ref(), "its starting value", op.init.as_ref().map_or(op.span, |i| i.span)), each]
-        } else {
-            vec![each]
-        };
+        let given: Vec<(Option<&Ty>, Option<&Ty>, &str, Span)> = members
+            .handed
+            .iter()
+            .map(|handed| match handed {
+                Handed::Carried => (members.carried.as_ref(), members.carried_may_hold.as_ref(), "its starting value", op.init.as_ref().map_or(op.span, |i| i.span)),
+                Handed::Member => (members.element.as_ref(), members.element_may_hold.as_ref(), "each member", op.source.span),
+                Handed::Position => (members.of(Handed::Position), None, "each member's position", op.source.span),
+                Handed::Second => (members.second.as_ref(), None, "each member of its second list", op.second.as_ref().map_or(op.source.span, |s| s.span)),
+            })
+            .collect();
         for (index, (ty, may_hold, argument, span)) in given.into_iter().enumerate() {
             let Some((param, written)) = params.get(index) else { continue };
             let fit = crate::families::arg_fit::ArgFit {

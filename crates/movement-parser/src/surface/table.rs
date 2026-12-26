@@ -20,6 +20,10 @@ pub enum Shape {
     SettingsLast,
     /// `reduce(xs, f, init)` is `REDUCE(xs, init, f)`.
     ReduceOrder,
+    /// Two values before the function: `List.map2(a, b, f, settings)` is
+    /// `MAP2(a, b, settings, f)`, `Number.range(from, to, f, start)` is
+    /// `RANGE(from, to, start, f)`.
+    SecondBeforeFunction,
     /// `sort(xs, { order })` is `SORT(xs, DESC)`; with a key function,
     /// `sort(xs, f, { order })` is `SORTBY(xs, { order }, f)` (`SORT_BY`).
     /// A typed sort's order is text: `Number.sort(xs, { order: "desc" })` is
@@ -811,6 +815,8 @@ pub const SPELLINGS: &[Spelling] = &[
     row("NUMBER.BITWISE_NOT", "Number.bitwiseNot", Same),
     row("NUMBER.BITWISE_SHIFT_LEFT", "Number.bitwiseShiftLeft", Same),
     row("NUMBER.BITWISE_SHIFT_RIGHT", "Number.bitwiseShiftRight", Same),
+    // A collection op: its function runs once per whole number.
+    row("RANGE", "Number.range", SecondBeforeFunction),
     // Boolean
     row("BOOLEAN.TO_TEXT", "Boolean.toText", Same),
     // Date, DateTime
@@ -873,6 +879,19 @@ pub const SPELLINGS: &[Spelling] = &[
     row("LIST.KEY_FILTER", "List.keyFilter", Same),
     row("LIST.KEY_POP", "List.keyPop", Same),
     row("LIST.KEY_SET", "List.keySet", Same),
+    // List, from Gleam's `list`: the collection ops that take a function
+    row("INDEXMAP", "List.indexMap", SettingsLast),
+    row("INDEXFOLD", "List.indexFold", ReduceOrder),
+    row("MAP2", "List.map2", SecondBeforeFunction),
+    row("MAPFOLD", "List.mapFold", ReduceOrder),
+    row("REDUCERIGHT", "List.reduceRight", ReduceOrder),
+    row("FOLDUNTIL", "List.foldUntil", ReduceOrder),
+    row("SCAN", "List.scan", ReduceOrder),
+    row("TAKEWHILE", "List.takeWhile", Same),
+    row("DROPWHILE", "List.dropWhile", Same),
+    row("SPLITWHILE", "List.splitWhile", Same),
+    row("CHUNK", "List.chunk", Same),
+    row("FLATMAP", "List.flatMap", SettingsLast),
     // Dict
     row("DICT.KEYS", "Dict.keys", Same),
     row("DICT.VALUES", "Dict.values", Same),
@@ -979,6 +998,19 @@ pub const OFFERED: &[Offered] = &[
     offered("List.intersperse", "put a value between the members of a list"),
     offered("List.repeat", "build a list of one value repeated"),
     offered("List.flat", "join the lists of a list into one"),
+    offered("List.indexMap", "run a function on each member of a list and its position"),
+    offered("List.indexFold", "fold a list into one value, handing the function each member's position"),
+    offered("List.map2", "run a function on the members of two lists, pair by pair"),
+    offered("List.mapFold", "carry a value through a list while mapping each member"),
+    offered("List.reduceRight", "fold a list into one value from its last member"),
+    offered("List.foldUntil", "fold a list until the function says it is done"),
+    offered("List.scan", "list every value a fold carries"),
+    offered("List.takeWhile", "keep the first members of a list while a test passes"),
+    offered("List.dropWhile", "leave out the first members of a list while a test passes"),
+    offered("List.splitWhile", "cut a list at the first member a test fails"),
+    offered("List.chunk", "cut a list into runs of members with the same key"),
+    offered("List.flatMap", "run a function on each member of a list and join the lists it answers"),
+    offered("Number.range", "fold over the whole numbers from one number up to another"),
     offered("Text.startsWith", "test whether a text starts with another"),
     offered("Text.endsWith", "test whether a text ends with another"),
     offered("Text.replaceAll", "replace every match in a text"),
@@ -1034,6 +1066,17 @@ pub const OTHER_WORDS: &[(&str, &str)] = &[
     ("replicate", "List.repeat"),
     ("flat", "List.flat"),
     ("flatten", "List.flat"),
+    ("enumerate", "List.indexMap"),
+    ("mapIndexed", "List.indexMap"),
+    ("foldRight", "List.reduceRight"),
+    ("fold_right", "List.reduceRight"),
+    ("foldr", "List.reduceRight"),
+    ("foldWhile", "List.foldUntil"),
+    ("accumulate", "List.scan"),
+    ("zipWith", "List.map2"),
+    ("concatMap", "List.flatMap"),
+    ("span", "List.splitWhile"),
+    ("partitionBy", "List.chunk"),
     ("hasPrefix", "Text.startsWith"),
     ("hasSuffix", "Text.endsWith"),
     ("replace", "Text.replaceAll"),

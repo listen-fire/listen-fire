@@ -2840,7 +2840,8 @@ impl Parser {
                 return crate::surface::table::keyed_callee(row.canonical).to_string();
             }
             Shape::SettingsLast | Shape::ReduceOrder if args.len() == 3 => args.swap(1, 2),
-            Shape::Same | Shape::SettingsLast | Shape::ReduceOrder => {}
+            Shape::SecondBeforeFunction if args.len() == 4 => args.swap(2, 3),
+            Shape::Same | Shape::SettingsLast | Shape::ReduceOrder | Shape::SecondBeforeFunction => {}
             _ => return callee,
         }
         row.canonical.to_string()
