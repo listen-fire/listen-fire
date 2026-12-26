@@ -7,17 +7,84 @@ use super::{RecordOf, record_of};
 use crate::checker::Checker;
 use crate::codes;
 use crate::families::names::spell_name;
-use crate::scope::{Resolution, ScopeId};
+use crate::scope::{Resolution, ScopeId, SymbolKind};
 use crate::types::field::{Ty, spell_type, strip_absent, union_members};
 use crate::types::position::{InstanceRef, Position, describe_position, display_name_of, instance_of_ref, position_schema_of_ref};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LinkVerb {
     Link,
     Unlink,
 }
 
+impl LinkVerb {
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            LinkVerb::Link => "link",
+            LinkVerb::Unlink => "unlink",
+        }
+    }
+}
+
+/// `verb from -[:edge]-> to`, as written at `span`; `to` is absent where a
+/// retired body finds it.
+#[derive(Clone, Copy)]
+pub struct LinkEnds<'a> {
+    pub verb: LinkVerb,
+    pub from: &'a str,
+    pub edge: &'a str,
+    pub to: Option<&'a str>,
+    pub span: Span,
+}
+
 impl Checker<'_> {
+    /// `checkLink` and `checkUnlink`, the ends: each is a record the run
+    /// wrote or matched, as the engine joins only those. A name that holds
+    /// a record the run read is refused, with what does the job instead.
+    pub fn check_link_ends(&mut self, ends: LinkEnds<'_>, scope: ScopeId) {
+        if !self.report_read_end(ends, scope) {
+            self.check_bare_link_edge(ends.from, ends.edge, ends.span, ends.verb, scope);
+        }
+    }
+
+    /// Whether an end of `ends` holds a record the run read: reported.
+    fn report_read_end(&mut self, ends: LinkEnds<'_>, scope: ScopeId) -> bool {
+        let LinkEnds { verb, from, edge, to, span } = ends;
+        let Some((name, read)) = std::iter::once(from).chain(to).find_map(|name| Some((name, self.read_record(name, scope)?))) else {
+            return false;
+        };
+        let remedy = if name == from && verb == LinkVerb::Link {
+            format!(" To make a new record joined to '{from}', write it through the edge: `{}` creates the record and the relationship together.", self.code(&format!("write {from}-[:{edge}]-> {{ … }}")))
+        } else {
+            String::new()
+        };
+        self.report(
+            codes::LINK_READ_RECORD,
+            format!(
+                "'{name}' is {read}, a record this run read, and a {} joins only records the run itself wrote or matched, so every run would stop here.{remedy}",
+                verb.word()
+            ),
+            span,
+        );
+        true
+    }
+
+    /// What `name` holds when it is a record the run read rather than
+    /// wrote: a walk's alias, or what arrived for a listen's function. A
+    /// parameter of another function holds what its caller hands it.
+    fn read_record(&self, name: &str, scope: ScopeId) -> Option<&'static str> {
+        let Resolution::Found(id) = self.scopes.resolve(scope, name) else { return None };
+        let symbol = self.scopes.symbol(id);
+        if matches!(symbol.types.pos, Some(Position::Local(_))) {
+            return None;
+        }
+        match symbol.kind {
+            SymbolKind::Alias => Some("a walk's alias"),
+            SymbolKind::Param if symbol.holds_arrival => Some("the record a listen hands this function"),
+            _ => None,
+        }
+    }
+
     /// `checkLink`, the rules half: a body form is retired.
     pub fn check_link_rules(&mut self, link: &LinkExpression, scope: ScopeId) {
         let from_type = self.symbol_position(&link.from, scope);
@@ -31,7 +98,11 @@ impl Checker<'_> {
         if let LinkTarget::Match { r#match, implied_identity } = &link.to {
             self.check_match_rules(r#match, scope, *implied_identity);
         }
-        self.check_bare_link_edge(&link.from, &link.edge, link.span, LinkVerb::Link, scope);
+        let to = match &link.to {
+            LinkTarget::Handle { name } => Some(name.as_str()),
+            LinkTarget::Match { .. } => None,
+        };
+        self.check_link_ends(LinkEnds { verb: LinkVerb::Link, from: &link.from, edge: &link.edge, to, span: link.span }, scope);
         if let LinkTarget::Match { r#match, .. } = &link.to {
             self.report_link_body_retired(link, r#match.span);
         }
@@ -50,7 +121,7 @@ impl Checker<'_> {
 
     /// `checkBareLinkEdge`: an edge its system only creates along cannot be
     /// linked or unlinked between two records that already exist.
-    pub fn check_bare_link_edge(&mut self, from: &str, edge: &str, span: Span, verb: LinkVerb, scope: ScopeId) {
+    fn check_bare_link_edge(&mut self, from: &str, edge: &str, span: Span, verb: LinkVerb, scope: ScopeId) {
         let Some(from_type) = self.symbol_position(from, scope) else { return };
         let Some(instance) = instance_of_ref(Some(&from_type)).cloned() else { return };
         if matches!(from_type, Position::MaybeEmpty(_)) {

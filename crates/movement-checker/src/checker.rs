@@ -447,6 +447,7 @@ impl<'c> Checker<'c> {
         // checked in written order, each binding and node settled at its own
         // statement, and every body after them. A statement that needs a
         // body's result infers it from the body there (`infer_movement`).
+        self.listens.note_fired(statements);
         let (bodies, own): (Vec<&Statement>, Vec<&Statement>) = statements.iter().partition(|statement| checks_a_body(statement));
         for statement in own.into_iter().chain(bodies) {
             self.report_file_statement_never_runs(statement);
@@ -640,7 +641,8 @@ impl<'c> Checker<'c> {
                 self.resolve_name(&unlink.from, unlink.span, scope);
                 self.resolve_name(&unlink.to, unlink.span, scope);
                 self.report_absent_edge_end("unlink", &unlink.from, &unlink.edge, Some(&unlink.to), unlink.span, scope);
-                self.check_bare_link_edge(&unlink.from, &unlink.edge, unlink.span, crate::families::writes::LinkVerb::Unlink, scope);
+                let ends = crate::families::writes::LinkEnds { verb: crate::families::writes::LinkVerb::Unlink, from: &unlink.from, edge: &unlink.edge, to: Some(&unlink.to), span: unlink.span };
+                self.check_link_ends(ends, scope);
             }
             Statement::Delete(delete) => {
                 if self.recording() {
@@ -1180,6 +1182,17 @@ impl<'c> Checker<'c> {
         self.check_movement_landed(movement, scope, None);
     }
 
+    /// The parameter `name` of `movement`, declared in `body`, holds what
+    /// arrived when a listen fires the function.
+    fn note_holds_arrival(&mut self, movement: &MovementDeclaration, name: &str, body: ScopeId) {
+        if !(movement.listen_handler || self.listens.fires(&movement.name)) {
+            return;
+        }
+        if let Some(id) = self.scopes.scope(body).symbols.get(name).copied() {
+            self.scopes.symbol_mut(id).holds_arrival = true;
+        }
+    }
+
     /// `check_movement`, for a listen's block given what lands on its path
     /// (`landed`, where the listen states no type for it): its parameter is
     /// typed by that, as a callback's is by where it is passed, and its
@@ -1200,6 +1213,7 @@ impl<'c> Checker<'c> {
             };
             if movement.listen_handler {
                 self.declare_param(body, &param.name, param.span, false);
+                self.note_holds_arrival(movement, &param.name, body);
                 match landed {
                     Some(landed) => self.set_types(body, &param.name, crate::types::scope_env::SymbolTypes { pos: Some(landed.clone()), ..Default::default() }),
                     None => {
@@ -1215,6 +1229,7 @@ impl<'c> Checker<'c> {
                 self.note_dispatchable(movement, reference, graph, scope);
             }
             self.declare_param(body, &param.name, param.span, is_closure_type(type_));
+            self.note_holds_arrival(movement, &param.name, body);
             let of = self.movement_param_of(&movement.name, scope);
             self.type_param(body, param, scope, &of);
             self.note_parameter_entry(&param.name, param.span, body);

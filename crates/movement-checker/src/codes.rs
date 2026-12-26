@@ -172,6 +172,10 @@ pub const WRITE_READ_ONLY_EDGE: &str = "MOV_WRITE_READ_ONLY_EDGE";
 pub const TARGET_WHERE_NOT_FINAL: &str = "MOV_TARGET_WHERE_NOT_FINAL";
 pub const TARGET_WHERE_LOCAL: &str = "MOV_TARGET_WHERE_LOCAL";
 pub const LINK_UNSUPPORTED_EDGE: &str = "MOV_LINK_UNSUPPORTED_EDGE";
+/// A `link` or `unlink` names a record the run read (a walk's alias, what a
+/// listen hands its function): the engine joins only records the run wrote
+/// or matched, so every run stops there.
+pub const LINK_READ_RECORD: &str = "MOV_LINK_READ_RECORD";
 pub const WRITE_POSITION_NOT_RECORD: &str = "MOV_WRITE_POSITION_NOT_RECORD";
 pub const UNTYPED_BINDING: &str = "MOV_INTERNAL_UNTYPED_BINDING";
 pub const WRITE_POSITION_NO_UPDATE: &str = "MOV_WRITE_POSITION_NO_UPDATE";

@@ -16,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 
 use movement_parser::ast::{
     CallArg, CallbackExpression, CallbackSubject, ListenDeclaration, MovementDeclaration, MovementParam, ParamTypeRef,
-    Span, TypeRef, ValueType,
+    Span, Statement, TypeRef, ValueType,
 };
 use movement_parser::catalog::helpers::parse_field_type_name;
 
@@ -104,6 +104,9 @@ pub struct ListenState {
     /// Where each of the file's `listen to <traversal>` the check refuses is
     /// written: no host watches it.
     unwatched: Vec<Span>,
+    /// The functions the file's listens fire, by name: known before any
+    /// body is checked, wherever the listen is written.
+    fired: HashSet<String>,
     /// Each listen's block, lowered to a function, by its listen's span (a
     /// block's name may clash, so the name does not find it).
     handlers: Vec<std::rc::Rc<MovementDeclaration>>,
@@ -141,6 +144,7 @@ pub struct FileListens {
     dispatchables: Vec<Dispatchable>,
     plans: Vec<(Span, movement_parser::listen_plan::ListenPlan)>,
     unwatched: Vec<Span>,
+    fired: HashSet<String>,
 }
 
 impl ListenState {
@@ -153,6 +157,7 @@ impl ListenState {
             dispatchables: std::mem::take(&mut self.dispatchables),
             plans: std::mem::take(&mut self.plans),
             unwatched: std::mem::take(&mut self.unwatched),
+            fired: std::mem::take(&mut self.fired),
         }
     }
 
@@ -163,6 +168,20 @@ impl ListenState {
         self.dispatchables = outer.dispatchables;
         self.plans = outer.plans;
         self.unwatched = outer.unwatched;
+        self.fired = outer.fired;
+    }
+
+    /// Notes the functions the file's `statements` fire from a listen.
+    pub fn note_fired(&mut self, statements: &[Statement]) {
+        self.fired.extend(statements.iter().filter_map(|statement| match statement {
+            Statement::Listen(listen) => Some(listen.movement.clone()),
+            _ => None,
+        }));
+    }
+
+    /// A listen of the file fires `function`.
+    pub fn fires(&self, function: &str) -> bool {
+        self.fired.contains(function)
     }
 
     /// The plans of the file's listens on a traversal, in source order.

@@ -101,6 +101,8 @@ mod is_walk_tests;
 mod written_types_tests;
 #[cfg(test)]
 mod union_link_tests;
+#[cfg(test)]
+mod link_ends_tests;
 
 use serde_json::Value as Json;
 #[cfg(test)]

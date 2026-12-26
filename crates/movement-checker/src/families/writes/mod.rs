@@ -21,7 +21,7 @@ mod answer_shape;
 mod link;
 mod refusals;
 
-pub use link::LinkVerb;
+pub use link::{LinkEnds, LinkVerb};
 pub(crate) use refusals::WriteLanded;
 
 use movement_parser::ast::{

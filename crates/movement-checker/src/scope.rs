@@ -68,11 +68,27 @@ pub struct Symbol {
     /// A listen's block, lowered to a function (`MovementDeclaration::
     /// listen_handler`): only that listen fires it.
     pub listen_handler: bool,
+    /// The parameter of a function a listen fires: it holds the record that
+    /// arrived, which the run read and did not write.
+    pub holds_arrival: bool,
 }
 
 impl Symbol {
     pub fn new(name: impl Into<String>, kind: SymbolKind, span: Span) -> Self {
-        Symbol { name: name.into(), kind, span, imported_name: None, adapter: None, is_closure: false, types: Default::default(), instance: None, undescribed_event: None, unit: false, listen_handler: false }
+        Symbol {
+            name: name.into(),
+            kind,
+            span,
+            imported_name: None,
+            adapter: None,
+            is_closure: false,
+            types: Default::default(),
+            instance: None,
+            undescribed_event: None,
+            unit: false,
+            listen_handler: false,
+            holds_arrival: false,
+        }
     }
 
     /// `isFunctionSymbol`: a name a call can run.
