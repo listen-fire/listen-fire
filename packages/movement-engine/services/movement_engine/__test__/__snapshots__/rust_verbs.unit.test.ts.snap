@@ -1677,6 +1677,119 @@ exports[`writes and deletes off a traversed record lock names an update by a num
 }
 `;
 
+exports[`writes and deletes off a traversed record lock names links a walked record to a written one, its lock by the numbers 1`] = `
+{
+  "failed": false,
+  "result": {
+    "extractionSites": {},
+    "movementName": "m",
+    "trace": [
+      {
+        "kind": "block",
+        "positions": 1,
+        "root": "crm-[c:companies]->",
+      },
+    ],
+    "writes": [
+      {
+        "adapterType": "attio",
+        "bindingName": "p",
+        "committed": true,
+        "created": true,
+        "externalId": 101,
+        "origin": {
+          "externalId": 101,
+          "kind": "write",
+          "writeIndex": 0,
+        },
+        "outcome": "create",
+        "provenance": {
+          "email": [
+            {
+              "adapterType": "email",
+              "field": "text",
+              "instance": "inbox",
+              "kind": "source_field",
+            },
+          ],
+          "name": [
+            {
+              "adapterType": "email",
+              "field": "subject",
+              "instance": "inbox",
+              "kind": "source_field",
+            },
+          ],
+        },
+        "recordType": "person",
+        "resultData": {},
+        "writtenValues": {
+          "email": "EU",
+          "name": "Example Labs",
+        },
+      },
+      {
+        "adapterType": "attio",
+        "committed": true,
+        "created": true,
+        "externalId": 101,
+        "kind": "link",
+        "link": {
+          "edgeName": "company",
+          "toExternalId": 7,
+          "toRecordType": "company",
+        },
+        "provenance": {
+          "from": [
+            {
+              "externalId": 101,
+              "kind": "write",
+              "write": 0,
+            },
+          ],
+          "to": [],
+        },
+        "recordType": "person",
+        "writtenValues": {},
+      },
+    ],
+  },
+  "world": {
+    "asked": [],
+    "captured": [],
+    "crm": "[["describe","person"],["resolveEntity",{"record":{"name":"Example Labs","email":"EU"},"recordType":"person","candidates":[],"constraints":{"any":[]}}],["createRecord",{"recordType":"person","fields":{"name":"Example Labs","email":"EU"},"mutationContext":{"source":{"type":"structured_input","adapterType":"email","pipelineInputId":"pi-rust-verbs"},"occurredAt":"2026-05-01T09:00:00.000Z"},"parentLinks":[]}],["getRelated",{"position":{"adapterType":"attio","recordType":"meta","identity":{"kind":"unstable"}},"fieldId":"companies","direction":"outgoing"}],["linkRecords",{"from":{"recordType":"person","externalId":101},"edgeName":"company","to":{"recordType":"company","externalId":7},"mutationContext":{"source":{"type":"structured_input","adapterType":"email","pipelineInputId":"pi-rust-verbs"},"occurredAt":"2026-05-01T09:00:00.000Z"}}]]",
+    "locks": [
+      [
+        "edge "attio" 101 "company" 7",
+      ],
+    ],
+    "resolved": [
+      {
+        "adapterType": "email",
+        "credentialsId": "cred-dealflow_inbox",
+        "role": "source",
+        "segmentId": "test-segment-1",
+        "teamId": "uuid-1",
+      },
+      {
+        "adapterType": "attio",
+        "credentialsId": "cred-acme_main",
+        "role": "target",
+        "segmentId": "test-segment-1",
+        "teamId": "uuid-1",
+      },
+    ],
+    "trace": [
+      {
+        "kind": "block",
+        "positions": 1,
+        "root": "crm-[c:companies]->",
+      },
+    ],
+  },
+}
+`;
+
 exports[`writes and deletes off a traversed record writes off it, updates it in place and deletes it, each through the graph’s target adapter 1`] = `
 {
   "failed": false,
