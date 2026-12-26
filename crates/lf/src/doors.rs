@@ -281,6 +281,12 @@ impl<R: Reader> LfDoors<'_, R> {
                     }
                     Some(Judgement::Skips { .. }) | None => continue,
                 }
+                // One that fits no node the listen states is not this
+                // listen's, as one its filter refuses: kept as an arrival no
+                // listen takes, and said where its arrivals are judged.
+                if !listen.misfits(arrival).is_empty() {
+                    continue;
+                }
                 // What is owed off each carried record is read before a run
                 // is minted: a record whose type its stamp cannot name leaves
                 // the arrival undecided, never fired owing nothing.
@@ -604,29 +610,6 @@ impl<R: Reader> InboundStore for LfDoors<'_, R> {
         let landed = landed_row.as_deref().map(|row_key| LandedHere { external: adapter_type, came_for: Delivered { minted: Some(&minted), ..came_for }, arrivals: &landed, row_key });
         self.run_inline(&receipt, written.arrival_mark, landed).await?;
         Ok(true)
-    }
-
-    /// A delivery with an arrival that fits none of the types the listens on
-    /// its edge state (`-[:Requests]-><Payment>`) is refused, naming the
-    /// fields. A listen that states none takes any arrival. A listen on another record
-    /// type's edge of the same name is not reached: the judge skips the
-    /// arrival there, whatever its fields.
-    fn refuse_arrivals(&self, source: &Source, arrivals: &[ArrivalIn]) -> Option<String> {
-        let credential = self.delivering_credential(source);
-        let now_ms = crate::limiter::now_ms() as f64;
-        let mut lines = Vec::new();
-        for arrival in arrivals.iter().filter(|a| !a.gone) {
-            let of_another_type = |l: &Listen| matches!(l.verdict(arrival, credential, now_ms), Some(movement_engine::listen_judge::Verdict::Skips { reason: Some(_), .. }));
-            let reached: Vec<&Listen> = self.listens.iter().filter(|l| l.is_on(&source.adapter_type, &arrival.edge) && l.hears(credential) && !of_another_type(l)).collect();
-            if reached.is_empty() || reached.iter().any(|l| l.misfits(arrival).is_empty()) {
-                continue;
-            }
-            for listen in reached {
-                let Some(declared) = &listen.payload else { continue };
-                lines.push(format!("{}, as the listen firing {}:{} states it: {}", declared.name, listen.file, listen.movement_name, listen.misfits(arrival).join("; ")));
-            }
-        }
-        (!lines.is_empty()).then(|| format!("the body does not fit what the listens on {} declare — {}", source.install, lines.join(" | ")))
     }
 
     fn notify(&self) {
@@ -1103,7 +1086,7 @@ pub struct Webhook<'a> {
 pub struct NotTaken {
     /// None when no door answered (the external takes no webhooks, the body could not be read).
     pub status: Option<u16>,
-    /// The door's own refusal code (`signature_invalid`, `payload_mismatch`), beside the status; none when no door answered.
+    /// The door's own refusal code (`signature_invalid`, `subscription_not_found`), beside the status; none when no door answered.
     pub code: Option<String>,
     pub said: String,
 }

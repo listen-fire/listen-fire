@@ -654,12 +654,6 @@ pub trait InboundStore {
     async fn arrivals_unkept(&self) -> Result<Option<String>, String> {
         Ok(None)
     }
-    /// Why the delivery's arrivals are refused before anything is kept: one
-    /// of them fits none of what the listens it would reach state it is.
-    /// None to keep them.
-    fn refuse_arrivals(&self, _source: &Source, _arrivals: &[crate::arrivals::ArrivalIn]) -> Option<String> {
-        None
-    }
 }
 
 /// Everything one delivery leaves behind (`InboundStore::keep`).
@@ -707,8 +701,6 @@ enum Refusal {
     RefusedWith(u16),
     MethodNotAllowed,
     CannotPreprocess,
-    /// No listen takes what the delivery carries: the line naming the fields.
-    PayloadMismatch(String),
     /// The store cannot keep the arrivals the delivery reports: why. The
     /// sender sends it again once the store can.
     ArrivalsUnkept(String),
@@ -740,9 +732,6 @@ impl Refusal {
             Refusal::RefusedWith(status) => (status, "signature_invalid"),
             Refusal::MethodNotAllowed => (405, "method_not_allowed"),
             Refusal::CannotPreprocess => (500, "adapter cannot preprocess inbound"),
-            Refusal::PayloadMismatch(message) => {
-                return Answer::of(400, Js::Obj(obj! { "error" => Js::str("payload_mismatch"), "message" => Js::Str(message) }));
-            }
             Refusal::ArrivalsUnkept(message) => {
                 return Answer::of(503, Js::Obj(obj! { "error" => Js::str("arrivals_not_kept"), "message" => Js::Str(message) }));
             }
@@ -834,11 +823,6 @@ async fn receive_delivery<S: InboundStore>(store: &S, provider_key: &str, delive
         }
         (store.preprocess(&source, &body, subscription.checkpoint.as_ref()).await?, external_id, None)
     };
-
-    if let Some(message) = store.refuse_arrivals(&source, &extraction.arrivals) {
-        eprintln!("Webhook delivery refused for subscription {}: {message}", delivery.subscription_id);
-        return refused(Refusal::PayloadMismatch(message));
-    }
 
     // An arrival on a root edge names no record, and no wait reads it.
     if extraction.arrivals.iter().any(|arrival| arrival.key.is_some())

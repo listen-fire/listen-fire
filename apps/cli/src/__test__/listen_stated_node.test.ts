@@ -45,12 +45,16 @@ function found(f: <Found>) {
   write crm-[:Company]-> { Name: "found \${f.id}: \${f.Stage}" }
 }
 
+function paired(f: <Found>) {
+  write crm-[:Company]-> { Name: "paired \${f.id}" }
+}
+
 function refunded(r: <Refund>) {
   write crm-[:Company]-> { Name: "refund \${r.refund}" }
 }
 
 listen to found_hook-[:Requests]-><Found> fire found
-listen to pair-[:Requests]-><Found> fire found
+listen to pair-[:Requests]-><Found> fire paired
 listen to pair-[:Requests]-><Refund> fire refunded
 `;
 
@@ -160,18 +164,22 @@ test("listen-fire serve: a delivery that fits no listen's stated node is answere
     await serving.stop();
   }
 
-  const deliveries = json<{ deliveries: DeliveryDoc[] }>(dir, 'deliveries').deliveries.reverse();
+  const deliveries = json<{ deliveries: DeliveryDoc[] }>(dir, 'deliveries').deliveries;
   assert.equal(deliveries.length, MISFITS.length + 3, JSON.stringify(deliveries));
-  const none = keptAs(answers[0]!, deliveries[0]);
+  const none = keptAs(answers[0]!, deliveries.find((delivery) => delivery.subscriptionId === 'IdleHook'));
   assert.deepEqual(none.kept.runs, []);
-  MISFITS.forEach((misfit, i) => assert.deepEqual(keptAs(answers[i + 1]!, deliveries[i + 1]), none, misfit.name));
+  const misfitDeliveries = deliveries.filter((delivery) => delivery.subscriptionId === 'FoundHook' && delivery.runs.length === 0);
+  assert.equal(misfitDeliveries.length, MISFITS.length, JSON.stringify(deliveries));
+  misfitDeliveries.forEach((delivery, i) => assert.deepEqual(keptAs(answers[i + 1]!, delivery), none, JSON.stringify(delivery)));
 
-  // Its arrival is kept as the idle one's is: put through its listen again
-  // once the node takes it, it runs.
-  writeFileSync(join(dir, 'movements/arrivals.mvt'), PROGRAM.replace('type S = <crm-[:Company]->.Stage>', 'type S = <text>'));
-  const replayed = lf(dir, 'listens', 'replay', 'arrivals:found', '--delivery', deliveries[1]!.id, '--force');
-  assert.equal(replayed.code, 0, replayed.out);
-  assert.ok(companies(dir).includes('found f_2: Pending'), `${companies(dir).join(', ')}\n${replayed.out}`);
+  // Each keeps its request, as the idle one does.
+  const request = (id: string) => {
+    const shown = lf(dir, 'deliveries', 'show', id, '--request');
+    assert.equal(shown.code, 0, shown.out);
+    return JSON.parse(Buffer.from((JSON.parse(shown.out) as { delivery: { request: { body: string } } }).delivery.request.body, 'base64').toString('utf8')) as { id: string };
+  };
+  assert.equal(request(deliveries.find((delivery) => delivery.subscriptionId === 'IdleHook')!.id).id, 'f_1');
+  assert.deepEqual(misfitDeliveries.map((delivery) => request(delivery.id).id).sort(), ['f_2', 'f_3', 'f_4', 'f_5']);
 });
 
 /** A module polled for pages of untyped posts: its root `Posts` and `Pairs`

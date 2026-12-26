@@ -51,7 +51,7 @@ listen to stripe-[:Requests]-><Payment> fire `Payment Failed`
 | signed, and it fits a listen's payload | 202, its runs |
 | unsigned, mis-signed or stale | 401, nothing runs |
 | not a JSON object | 400 `body_not_object` |
-| fits no listen's payload (a required field missing or null, or a value of another kind) | 400 `payload_mismatch`, naming the fields |
+| fits no listen's payload (a required field missing or null, or a value of another kind) | 202, nothing runs, as for a delivery no listen is written for; `listen-fire` prints the fields |
 
 ## Testing the module
 
