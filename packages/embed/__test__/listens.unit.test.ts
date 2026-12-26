@@ -416,6 +416,91 @@ listen to stripe-[:Requests]-><Found> fire found
     ]);
   });
 
+  it("answers, keeps and runs an arrival that fits no listen's stated node as one no listen is written for, and says why", async () => {
+    const written: string[] = [];
+    const warned: string[] = [];
+    const crm = crmModule(written, { carried: true, staged: true });
+    const hook = hookModule();
+    const store = memoryEmbeddedHostStore();
+    // What each delivery keeps, as the store is handed it.
+    const kept: Array<Parameters<typeof store.runHost.keepDelivery>[0]> = [];
+    const keep = store.runHost.keepDelivery.bind(store.runHost);
+    store.runHost.keepDelivery = async (input) => {
+      kept.push(input);
+      return keep(input);
+    };
+    const host = createEmbeddedHost({ modules: [crm, hook], store, log: { warn: (message) => void warned.push(message) }, moduleHost: () => ({ validateResults: true }) });
+    await host.connect('acme', { name: 'north', module: crm, credential: { space: 'north' } });
+    for (const name of ['door', 'pair', 'idle']) await host.connect('acme', { name, module: hook, credential: { secret: 's' } });
+    const source = `import { crm, hook } from adapters
+import { north, door, pair } from credentials
+
+app = connect crm using north
+found_hook = connect hook using door
+pairs = connect hook using pair
+
+type S = <app-[:Companies]->.Stage>
+type K = <"Won" | "Lost">
+
+node Found {
+  id: <text>
+  Stage: <S>
+  Kind: <K>
+  note: <text>
+}
+
+node Refund {
+  refund: <text>
+}
+
+function found(f: <Found>) {
+  write app-[:Companies]-> { Name: "found \${f.id}" }
+}
+
+function refunded(r: <Refund>) {
+  write app-[:Companies]-> { Name: "refund \${r.refund}" }
+}
+
+listen to found_hook-[:Requests]-><Found> fire found
+listen to pairs-[:Requests]-><Found> fire found
+listen to pairs-[:Requests]-><Refund> fire refunded
+`;
+    expect(await host.save('acme', { name: 'arrivals', source })).toEqual({ saved: true, listens: 3 });
+    const request = (identity: string, fields: Record<string, unknown>): Arrival => ({ edge: 'Requests', identity, landing: { recordType: 'Request', fields } });
+    /** What a delivery kept, without what names this one delivery or its time. */
+    const keptOf = (index: number) => {
+      const input = kept[index];
+      if (input === undefined) throw new Error(`no delivery ${index} was kept`);
+      return { work: input.work, waits: input.waits, events: input.delivery.events, logged: input.arrivals?.arrivals };
+    };
+
+    // No listen is written for the idle connection.
+    const none = await host.dispatch('acme', { adapterType: 'hook', connection: 'idle', arrivals: [request('evt_0', { id: 'f_0', Stage: 'Pending', Kind: 'Won', note: 'n' })] });
+    expect(none).toEqual({ runs: [], notJudged: [] });
+    expect(warned).toEqual([]);
+    const misfits: Array<{ name: string; fields: Record<string, unknown>; says: string }> = [
+      { name: 'a borrowed choice', fields: { id: 'f_1', Stage: 'Pending', Kind: 'Won', note: 'n' }, says: '`Stage` is text, not one of "Won", "Lost"' },
+      { name: 'a declared choice', fields: { id: 'f_2', Stage: 'Won', Kind: 'Pending', note: 'n' }, says: '`Kind` is text, not one of "Won", "Lost"' },
+      { name: 'a number where text is asked', fields: { id: 'f_3', Stage: 'Won', Kind: 'Won', note: 12 }, says: '`note` is a number, not text' },
+      { name: 'a field missing', fields: { id: 'f_4', Stage: 'Won', Kind: 'Won' }, says: '`note` is missing (text)' },
+    ];
+    for (const [index, misfit] of misfits.entries()) {
+      warned.length = 0;
+      const identity = `evt_${index + 1}`;
+      expect(await host.dispatch('acme', { adapterType: 'hook', connection: 'door', arrivals: [request(identity, misfit.fields)] })).toEqual(none);
+      expect(keptOf(index + 1)).toEqual(keptOf(0));
+      expect(warned).toEqual([`arrivals:found: the arrival ${identity} on Requests is not a Found (${misfit.says}): it runs nothing`]);
+    }
+    expect(written).toEqual([]);
+
+    // One of two listens takes it: only that one runs, and the other's misfit is not said.
+    warned.length = 0;
+    const one = await host.dispatch('acme', { adapterType: 'hook', connection: 'pair', arrivals: [request('evt_5', { refund: 're_1' })] });
+    expect(one.runs.map(({ movement, outcome }) => ({ movement, ok: outcome.ok }))).toEqual([{ movement: 'refunded', ok: true }]);
+    expect(written).toEqual(['acme: refund re_1']);
+    expect(warned).toEqual([]);
+  });
+
   it('runs nothing for a listen it would refuse at save that a store holds all the same, and says why each time its module delivers', async () => {
     const { host, store, written, warned } = await setup({ carried: false });
     // Saved by a host that refuses neither (an authoring tool's own store).

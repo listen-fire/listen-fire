@@ -258,7 +258,7 @@ function paid(e: <Payment>) {
 listen to forms-[:Requests]-><Payment> fire paid
 `;
 
-test('listen-fire serve: a webhook\'s stated node with a field typed <Ledger-[:Entry]->.amount> runs a delivery that fits and refuses one whose field is the wrong kind, naming it', async () => {
+test('listen-fire serve: a webhook\'s stated node with a field typed <Ledger-[:Entry]->.amount> runs a delivery that fits and runs nothing for one whose field is the wrong kind, naming it', async () => {
   const dir = project();
   rmSync(join(dir, 'movements/companies.mvt'));
   writeFileSync(join(dir, 'movements/payments.mvt'), PAYMENTS);
@@ -274,9 +274,9 @@ test('listen-fire serve: a webhook\'s stated node with a field typed <Ledger-[:E
     assert.equal(fits.status, 202, fits.body);
     assert.deepEqual(companies(dir), ['pay_1 paid: 1200']);
     const misfit = await post('{"id":"pay_2","amount":"twelve"}');
-    assert.equal(misfit.status, 400, misfit.body);
-    assert.match(misfit.body, /`amount` is text, not a number/);
-    assert.deepEqual(companies(dir), ['pay_1 paid: 1200'], 'nothing refused ran');
+    assert.equal(misfit.status, 202, misfit.body);
+    await serving.waitFor(/is not a Payment \(`amount` is text, not a number\)/);
+    assert.deepEqual(companies(dir), ['pay_1 paid: 1200'], 'the misfit ran nothing');
   } finally {
     await serving.stop();
   }

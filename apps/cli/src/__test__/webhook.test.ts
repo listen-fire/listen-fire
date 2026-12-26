@@ -4,8 +4,8 @@
 // it is (`listen to stripe-[:Requests]-><Payment>`). `listen-fire check` refuses a field
 // the node does not declare, and `listen-fire serve` runs a correctly signed delivery
 // (its amount reaches the fake CRM), refuses a mis-signed or stale one (401, no run),
-// refuses a body that does not fit the stated node (400, naming the field, no run),
-// and takes an unsigned delivery on the connection whose credential says none.
+// takes a body that does not fit the stated node as one no listen is written for
+// (202, no run, the field named in its output), and takes an unsigned delivery on the connection whose credential says none.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -74,7 +74,7 @@ test('listen-fire check types the landing by the node the listen states and refu
   console.log([refused.out.trim(), missing.out.trim()].join('\n'));
 });
 
-test('listen-fire serve prints each connection’s URL, runs a signed delivery, and refuses a mis-signed, stale or misfitting one', async () => {
+test('listen-fire serve prints each connection’s URL, runs a signed delivery, refuses a mis-signed or stale one, and runs nothing for a misfitting one', async () => {
   const dir = await webhookProject();
   const serving = await served(dir);
   try {
@@ -96,12 +96,11 @@ test('listen-fire serve prints each connection’s URL, runs a signed delivery, 
     assert.equal(stale.status, 401, stale.body);
 
     const misfit = '{"id":"pay_5","amount":"twelve"}';
-    const refused = await post(stripeUrl, misfit, { 'stripe-signature': stripeSignature(SECRET, misfit, now()) });
-    assert.equal(refused.status, 400, refused.body);
-    assert.match(refused.body, /payload_mismatch/);
-    assert.match(refused.body, /`amount` is text, not a number/);
-    console.log(refused.body);
-    assert.deepEqual(companies(dir), ['pay_1 failed: 1200'], 'nothing refused ran');
+    const taken = await post(stripeUrl, misfit, { 'stripe-signature': stripeSignature(SECRET, misfit, now()) });
+    assert.equal(taken.status, 202, taken.body);
+    assert.deepEqual(JSON.parse(taken.body), { runs: [] }, taken.body);
+    await serving.waitFor(/is not a Payment \(`amount` is text, not a number\)/);
+    assert.deepEqual(companies(dir), ['pay_1 failed: 1200'], 'the misfit ran nothing');
 
     const open = '{"id":"pay_6","amount":7}';
     const unsignedOpen = await post(formsUrl, open);
@@ -151,11 +150,12 @@ test('a webhook delivery fires a listen whose function types its parameter by th
     assert.deepEqual(companies(dir), ['pay_7 failed: 3', 'refund re_1'], 'each ran only the listen whose node it fits');
     // A delivery another listen took says nothing of the listen it does not fit.
     assert.equal(serving.lines.filter((l) => / is not a (Payment|Refund) /.test(l)).length, 0, serving.lines.join('\n'));
-    // A body that fits neither node is refused, naming what each listen states.
+    // A body that fits neither node is taken as one no listen is written for, and each listen says why.
     const misfit = await post(url, '{"id":"pay_8"}');
-    assert.equal(misfit.status, 400, misfit.body);
-    assert.match(misfit.body, /Payment, as the listen firing payments:Payment Failed states it: `amount` is missing/);
-    assert.match(misfit.body, /Refund, as the listen firing payments:refunded states it: `refund` is missing/);
+    assert.equal(misfit.status, 202, misfit.body);
+    assert.deepEqual(JSON.parse(misfit.body), { runs: [] }, misfit.body);
+    await serving.waitFor(/payments:Payment Failed: the arrival .* on Requests is not a Payment \(`amount` is missing/);
+    await serving.waitFor(/payments:refunded: the arrival .* on Requests is not a Refund \(`refund` is missing/);
     assert.deepEqual(companies(dir), ['pay_7 failed: 3', 'refund re_1'], 'the misfit ran nothing');
   } finally {
     await serving.stop();
@@ -246,9 +246,9 @@ test('a payload node imported from another file gates deliveries like one declar
   try {
     const url = (await serving.waitFor(/^webhook StripeHook: /)).replace(/^webhook StripeHook: /, '');
     const misfit = '{"id":"pay_9","amount":"twelve"}';
-    const refused = await post(url, misfit, { 'stripe-signature': stripeSignature(SECRET, misfit, now()) });
-    assert.equal(refused.status, 400, refused.body);
-    assert.match(refused.body, /`amount` is text, not a number/);
+    const taken = await post(url, misfit, { 'stripe-signature': stripeSignature(SECRET, misfit, now()) });
+    assert.equal(taken.status, 202, taken.body);
+    await serving.waitFor(/is not a Payment \(`amount` is text, not a number\)/);
     assert.deepEqual(companies(dir), [], 'the misfit ran nothing');
   } finally {
     await serving.stop();
