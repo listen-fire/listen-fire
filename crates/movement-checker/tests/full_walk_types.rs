@@ -685,20 +685,35 @@ fn a_type_only_written_to_lends_its_fields_through_one_hop_bound_or_not() {
     }
 }
 
-/// A declared node IS the record it describes, so no record type is written
-/// by a hop off it, and no field's type is borrowed through one: one
-/// refusal, which speaks of the field, however the hop is spelled.
+/// A declared node is a record type, so a field's type is borrowed off it
+/// with no hop (`<Ops.Name>`), and its nested node is an edge of it, so a
+/// field of the nested node is borrowed through that edge, a binder and a
+/// WHERE changing nothing, and the record type the same address names is
+/// the nested node's.
 #[test]
-fn a_field_s_type_is_not_borrowed_off_a_declared_node() {
-    let declared = "node Ops {\n  Name: <text>\n  node Deals {\n    Amount: <text>\n  }\n}\n";
-    let mut answers = Vec::new();
-    for address in ["Ops-[:Deals]->", "Ops-[d:Deals WHERE d.Amount == \"1\"]->"] {
-        let (codes, messages) = refusals(&format!("{declared}s: <{address}.Amount> = \"1\"\n"));
-        assert_eq!(codes, ["MOV_SHAPE_HOP_RETIRED"], "{address}: {messages:?}");
-        assert!(messages[0].contains("'Ops' is a declared node") && messages[0].contains("field"), "{address}: {messages:?}");
-        answers.push(messages);
+fn a_field_s_type_is_borrowed_off_a_declared_node_and_its_nested_node_through_an_edge() {
+    let declared = "node Ops {\n  Name: <text>\n  node Deals {\n    Amount: <number>\n  }\n}\n";
+    for body in [
+        "s: <Ops.Name> = \"x\"\n",
+        "s: <Ops-[:Deals]->.Amount> = 1\n",
+        "s: <Ops-[d:Deals WHERE d.Amount == 1]->.Amount> = 1\n",
+        "node F {\n  Got: <Ops-[:Deals]->.Amount>\n  Name: <Ops.Name>\n}\n",
+        "function f(d: <Ops-[:Deals]->>) {\n  return d.Amount + 1\n}\n",
+        "type T = <Ops>\ns: <T.Name> = \"x\"\n",
+    ] {
+        let (codes, messages) = refusals(&format!("{declared}{body}"));
+        assert_eq!(codes, Vec::<String>::new(), "{body}: {messages:?}");
     }
-    assert_eq!(answers[0], answers[1]);
+    for (body, code, says) in [
+        ("s: <Ops-[:Deals]->.Amount> = \"1\"\n", "MOV_BINDING_TYPE", "number"),
+        ("s: <Ops.Nope> = \"x\"\n", "MOV_BORROW_UNKNOWN_FIELD", "'Ops' has no field 'Nope' — it has: Name"),
+        ("s: <Ops.Deals> = \"x\"\n", "MOV_BORROW_UNKNOWN_FIELD", "'<Ops-[:Deals]->>' for its record type, '<Ops-[:Deals]->.Amount>' for a field's type"),
+        ("node F {\n  Got: <Ops-[:Nope]->.Amount>\n}\n", "MOV_BORROW_UNKNOWN_ROOT", "'Ops' has no nested node 'Nope' — it has: Deals"),
+    ] {
+        let (codes, messages) = refusals(&format!("{declared}{body}"));
+        assert_eq!(codes, [code], "{body}: {messages:?}");
+        assert!(messages[0].contains(says), "{body}: {messages:?}");
+    }
 }
 
 const CRM_PRELUDE: &str = "import { crm as crm_module } from adapters\ncrm = connect crm_module\n\n";
@@ -809,25 +824,31 @@ fn a_borrowed_type_names_the_record_the_same_text_names_as_a_record_type() {
 
 /// A declared node's own name, hopped off itself, is no record type
 /// (`<Ops-[:Ops]->>` is refused), so no field's type is borrowed through it
-/// either: the borrowed form follows the record form. 0.18.1 refused the
-/// record type and accepted the borrow (`<Ops-[:Ops]->.Name>`), which is
-/// the one narrow break here.
+/// either: the borrowed form follows the record form, and each names the
+/// spelling with no hop. 0.18.1 refused the record type and accepted the
+/// borrow (`<Ops-[:Ops]->.Name>`), which is the one narrow break here. A
+/// nested node of the same name leaves both refused, naming both readings.
 #[test]
 fn a_declared_node_s_own_name_as_a_hop_is_no_record_type_and_no_borrow() {
     let declared = "node Ops {\n  Name: <text>\n}\n";
     let record = refusals(&format!("{declared}function f(p: <Ops-[:Ops]->>) {{\n  return 1\n}}\n"));
-    assert_eq!(record.0, ["MOV_SHAPE_HOP_RETIRED"], "{record:?}");
+    assert_eq!(record, (vec!["MOV_SHAPE_HOP_RETIRED".to_string()], vec!["'Ops' is a declared node — it IS the record it describes, so there is nothing to hop to: write '<Ops>'".to_string()]));
     for (place, body) in [
         ("a typed variable", format!("{declared}s: <Ops-[:Ops]->.Name> = \"x\"\n")),
         ("a node's field", format!("{declared}node N {{\n  Got: <Ops-[:Ops]->.Name>\n}}\n")),
     ] {
         let borrow = refusals(&body);
-        assert_eq!(borrow.0, ["MOV_SHAPE_HOP_RETIRED"], "{place}: {borrow:?}");
-        assert!(borrow.1[0].starts_with("'Ops' is a declared node — it IS the record it describes, and its fields' types are the ones it declares"), "{place}: {borrow:?}");
+        assert_eq!(borrow, (vec!["MOV_SHAPE_HOP_RETIRED".to_string()], vec!["'Ops' is a declared node — it IS the record it describes, so there is nothing to hop to: write '<Ops.Name>'".to_string()]), "{place}");
     }
     // The remedy the refusal names checks clean.
-    let own = refusals(&format!("{declared}s: <text> = \"x\"\ntype Name = <text>\nnode N {{\n  Got: <Name>\n}}\n"));
+    let own = refusals(&format!("{declared}s: <Ops.Name> = \"x\"\nnode N {{\n  Got: <Ops.Name>\n}}\n"));
     assert_eq!(own.0, Vec::<String>::new(), "{own:?}");
+    let twice = "node Ops {\n  Name: <text>\n  node Ops {\n    Name: <text>\n  }\n}\n";
+    for body in ["s: <Ops-[:Ops]->.Name> = \"x\"\n", "function f(p: <Ops-[:Ops]->>) {\n  return 1\n}\n"] {
+        let (codes, messages) = refusals(&format!("{twice}{body}"));
+        assert_eq!(codes, ["MOV_SHAPE_HOP_RETIRED"], "{body}: {messages:?}");
+        assert!(messages[0].starts_with("'Ops-[:Ops]->' reads two ways: 'Ops' itself, which 0.18.1 read it as, or its nested node 'Ops' — rename the nested node"), "{body}: {messages:?}");
+    }
 }
 
 /// The type a borrowed field has at check is the type the run reads it as:
