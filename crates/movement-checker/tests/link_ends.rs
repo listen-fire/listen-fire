@@ -157,3 +157,10 @@ fn an_edge_written_only_is_refused_with_the_advice_to_write_through_it() {
     let message = only(&errors_of("  link a -[:Owners]-> b"), "MOV_LINK_UNSUPPORTED_EDGE");
     assert!(message.contains("write a-[:Owners]-> {"), "{message}");
 }
+
+#[test]
+fn an_edge_neither_written_nor_linked_is_refused_without_that_advice() {
+    let message = only(&errors_of("  link a -[:Sealed]-> b"), "MOV_LINK_UNSUPPORTED_EDGE");
+    assert!(!message.contains("write a-[:Sealed]->"), "{message}");
+    assert!(message.contains("cannot be changed from a program"), "{message}");
+}

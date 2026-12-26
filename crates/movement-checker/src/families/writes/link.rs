@@ -134,8 +134,8 @@ impl Checker<'_> {
             return;
         }
         let Some(schema) = edges_declared_by(&from_type) else { return };
-        if schema.edges.get(edge).is_some_and(|e| e.linkable == Some(false)) {
-            return self.report_link_unsupported(ends, &instance, &from_type);
+        if let Some(declared) = schema.edges.get(edge).filter(|e| e.linkable == Some(false)) {
+            return self.report_link_unsupported(ends, declared, &instance, &from_type);
         }
         let named = EdgeNamed { parent: &from_type, schema: &schema, instance: &instance, edge, named: EdgeUse::Along(verb), span };
         let Some(declared) = self.edge_it_names(named) else { return };
@@ -170,18 +170,25 @@ impl Checker<'_> {
         );
     }
 
-    fn report_link_unsupported(&mut self, ends: LinkEnds<'_>, instance: &InstanceRef, from_type: &Position) {
+    /// An edge `declared` not linkable: the write that makes it is advised
+    /// only where the edge is declared writable.
+    fn report_link_unsupported(&mut self, ends: LinkEnds<'_>, declared: &EdgeSchema, instance: &InstanceRef, from_type: &Position) {
         let LinkEnds { verb, from, edge, span, .. } = ends;
         let verb = verb.word();
-        self.report(
-            codes::LINK_UNSUPPORTED_EDGE,
+        let message = if declared.writable == Some(true) {
             format!(
                 "'{}' makes '-[:{edge}]->' on {} by WRITING along it — 'write {from}-[:{edge}]-> {{ … }}' creates the record and the relationship together — so there is nothing to {verb} two records that already exist with",
                 instance.name,
                 describe_position(from_type)
-            ),
-            span,
-        );
+            )
+        } else {
+            format!(
+                "'{}' declares '-[:{edge}]->' on {} neither linkable nor writable, so it cannot be changed from a program: no {verb} joins two records along it, and no write creates one along it",
+                instance.name,
+                describe_position(from_type)
+            )
+        };
+        self.report(codes::LINK_UNSUPPORTED_EDGE, message, span);
     }
 
     /// `symbolPositionType` of the name `name` resolves to.
