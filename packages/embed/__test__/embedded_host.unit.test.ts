@@ -205,6 +205,26 @@ listen to book-[:Note]-> fire copy
     expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '2 3' }]);
   });
 
+  it("runs the number built ins modelled on Gleam's, absent where Gleam answers an error", async () => {
+    const { host, notes, written } = setup();
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+    const source = `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function powered(note: <book-[:Note]->>) {
+  write book-[:Note]-> { Title: "\${Number.power(2, 10) ?? 0} \${Number.toBaseText(255, 16) ?? ""} \${Number.squareRoot(-4) ?? -1}" }
+}
+
+listen to book-[:Note]-> fire powered
+`;
+    expect(await host.save('acme', { name: 'powered', source })).toEqual({ saved: true, listens: 1 });
+    const [fired] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] })).runs;
+    expect(fired?.outcome).toMatchObject({ ok: true });
+    expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '1024 FF -1' }]);
+  });
+
   it('parks a run that sleeps, and the tick past its wake steps it on to its write', async () => {
     let now = new Date('2026-10-27T09:00:00.000Z');
     const { host, notes, written } = setup({ now: () => now });
