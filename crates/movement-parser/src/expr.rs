@@ -1905,7 +1905,23 @@ mod tests {
 
     #[test]
     fn stray_punctuation_is_refused_with_a_hint() {
-        assert_eq!(error("a | b"), ("Unrecognised character '|' — write OR (not | or ||)".into(), 2));
+        assert_eq!(error("a | b"), ("Unrecognised character '|' — write OR (not | or ||), or keep the bits either of two whole numbers has with `Number.bitwiseOr(a, b)`".into(), 2));
+    }
+
+    /// An operator of another language names the built in that does its job,
+    /// where it stands: the language has no operator for a power or for bits.
+    #[test]
+    fn an_operator_of_another_language_names_the_built_in() {
+        let power = "raise a number to a power with `Number.power(base, exponent)`";
+        assert_eq!(error("2 ** 8"), (format!("there is no `**` operator — {power}"), 2));
+        assert_eq!(error("2 ^ 8"), (format!("Unrecognised character '^' — {power}"), 2));
+        assert_eq!(error("a & b"), ("Unrecognised character '&' — write AND (not & or &&), or keep the bits two whole numbers share with `Number.bitwiseAnd(a, b)`".into(), 2));
+        assert_eq!(error("~a"), ("Unrecognised character '~' — flip the bits of a whole number with `Number.bitwiseNot(n)`".into(), 0));
+        assert_eq!(error("a << 2"), ("there is no `<<` operator — shift the bits of a whole number left with `Number.bitwiseShiftLeft(n, by)`".into(), 2));
+        assert_eq!(error("a >> 2"), ("there is no `>>` operator — shift the bits of a whole number right with `Number.bitwiseShiftRight(n, by)`".into(), 2));
+        // What they are spelled beside still reads as it did.
+        assert!(parse_expression("a * b").is_ok() && parse_expression("a < b").is_ok() && parse_expression("a > b").is_ok());
+        assert!(parse_expression("a && b").is_ok() && parse_expression("a || b").is_ok());
     }
 
     #[test]

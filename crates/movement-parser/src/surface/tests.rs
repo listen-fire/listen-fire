@@ -269,6 +269,24 @@ fn namespaces() {
         ("Number.smallest(xs)", "NUMBER.SMALLEST(xs)"),
         ("Number.largest(xs)", "NUMBER.LARGEST(xs)"),
         ("Number.toText(n)", "NUMBER.TO_TEXT(n)"),
+        ("Number.power(n, 2)", "NUMBER.POWER(n, 2)"),
+        ("Number.max(a, b)", "NUMBER.MAX(a, b)"),
+        ("Number.min(a, b)", "NUMBER.MIN(a, b)"),
+        ("Number.modulo(a, b)", "NUMBER.MODULO(a, b)"),
+        ("Number.truncate(n)", "NUMBER.TRUNCATE(n)"),
+        ("Number.squareRoot(n)", "NUMBER.SQUARE_ROOT(n)"),
+        ("Number.exponential(n)", "NUMBER.EXPONENTIAL(n)"),
+        ("Number.logarithm(n)", "NUMBER.LOGARITHM(n)"),
+        ("Number.product(xs)", "NUMBER.PRODUCT(xs)"),
+        ("Number.looselyEquals(a, b, t)", "NUMBER.LOOSELY_EQUALS(a, b, t)"),
+        ("Number.toBaseText(n, 16)", "NUMBER.TO_BASE_TEXT(n, 16)"),
+        ("Number.baseParse(t, 16)", "NUMBER.BASE_PARSE(t, 16)"),
+        ("Number.bitwiseAnd(a, b)", "NUMBER.BITWISE_AND(a, b)"),
+        ("Number.bitwiseOr(a, b)", "NUMBER.BITWISE_OR(a, b)"),
+        ("Number.bitwiseExclusiveOr(a, b)", "NUMBER.BITWISE_EXCLUSIVE_OR(a, b)"),
+        ("Number.bitwiseNot(n)", "NUMBER.BITWISE_NOT(n)"),
+        ("Number.bitwiseShiftLeft(n, 2)", "NUMBER.BITWISE_SHIFT_LEFT(n, 2)"),
+        ("Number.bitwiseShiftRight(n, 2)", "NUMBER.BITWISE_SHIFT_RIGHT(n, 2)"),
         ("Boolean.toText(b)", "BOOLEAN.TO_TEXT(b)"),
         ("Date.parse(t)", "DATE.PARSE(t)"),
         ("Date.addDays(d, 3)", "DATE.ADD_DAYS(d, 3)"),
@@ -451,6 +469,58 @@ fn wrong_case_and_unknown_members() {
     assert_eq!((f[0].code, f[0].message.as_str()), (super::UNKNOWN_MEMBER_CODE, "`Text` has no member `uper`"));
     let f = findings("Text.Upper(x)");
     assert_eq!(f[0].message, "`Text` has no member `Upper` — did you mean `Text.upper`?");
+}
+
+/// A member written as another language writes it is answered with the
+/// built in it means and its signature, the call renamed (never safe) where
+/// its arguments carry over one to one.
+#[test]
+fn a_member_spelled_as_another_language_names_the_built_in() {
+    let named = |text: &str| {
+        let f = findings(text);
+        assert_eq!(f.len(), 1, "{text}: {f:?}");
+        assert_eq!(f[0].code, super::UNKNOWN_MEMBER_CODE, "{text}");
+        assert!(!f[0].safe, "{text}");
+        (f[0].message.clone(), f[0].edits.as_ref().map(|edits| apply(text, edits)))
+    };
+    assert_eq!(
+        named("Number.pow(2, 8)"),
+        ("`Number` has no member `pow` — raise a number to a power with `Number.power(base, exponent)`".into(), Some("Number.power(2, 8)".into()))
+    );
+    assert_eq!(
+        named("Number.sqrt(n)"),
+        ("`Number` has no member `sqrt` — take a number's square root with `Number.squareRoot(x)`".into(), Some("Number.squareRoot(n)".into()))
+    );
+    assert_eq!(
+        named("Number.square_root(n)"),
+        ("`Number` has no member `square_root` — did you mean `Number.squareRoot(x)`?".into(), Some("Number.squareRoot(n)".into()))
+    );
+    // Another namespace's member of the same name.
+    assert_eq!(named("Text.power(2, 8)"), ("`Text` has no member `power` — did you mean `Number.power(base, exponent)`?".into(), Some("Number.power(2, 8)".into())));
+    // Arguments that do not carry over (Python's `math.log(x, base)`) get no edit.
+    assert_eq!(named("Number.log(x, 10)").1, None);
+}
+
+/// The words of another language, the namespaces of Gleam and `Math`, and
+/// the operators the language does not have: each answered by one table.
+#[test]
+fn the_wrong_spellings_table_answers_each_word() {
+    use super::table::{meant, meant_by_operator};
+    let hint = |written: &str| meant(written).map(|m| m.hint());
+    assert_eq!(hint("Math.max").as_deref(), Some("take the larger of two numbers with `Number.max(a, b)`, or the largest of a list with `Number.largest(list)`"));
+    assert_eq!(hint("math.sqrt").as_deref(), Some("take a number's square root with `Number.squareRoot(x)`"));
+    assert_eq!(hint("float.square_root").as_deref(), Some("did you mean `Number.squareRoot(x)`?"));
+    assert_eq!(hint("int.to_base_string").as_deref(), Some("did you mean `Number.toBaseText(n, base)`?"));
+    assert_eq!(hint("int.bitwise_and").as_deref(), Some("did you mean `Number.bitwiseAnd(a, b)`?"));
+    assert_eq!(hint("pow").as_deref(), Some("raise a number to a power with `Number.power(base, exponent)`"));
+    assert_eq!(hint("power").as_deref(), Some("did you mean `Number.power(base, exponent)`?"));
+    // Nothing near, or more than one namespace holds it: no guess.
+    assert_eq!(hint("Math.frobnicate"), None);
+    assert_eq!(hint("sort"), None);
+    let op = |written: &str| meant_by_operator(written).map(|m| m.hint());
+    assert_eq!(op("**").as_deref(), Some("raise a number to a power with `Number.power(base, exponent)`"));
+    assert_eq!(op("<<").as_deref(), Some("shift the bits of a whole number left with `Number.bitwiseShiftLeft(n, by)`"));
+    assert_eq!(op("~").as_deref(), Some("flip the bits of a whole number with `Number.bitwiseNot(n)`"));
 }
 
 fn program(source: &str) -> crate::ast::Program {
