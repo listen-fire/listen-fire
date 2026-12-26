@@ -264,5 +264,28 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 }
 `,
     },
+    {
+      construct: 'the text functions from Gleam, counted by what a person sees as one character: Text.startsWith/endsWith/replaceAll/trimStart/trimEnd/removePrefix/removeSuffix/crop/splitOnce/repeat/capitalise/first/last/slice/dropStart/dropEnd/padStart/padEnd/reverse/popGrapheme/toGraphemes/toCodePoints/fromCodePoint',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/resend\` using mail
+crm   = connect \`@lf/attio\` using acme
+
+function \`Intake\`(m: <inbox-[:Emails]->>) {
+  subject = Text.trimEnd(Text.trimStart(m.Subject))
+  topic   = Text.removeSuffix(Text.removePrefix(subject, "Re: "), "!")
+  pair    = Text.splitOnce(topic, "=") ?? [topic, ""]
+  head    = Text.popGrapheme(pair[0]) ?? ["", ""]
+  code    = Text.fromCodePoint(Text.toCodePoints(Text.first(topic) ?? "-")) ?? ""
+  shown   = Text.padStart(Text.slice(Text.capitalise(Text.crop(topic, "a")), 0, 8), 10, ".")
+  tail    = Text.padEnd(Text.dropEnd(Text.dropStart(Text.reverse(topic), 1), 1), 4, "~")
+  write crm-[:Companies]-> {
+    unique by (\`Name\`)
+    Name:        "\${Text.replaceAll(shown, ".", "-")} \${tail} \${head[0]}\${code}\${Text.last(topic) ?? ""} \${Text.repeat("*", 2)}"
+    \`Team Size\`: Text.startsWith(subject, "Re:") || Text.endsWith(subject, "!") ? count(Text.toGraphemes(pair[1])) : Text.length(topic)
+  }
+}
+`,
+    },
   ],
 };

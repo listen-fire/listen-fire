@@ -162,7 +162,7 @@ urgent = Text.includes(Text.lower(msg.Subject), "urgent")
 
 ### Text.length
 
-`Text.length(text)` → `number`, always present — the character count of a text (an emoji is one character). `0` for null. A list's length is `count(xs)`.
+`Text.length(text)` → `number`, always present — the characters of a text as a person sees them: a flag, an emoji and an accented letter are each one. `0` for null. A list's length is `count(xs)`.
 
 ```
 big = Text.length(msg.Body) > 500
@@ -241,6 +241,124 @@ names = Text.join(Text.sort(Dict.keys(by_owner)), ", ")
 ```
 alphabetical = Text.sort(people, (p) => p.Name)
 ```
+
+### Text.startsWith
+
+`Text.startsWith(text, prefix)` → `boolean` — whether the text starts with `prefix`. An empty prefix is true. A text that may be absent is refused: test it first.
+
+These text functions count and cut by what a person sees as one character, as `Text.length` does: a flag or an accented letter is never cut in two, and a match starts and ends where characters do. A count, a length or a place is a whole number.
+
+```
+reply = Text.startsWith(msg.Subject, "Re:")
+```
+
+### Text.endsWith
+
+`Text.endsWith(text, suffix)` → `boolean` — whether the text ends with `suffix`. An empty suffix is true.
+
+### Text.replaceAll
+
+`Text.replaceAll(text, each, with)` → `text` — every match of `each` replaced by `with`, as written: `$&` in `with` is text. An empty `each` replaces nothing.
+
+```
+slug = Text.replaceAll(Text.lower(deal.Name), " ", "-")
+```
+
+### Text.trimStart
+
+`Text.trimStart(text)` → `text` — the text without its leading whitespace.
+
+### Text.trimEnd
+
+`Text.trimEnd(text)` → `text` — the text without its trailing whitespace.
+
+### Text.removePrefix
+
+`Text.removePrefix(text, prefix)` → `text` — the text without `prefix`; unchanged when it does not start with it.
+
+```
+subject = Text.removePrefix(msg.Subject, "Re: ")
+```
+
+### Text.removeSuffix
+
+`Text.removeSuffix(text, suffix)` → `text` — the text without `suffix`; unchanged when it does not end with it.
+
+### Text.crop
+
+`Text.crop(text, before)` → `text` — the text from the first match of `before` on; the whole text when there is none.
+
+### Text.splitOnce
+
+`Text.splitOnce(text, on)` → `[text, text] | absent` — what comes before the first match of `on` and what comes after, nothing trimmed. Absent when there is no match.
+
+```
+pair = Text.splitOnce("plan=pro", "=") ?? ["", ""]
+```
+
+### Text.repeat
+
+`Text.repeat(text, times)` → `text` — the text repeated; 0 or fewer times is empty. A run that would build a text past the host's text limit fails before it builds.
+
+### Text.capitalise
+
+`Text.capitalise(text)` → `text` — the first character in upper case and the rest in lower case.
+
+### Text.first
+
+`Text.first(text)` → `text | absent` — the first character; absent for empty text.
+
+### Text.last
+
+`Text.last(text)` → `text | absent` — the last character; absent for empty text.
+
+### Text.slice
+
+`Text.slice(text, start, end?)` → `text` — the characters from `start` up to, not including, `end`, as JavaScript's `slice` takes them: a negative place counts from the end, no `end` is to the end, and a `start` at or past `end` is empty. The second number is an end, not a length.
+
+```
+inner = Text.slice(code, 1, -1)
+```
+
+### Text.dropStart
+
+`Text.dropStart(text, count)` → `text` — the text without its first `count` characters. 0 or below is the whole text; past its length is empty.
+
+### Text.dropEnd
+
+`Text.dropEnd(text, count)` → `text` — the text without its last `count` characters. 0 or below is the whole text; past its length is empty.
+
+### Text.padStart
+
+`Text.padStart(text, length, pad)` → `text` — the text with `pad` before it until it is `length` characters; the pad repeats and is cut to fit. A text that long already, or an empty pad, is unchanged.
+
+```
+invoice = Text.padStart(Number.toText(n), 6, "0")
+```
+
+### Text.padEnd
+
+`Text.padEnd(text, length, pad)` → `text` — as `Text.padStart`, with the pad after the text.
+
+### Text.reverse
+
+`Text.reverse(text)` → `text` — the characters turned around; an accent stays on its letter.
+
+### Text.popGrapheme
+
+`Text.popGrapheme(text)` → `[text, text] | absent` — the first character and the rest; absent for empty text.
+
+### Text.toGraphemes
+
+`Text.toGraphemes(text)` → a list of text — each character as a person sees it; `[]` for empty text.
+
+### Text.toCodePoints
+
+`Text.toCodePoints(text)` → a list of numbers — the Unicode code points; an accent written as two code points is two. `[]` for empty text.
+
+### Text.fromCodePoint
+
+`Text.fromCodePoint(numbers)` → `text | absent` — the text a list of code points makes. Absent if any member is no Unicode scalar value.
 
 ## Json
 
