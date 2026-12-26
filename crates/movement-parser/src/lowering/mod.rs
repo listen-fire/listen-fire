@@ -1316,8 +1316,9 @@ impl Lowering {
             let (min, max) = (spec.arity.min, spec.arity.max);
             if args.len() < min || args.len() > max {
                 let expected = if min == max { format!("{min}") } else { format!("{min}–{max}") };
+                let instead = crate::surface::table::other_form(spec.id, args.len()).map_or(String::new(), |says| format!(" — {says}"));
                 return refuse(format!(
-                    "{} takes {expected} argument{}, got {}",
+                    "{} takes {expected} argument{}, got {}{instead}",
                     spec.signature,
                     if max == 1 { "" } else { "s" },
                     args.len()

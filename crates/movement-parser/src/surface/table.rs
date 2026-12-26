@@ -882,6 +882,183 @@ pub fn expression_words() -> impl Iterator<Item = String> {
 /// The standard namespaces (§2.2): values that hold functions.
 pub const NAMESPACES: &[&str] = &["Text", "Number", "Date", "DateTime", "Boolean", "Currency", "Url", "Json", "List", "Dict", "File"];
 
+// ── Wrong spellings ─────────────────────────────────────────────────────────
+//
+// What a message names when a program spells a built-in as another language
+// does (plans/next-release-2026-12-26/BUILTINS-PLAN.md §4). A built-in
+// written in another letter case, with underscores, or under another
+// namespace is found from `SPELLINGS` itself; the rest are the tables below.
+// A batch of built-ins adds its rows here and nowhere else.
+
+/// A built-in a message offers by what it does: "raise a number to a power
+/// with `Number.power(base, exponent)`". `also` is a second built-in the
+/// same words may mean, offered after it.
+#[derive(Debug)]
+pub struct Offered {
+    pub current: &'static str,
+    pub does: &'static str,
+    pub also: Option<&'static str>,
+}
+
+const fn offered(current: &'static str, does: &'static str) -> Offered {
+    Offered { current, does, also: None }
+}
+
+pub const OFFERED: &[Offered] = &[
+    offered("Number.power", "raise a number to a power"),
+    offered("Number.squareRoot", "take a number's square root"),
+    offered("Number.exponential", "raise e to a power"),
+    offered("Number.logarithm", "take a number's natural logarithm"),
+    offered("Number.truncate", "drop a number's fraction"),
+    offered("Number.modulo", "take a remainder with the divisor's sign"),
+    // The owner's ruling (2026-12-26): each form names the other.
+    Offered { current: "Number.max", does: "take the larger of two numbers", also: Some("the largest of a list with `Number.largest(list)`") },
+    Offered { current: "Number.min", does: "take the smaller of two numbers", also: Some("the smallest of a list with `Number.smallest(list)`") },
+    offered("Number.bitwiseAnd", "keep the bits two whole numbers share"),
+    offered("Number.bitwiseOr", "keep the bits either of two whole numbers has"),
+    offered("Number.bitwiseExclusiveOr", "keep the bits only one of two whole numbers has"),
+    offered("Number.bitwiseNot", "flip the bits of a whole number"),
+    offered("Number.bitwiseShiftLeft", "shift the bits of a whole number left"),
+    offered("Number.bitwiseShiftRight", "shift the bits of a whole number right"),
+    offered("List.distinct", "keep each value of a list once"),
+];
+
+/// A word another language writes for a built-in, matched in any letter
+/// case, and the built-in (`OFFERED`) it means.
+pub const OTHER_WORDS: &[(&str, &str)] = &[
+    ("pow", "Number.power"),
+    ("sqrt", "Number.squareRoot"),
+    ("exp", "Number.exponential"),
+    ("log", "Number.logarithm"),
+    ("ln", "Number.logarithm"),
+    ("trunc", "Number.truncate"),
+    ("mod", "Number.modulo"),
+    ("max", "Number.max"),
+    ("min", "Number.min"),
+    ("xor", "Number.bitwiseExclusiveOr"),
+    ("uniq", "List.distinct"),
+    ("unique", "List.distinct"),
+];
+
+/// A namespace of another language (Gleam's modules, JavaScript's `Math`),
+/// matched in any letter case, and the namespace it means.
+pub const OTHER_NAMESPACES: &[(&str, &str)] =
+    &[("string", "Text"), ("int", "Number"), ("float", "Number"), ("bool", "Boolean"), ("list", "List"), ("uri", "Url"), ("math", "Number")];
+
+/// An operator the language does not have, and the built-in (`OFFERED`)
+/// that does its job.
+pub const OTHER_OPERATORS: &[(&str, &str)] = &[
+    ("**", "Number.power"),
+    ("^", "Number.power"),
+    ("&", "Number.bitwiseAnd"),
+    ("|", "Number.bitwiseOr"),
+    ("~", "Number.bitwiseNot"),
+    ("<<", "Number.bitwiseShiftLeft"),
+    (">>", "Number.bitwiseShiftRight"),
+];
+
+/// A call of one form given the other form's arguments, by the lowered id
+/// and the number of arguments: what the message adds.
+pub const OTHER_FORMS: &[(&str, usize, &str)] = &[
+    ("number.max", 1, "the largest of a list is `Number.largest(list)`"),
+    ("number.min", 1, "the smallest of a list is `Number.smallest(list)`"),
+    ("number.largest", 2, "the larger of two numbers is `Number.max(a, b)`"),
+    ("number.smallest", 2, "the smaller of two numbers is `Number.min(a, b)`"),
+];
+
+/// What a call of the family function `id` with `given` arguments means instead.
+pub fn other_form(id: &str, given: usize) -> Option<&'static str> {
+    OTHER_FORMS.iter().find(|(of, count, _)| *of == id && *count == given).map(|(_, _, says)| *says)
+}
+
+/// The built-in a wrong spelling means.
+#[derive(Debug, Clone, Copy)]
+pub struct Meant {
+    pub current: &'static str,
+    offered: Option<&'static Offered>,
+}
+
+impl Meant {
+    /// A built-in meant by another language's word for it: offered by what it does.
+    fn of(current: &'static str) -> Meant {
+        Meant { current, offered: OFFERED.iter().find(|o| o.current == current) }
+    }
+
+    /// The call as its signature writes it (`Number.power(base, exponent)`),
+    /// or the name alone where the vocabulary holds no signature for it.
+    pub fn signature(&self) -> String {
+        match family_function(self.current) {
+            Some(f) => format!("{}{}", self.current, f.signature.find('(').map_or("", |at| &f.signature[at..])),
+            None => self.current.to_string(),
+        }
+    }
+
+    /// What a message says after a dash: "raise a number to a power with
+    /// `Number.power(base, exponent)`", or "did you mean `Number.squareRoot(x)`?"
+    /// for the same name written another way.
+    pub fn hint(&self) -> String {
+        match self.offered {
+            Some(o) => format!("{} with `{}`{}", o.does, self.signature(), o.also.map_or(String::new(), |also| format!(", or {also}"))),
+            None => format!("did you mean `{}`?", self.signature()),
+        }
+    }
+
+    /// Whether a call of `given` arguments carries over to it one to one, so
+    /// a fix may rename the callee alone.
+    pub fn takes(&self, given: usize) -> bool {
+        family_function(self.current).is_none_or(|f| (f.arity.min..=f.arity.max).contains(&given))
+    }
+}
+
+fn family_function(current: &str) -> Option<&'static crate::lowering::vocabulary::FamilyFunction> {
+    let id = by_current(current)?.canonical.to_ascii_lowercase();
+    crate::lowering::vocabulary::vocabulary().families.iter().flat_map(|f| f.functions.iter()).find(|f| f.id == id)
+}
+
+/// A name with letter case and underscores set aside, and Gleam's `string`
+/// read as `text` (§1.1: `to_base_string` is `toBaseText`).
+fn plain(name: &str) -> String {
+    name.chars().filter(|c| *c != '_').flat_map(char::to_lowercase).collect::<String>().replace("string", "text")
+}
+
+/// The one built-in of `namespace` (of any, where `None`) whose member is
+/// `member` written plainly: none where two namespaces hold it (`sort`).
+fn same_name(member: &str, namespace: Option<&str>) -> Option<Meant> {
+    let member = plain(member);
+    let mut found = SPELLINGS
+        .iter()
+        .filter(|s| !s.old_only && !s.retired)
+        .filter(|s| s.current.split_once('.').is_some_and(|(ns, m)| plain(m) == member && namespace.is_none_or(|n| n == ns)))
+        .map(|s| s.current);
+    let first = found.next()?;
+    found.all(|other| other == first).then_some(Meant { current: first, offered: None })
+}
+
+fn other_word(word: &str) -> Option<Meant> {
+    OTHER_WORDS.iter().find(|(w, _)| w.eq_ignore_ascii_case(word)).map(|(_, current)| Meant::of(current))
+}
+
+/// The built-in a call written `written` means where it names none
+/// (`Number.pow`, `Math.max`, `float.square_root`, `pow`): the same name in
+/// the namespace written, then another language's word for it, then the
+/// same name in another namespace. Under another language's namespace its
+/// word comes first: `Math.max` means what JavaScript's does.
+pub fn meant(written: &str) -> Option<Meant> {
+    let Some((namespace, member)) = written.rsplit_once('.') else {
+        return other_word(written).or_else(|| same_name(written, None));
+    };
+    if let Some(own) = NAMESPACES.iter().find(|n| n.eq_ignore_ascii_case(namespace)) {
+        return same_name(member, Some(own)).or_else(|| other_word(member)).or_else(|| same_name(member, None));
+    }
+    let (_, means) = OTHER_NAMESPACES.iter().find(|(other, _)| other.eq_ignore_ascii_case(namespace))?;
+    other_word(member).or_else(|| same_name(member, Some(means))).or_else(|| same_name(member, None))
+}
+
+/// The built-in that does the job of an operator the language does not have.
+pub fn meant_by_operator(written: &str) -> Option<Meant> {
+    OTHER_OPERATORS.iter().find(|(operator, _)| *operator == written).map(|(_, current)| Meant::of(current))
+}
+
 /// The CAPS walk words 0.14 read inside walk brackets (§4.1): each the member
 /// name of one everyday function, upper-cased, namespace dropped, in any
 /// letter case. From 0.15 the brackets take the everyday spelling and refuse

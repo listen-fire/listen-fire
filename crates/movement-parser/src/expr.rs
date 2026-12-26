@@ -338,12 +338,28 @@ impl<'a> ExpressionParser<'a> {
             if !self.can_continue(&tok) {
                 return Ok(left);
             }
+            self.refuse_doubled_operator(&tok)?;
             let Some(op) = ops(&tok) else {
                 return Ok(left);
             };
             self.advance()?;
             let right = next(self)?;
             left = MExpr::Binary { op, left: Box::new(left), right: Box::new(right), at: self.span(start), spelled: Spelled::Operator };
+        }
+    }
+
+    /// `**`, `<<` and `>>` after an operand: another language's power and
+    /// shifts, which no reading of the grammar takes there, refused by the
+    /// built-in that does the job.
+    fn refuse_doubled_operator(&self, tok: &Token) -> PResult<()> {
+        let Tok::Op(op @ ("*" | "<" | ">")) = tok.t else { return Ok(()) };
+        if tok.end >= self.limit() || !self.src().starts_with(tok.end, op) {
+            return Ok(());
+        }
+        let written = format!("{op}{op}");
+        match crate::surface::table::meant_by_operator(&written) {
+            Some(meant) => fail(format!("there is no `{written}` operator — {}", meant.hint()), tok.start),
+            None => Ok(()),
         }
     }
 

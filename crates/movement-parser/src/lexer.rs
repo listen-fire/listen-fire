@@ -172,9 +172,21 @@ pub fn decode_string_escapes(raw: &str) -> String {
 /// spelling the author most likely meant (formula.ts
 /// `unrecognisedCharacterMessage`).
 pub fn unrecognised_character_message(ch: &str) -> String {
+    let bits = || crate::surface::table::meant_by_operator(ch).map(|meant| meant.hint());
     let hint = match ch {
-        "&" => Some("write AND (not & or &&)"),
-        "|" => Some("write OR (not | or ||)"),
+        "&" => bits().map(|bits| format!("write AND (not & or &&), or {bits}")),
+        "|" => bits().map(|bits| format!("write OR (not | or ||), or {bits}")),
+        "^" | "~" => bits(),
+        _ => written_instead(ch).map(str::to_string),
+    };
+    match hint {
+        Some(hint) => format!("Unrecognised character '{ch}' — {hint}"),
+        None => format!("Unrecognised character '{ch}'"),
+    }
+}
+
+fn written_instead(ch: &str) -> Option<&'static str> {
+    match ch {
         "?" => Some("write IF … THEN … ELSE … END (there is no ? : conditional)"),
         ";" => Some("an expression takes no ; separator"),
         "\\" => Some("a backslash escapes only inside a quoted string"),
@@ -184,10 +196,6 @@ pub fn unrecognised_character_message(ch: &str) -> String {
         "\u{201C}" | "\u{201D}" => Some("write a straight double quote \" (this is a curly quote)"),
         "\u{2018}" | "\u{2019}" => Some("write a straight single quote ' (this is a curly quote)"),
         _ => None,
-    };
-    match hint {
-        Some(hint) => format!("Unrecognised character '{ch}' — {hint}"),
-        None => format!("Unrecognised character '{ch}'"),
     }
 }
 

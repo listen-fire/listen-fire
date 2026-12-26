@@ -597,12 +597,12 @@ impl<'s> Canon<'s> {
         if let Some((ns, member)) = written.split_once('.')
             && table::NAMESPACES.contains(&ns)
         {
-            let near = table::SPELLINGS.iter().find(|s| !s.old_only && !s.retired && s.current.eq_ignore_ascii_case(&written));
-            let message = match near {
-                Some(s) => format!("`{ns}` has no member `{member}` — did you mean `{}`?", s.current),
+            let meant = table::meant(written);
+            let message = match meant {
+                Some(meant) => format!("`{ns}` has no member `{member}` — {}", meant.hint()),
                 None => format!("`{ns}` has no member `{member}`"),
             };
-            let edits = near.map(|s| vec![Edit { at: callee_at, text: s.current.to_string() }]);
+            let edits = meant.filter(|m| m.takes(args.len())).map(|m| vec![Edit { at: callee_at, text: m.current.to_string() }]);
             // A did-you-mean is a guess at what was meant, never safe.
             self.findings.push(Finding { code: UNKNOWN_MEMBER_CODE, message, at: callee_at, edits, unless_bound: None, safe: false, unsafe_if_bound: Vec::new() });
             return;
