@@ -119,7 +119,17 @@ function noteArrived(title: string): Arrival {
   return { edge: 'Note', identity: 'n1', version: title, landing: { recordId: 'n1', recordType: 'Note', fields: { Title: title } } };
 }
 
-function setup(options: { now?: () => Date } = {}) {
+/** SplitMix64's first output from `seed` as `Number.random(max)` reads it. */
+function firstDraw(seed: number, max: number): number {
+  const mask = (1n << 64n) - 1n;
+  let z = (BigInt(seed) + 0x9e3779b97f4a7c15n) & mask;
+  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & mask;
+  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & mask;
+  z = z ^ (z >> 31n);
+  return Math.min(Math.floor((Number(z >> 11n) / 2 ** 53) * max), max - 1);
+}
+
+function setup(options: { now?: () => Date; seed?: () => number } = {}) {
   const written: Written[] = [];
   const updated: Array<{ externalId: string; Title: string }> = [];
   const schemas = new Map<string, string[]>();
@@ -154,6 +164,17 @@ describe('the embedded host', () => {
     // An arrival on an edge no listen is on, or from another module, runs nothing.
     expect((await host.dispatch('acme', { adapterType: 'notes', arrivals: [{ ...noteArrived('x'), edge: 'Comments', key: 'note:n1' }] })).runs).toEqual([]);
     await expect(host.dispatch('acme', { adapterType: 'crm', arrivals: [noteArrived('x')] })).rejects.toThrow('no module for adapter type "crm": add it to the host\'s modules');
+  });
+
+  it('a run draws at random from the seed its host gives it, as every host draws', async () => {
+    for (const seed of [42, 7]) {
+      const { host, notes, written } = setup({ seed: () => seed });
+      await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+      const source = copier('north', 'N').replace('{ Title: "N ${note.Title}" }', '{ Title: "N ${Number.random(1000000) ?? 0}" }');
+      expect(await host.save('acme', { name: 'n', source })).toEqual({ saved: true, listens: 1 });
+      await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] });
+      expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: `N ${firstDraw(seed, 1000000)}` }]);
+    }
   });
 
   it('a write to the fired parameter updates the record that arrived, through updateRecord', async () => {

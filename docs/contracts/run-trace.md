@@ -43,7 +43,7 @@ Below `values`, no data from the event or a connected system is in the trace at 
 | `read` | `name`, `contentType`, `detail` | `chars`, `unreadable` |
 | `plugin` | `url`, `fields`, `outcome` | `plugin`, `durationMs`, `chars`, `returned` |
 | `warning` | `message`, but for `RUN_PAUSED_COST_CAP` | `code` |
-| `gate`, `block`, `chunks` | nothing | everything |
+| `gate`, `block`, `chunks`, `random` | nothing | everything |
 
 A 0.17 engine never writes an `ai` entry. The kind stays in the contract so that runs recorded by earlier releases can still be read.
 
@@ -99,6 +99,10 @@ interface RecordedValue {
 { kind: 'parked' }
 // How many steps the segment recorded without their values: its last entry.
 { kind: 'values_left_out'; steps: number }
+// One draw at random, under any recording option: the run's seed, how many numbers the run had
+// drawn before it, how many it drew, and its answer. A shuffle's or a sample's answer is the
+// place each member came from in the list it was given, so no member's data is here.
+{ kind: 'random'; call: 'Number.random' | 'List.shuffle' | 'List.sample'; seed: number | null; from: number; draws: number; answer: number | number[] | null }
 ```
 
 - **A park is `parked`, from `places` on.** With no recording option, and at `none`, a park is the `gate` with outcome `false` it has always been, though no condition was tested. From `places` the `gate` is replaced by `parked`, placed at the statement that waits, so a reader is never told a condition was false where none exists.
@@ -133,3 +137,4 @@ interface RecordedValue {
 - **Version 2 (the `fire` statement):** the kind `fired`, from `places` on, its `arguments` at `values` within the value budget. A new kind, so the version moves: a version 1 reader refuses it by name.
 - **Still version 2, one optional member added (0.17.1):** a `write` its refusal handler took carries `refused`, the kind, under any recording option. Only a program that writes `else (why) { … }` makes one, so no earlier trace changes. A reader that does not know `refused` still reads a write that did not land.
 - **Still version 2, one optional member added:** a traversal's `block` carries `pages` when its head read a module a page at a time, under any recording option. A reader that does not know `pages` loses nothing it read before.
+- **Still version 2, one kind added (unreleased):** `random`, under any recording option. Only a program that calls `Number.random`, `List.shuffle` or `List.sample` makes one, and no earlier release reads such a program, so no earlier trace changes and a reader of version 2 meets it only with the release that writes it. That is why the version stays, against the rule that a new kind moves it.

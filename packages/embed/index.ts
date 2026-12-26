@@ -298,6 +298,11 @@ export interface EmbeddedHostOptions {
   limits?: EmbeddedRunLimits;
   /** The clock runs read and timers are due by. Default: the wall clock. */
   now?: () => Date;
+  /** The seed of each run it starts, which the run draws at random from
+   *  (`Number.random`, `List.shuffle`, `List.sample`): a whole number from 0
+   *  to 2^53 - 1, kept with the run and shown in its facts. Give one to
+   *  repeat a run. Default: a fresh one for each run. */
+  seed?: () => number;
   /** What a loaded module's context holds beyond its tenant and credential.
    *  Default: a log that keeps only warnings and errors, no files, state in
    *  memory per connection, answers validated outside production. */
@@ -556,6 +561,11 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   assertMaxReturnedDepthConfigured();
   if (options.fileLimits !== undefined) checkFileLimits(options.fileLimits);
   const now = options.now ?? (() => new Date());
+  const seedOfARun = (): number => {
+    const seed = options.seed !== undefined ? options.seed() : freshSeed();
+    if (!Number.isSafeInteger(seed) || seed < 0) throw new Error(`the host's seed ${seed} is not a whole number from 0 to ${Number.MAX_SAFE_INTEGER}: the run starts with none`);
+    return seed;
+  };
   const log = options.log ?? WARNINGS_ONLY;
   const store = options.store ?? memoryEmbeddedHostStore({ now: () => now().getTime() });
   const vault = options.secrets ?? createMemoryVault();
@@ -1089,6 +1099,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const connections = await store.connections.list(tenant);
     const firedAt = now();
     const firedAtIso = firedAt.toISOString();
+    const seed = seedOfARun();
     const triggerEvent = arrivalTriggerOf({ pipelineInputId: listen.pipeline, adapterType: listen.plan.adapter, arrival, now: firedAt });
     const { costCapMicrodollars, maxSegmentSeconds, ...segmentLimits } = limits;
     const run: EmbeddedRun = {
@@ -1102,6 +1113,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         movementName: listen.plan.movement,
         event: triggerEvent,
         firedAt: firedAtIso,
+        seed,
         teamId: tenantIdOf(tenant),
         catalog: await catalog(tenant),
         credentialIds: Object.fromEntries(connections.flatMap(({ name, credentialRef }) => (credentialRef !== undefined ? [[name, credentialRef]] : []))),
@@ -1113,7 +1125,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       spentMicrodollars: 0,
     };
     // The run's facts as listen-fire's run row keeps them: what it fired with.
-    const facts = { source: program.source, languageVersion: program.languageVersion, event: triggerEvent, movementName: listen.plan.movement, firedAt: firedAtIso, triggerMark: fire.arrivalMark };
+    const facts = { source: program.source, languageVersion: program.languageVersion, event: triggerEvent, movementName: listen.plan.movement, firedAt: firedAtIso, seed, triggerMark: fire.arrivalMark };
     const started = await store.runHost.startArrivalRun({
       teamId: tenant,
       listen: listen.pipeline,
@@ -1705,6 +1717,13 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       return stepWork({ dueBy: at.toISOString() });
     },
   };
+}
+
+/** A fresh seed for a run: 53 bits from the platform's source of randomness,
+ *  the most a JSON number holds exactly. */
+function freshSeed(): number {
+  const [high = 0, low = 0] = globalThis.crypto.getRandomValues(new Uint32Array(2));
+  return (high & 0x1fffff) * 2 ** 32 + low;
 }
 
 type Stamps = ReturnType<typeof checkAnswerInRust>['stamps'];

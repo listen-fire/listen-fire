@@ -901,6 +901,14 @@ const recordedKinds = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('failure'), code: z.string(), message: recordedValue.optional() }),
   z.strictObject({ kind: z.literal('parked') }),
   z.strictObject({ kind: z.literal('values_left_out'), steps: z.number().int() }),
+  z.strictObject({
+    kind: z.literal('random'),
+    call: z.enum(['Number.random', 'List.shuffle', 'List.sample']),
+    seed: z.number().int().nonnegative().nullable(),
+    from: z.number().int().nonnegative(),
+    draws: z.number().int().nonnegative(),
+    answer: z.union([z.number().int(), z.array(z.number().int()), z.null()]),
+  }),
 ]);
 
 function entryOfKind(entry: Record<string, unknown>): TraceEntry {
@@ -951,6 +959,7 @@ function entryOfKind(entry: Record<string, unknown>): TraceEntry {
     case 'failure':
     case 'parked':
     case 'values_left_out':
+    case 'random':
       return recordedKind(entry);
     case 'read':
       return readTraceEntry(entry);

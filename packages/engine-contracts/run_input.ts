@@ -63,6 +63,15 @@ export interface RunInput {
    */
   firedAt?: string;
   /**
+   * What the run draws at random from (`Number.random`, `List.shuffle`,
+   * `List.sample`): a whole number from 0 to 2^53 - 1. The host keeps it with
+   * the run and passes it to every segment, as it does `firedAt`; a parked
+   * run draws on from the seed and count its park state holds, whatever is
+   * passed here. Absent ⇒ the engine makes a fresh one for the segment, which
+   * the run's trace shows on each draw.
+   */
+  seed?: number;
+  /**
    * The most the run may spend on priced work (model calls, paid services,
    * priced plugins), in microdollars — the run host reads its deployment's cap
    * once and hands it over as data. Absent ⇒ no cap.

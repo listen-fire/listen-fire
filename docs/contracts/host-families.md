@@ -145,6 +145,7 @@ interface RunInput {
   teamId: TeamId;                         // the team the segment is opened for
   runId?: string;                         // the run record; absent for a test or a dry run
   firedAt?: string;                       // ISO 8601: when the run first fired; every clock read answers from it
+  seed?: number;                          // a whole number from 0 to 2^53 - 1: what the run draws at random from; absent: the shim makes a fresh one for the segment
   costCapMicrodollars?: number;           // the cap, read by the run host as each segment starts; absent: no cap
   priorSpentMicrodollars?: number;        // what the run spent in its earlier segments; absent: 0
   capBaselineMicrodollars?: number;       // what the run had spent when last resumed from a limit pause; absent: 0
@@ -158,6 +159,7 @@ interface RunInput {
 ```
 
 - A run host passes the run's own `firedAt` on every entry, the first included (production: the run row's `started_at`). Absent, the engine asks `clock.now` once as the segment opens and pins that, which a park does not survive.
+- A run host makes a fresh `seed` for each run, keeps it with the run as it keeps `firedAt`, and passes it on every entry; it may pass one it was given instead, to repeat a run. A draw at random (`Number.random`, `List.shuffle`, `List.sample`) answers from the seed and how many numbers the run has drawn, so a run draws the same on every host. A park keeps both (`randomSeed`, `randomDraws`, [park-state.md](park-state.md)), and a resume draws on from them whatever seed it is handed. Absent, the shim makes a fresh one for the segment, which each draw's trace entry shows; the engine handed no seed fails a run that draws. The numbers are not for secrets, tokens or anything an attacker must not guess.
 - The cap counts `priorSpentMicrodollars - capBaselineMicrodollars` plus what this segment spends.
 
 ### First firing

@@ -558,6 +558,21 @@ type TraceEntryKind =
    * in the run. The counts are what answer that — a text that cut into one
    * piece, or into four hundred, explains what happened next.
    */
+  /**
+   * One draw at random (`Number.random`, `List.shuffle`, `List.sample`): the
+   * run's seed, how many numbers the run had drawn before it, how many it
+   * drew, and its answer. A shuffle's or a sample's answer is the place each
+   * member came from, so no member's data is here. With these, a reader sees
+   * why a run took the branch it took, and `seed` repeats the run.
+   */
+  | {
+      kind: 'random';
+      call: 'Number.random' | 'List.shuffle' | 'List.sample';
+      seed: number | null;
+      from: number;
+      draws: number;
+      answer: number | number[] | null;
+    }
   | {
       kind: 'chunks';
       pieces: number;

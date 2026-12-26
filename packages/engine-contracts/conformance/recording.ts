@@ -72,6 +72,7 @@ const runInputSchema = z.object({
   args: z.array(z.unknown()).optional(),
   teamId: tenantIdSchema,
   firedAt: z.string().optional(),
+  seed: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   costCapMicrodollars: z.number().optional(),
   priorSpentMicrodollars: z.number().optional(),
   capBaselineMicrodollars: z.number().optional(),
