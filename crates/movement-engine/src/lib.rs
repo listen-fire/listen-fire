@@ -89,6 +89,8 @@ pub(crate) mod write_refusal_tests;
 #[cfg(test)]
 mod optional_parameter_tests;
 #[cfg(test)]
+mod list_function_tests;
+#[cfg(test)]
 mod nested_wait_tests;
 #[cfg(test)]
 mod plugin_binding_tests;
