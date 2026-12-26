@@ -62,7 +62,7 @@ const crmSchema: InstanceSchema = {
     },
     person: {
       properties: { name: 'text', email: 'text' },
-      edges: { company: { target: 'company' } },
+      edges: { company: { target: 'company', writable: true } },
       deletable: true,
     },
     fund: { properties: { name: 'text', vintage: 'text' }, edges: {}, deletable: true },
@@ -543,12 +543,10 @@ describe('link and unlink in the Rust engine', () => {
     expect(String(runFailureCause(missing.rust.error))).toContain(
       'cannot link two existing records (no linkRecords capability)',
     );
-    const undeclared = await onRust({
+    const undeclared = await runOn({
       body: [...TWO_ROOTS, '  link co -[:company]-> p'].join('\n'),
     });
-    expect(String(runFailureCause(undeclared.rust.error))).toContain(
-      "'company' is not a declared edge of company",
-    );
+    expect(String(undeclared.error)).toContain('MOV_LINKED_UNKNOWN_EDGE');
   });
 });
 
