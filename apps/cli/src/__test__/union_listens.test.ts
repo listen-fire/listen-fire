@@ -246,7 +246,7 @@ test('an arrival a listen through a union cannot judge is one Arrival Not Judged
   const facts = stateRows<{ pipeline: string; delivery_id: string; reason: string }>(dir, 'select pipeline, delivery_id, reason from arrival_unjudged');
   assert.deepEqual(
     facts.map((fact) => [fact.pipeline, fact.reason]),
-    [[state?.pipeline, "the arrival crm reported on Notes does not say its record type, so it cannot be told from another record type's Notes (this listen's lands on Note)"]],
+    [[state?.pipeline, "the arrival crm reported on Notes does not say its record type, so it cannot be told from another record type's Notes (this listen's lands on note)"]],
     'one fact, naming the one listen',
   );
 
