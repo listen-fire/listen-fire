@@ -598,9 +598,10 @@ impl<'s> Canon<'s> {
             && table::NAMESPACES.contains(&ns)
         {
             let meant = table::meant(written);
+            let has = table::members_of(ns).iter().map(|m| format!("`{m}`")).collect::<Vec<_>>().join(", ");
             let message = match meant {
-                Some(meant) => format!("`{ns}` has no member `{member}` — {}", meant.hint()),
-                None => format!("`{ns}` has no member `{member}`"),
+                Some(meant) => format!("`{ns}` has no member `{member}` — {} (its members: {has})", meant.hint()),
+                None => format!("`{ns}` has no member `{member}` (its members: {has})"),
             };
             let edits = meant.filter(|m| m.takes(args.len())).map(|m| vec![Edit { at: callee_at, text: m.current.to_string() }]);
             // A did-you-mean is a guess at what was meant, never safe.

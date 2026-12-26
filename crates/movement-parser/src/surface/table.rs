@@ -1058,6 +1058,19 @@ impl Meant {
     }
 }
 
+/// What a standard namespace has, as its members are written: each one the
+/// language reads, once, in the order the table lists them.
+pub fn members_of(namespace: &str) -> Vec<&'static str> {
+    let mut members: Vec<&'static str> = SPELLINGS
+        .iter()
+        .filter(|s| !s.old_only && !s.retired)
+        .filter_map(|s| s.current.split_once('.').filter(|(ns, _)| *ns == namespace).map(|(_, member)| member))
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    members.retain(|member| seen.insert(*member));
+    members
+}
+
 fn family_function(current: &str) -> Option<&'static crate::lowering::vocabulary::FamilyFunction> {
     let id = by_current(current)?.canonical.to_ascii_lowercase();
     crate::lowering::vocabulary::vocabulary().families.iter().flat_map(|f| f.functions.iter()).find(|f| f.id == id)

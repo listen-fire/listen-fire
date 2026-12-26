@@ -466,9 +466,10 @@ fn wrong_case_and_unknown_members() {
     let f = findings("Map(xs, f)");
     assert_eq!(f[0].edits.as_ref().unwrap()[0].text, "map");
     let f = findings("Text.uper(x)");
-    assert_eq!((f[0].code, f[0].message.as_str()), (super::UNKNOWN_MEMBER_CODE, "`Text` has no member `uper`"));
+    assert_eq!(f[0].code, super::UNKNOWN_MEMBER_CODE);
+    assert!(f[0].message.starts_with("`Text` has no member `uper` (its members: `trim`, `lower`, `upper`, "), "{}", f[0].message);
     let f = findings("Text.Upper(x)");
-    assert_eq!(f[0].message, "`Text` has no member `Upper` — did you mean `Text.upper`?");
+    assert!(f[0].message.starts_with("`Text` has no member `Upper` — did you mean `Text.upper`? (its members: `trim`, "), "{}", f[0].message);
 }
 
 /// A member written as another language writes it is answered with the
@@ -481,7 +482,10 @@ fn a_member_spelled_as_another_language_names_the_built_in() {
         assert_eq!(f.len(), 1, "{text}: {f:?}");
         assert_eq!(f[0].code, super::UNKNOWN_MEMBER_CODE, "{text}");
         assert!(!f[0].safe, "{text}");
-        (f[0].message.clone(), f[0].edits.as_ref().map(|edits| apply(text, edits)))
+        // What the namespace has follows what was meant.
+        let (said, has) = f[0].message.split_once(" (its members: ").unwrap_or_else(|| panic!("{text}: {}", f[0].message));
+        assert!(has.ends_with(')'), "{text}: {has}");
+        (said.to_string(), f[0].edits.as_ref().map(|edits| apply(text, edits)))
     };
     assert_eq!(
         named("Number.pow(2, 8)"),

@@ -111,6 +111,7 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
             Some(checker.spelling_diagnostic(f, None))
         })
         .collect();
+    let found = families::unknown_member::without_what_spelling_said(found, &spelling);
     let diagnostics = spelling
         .into_iter()
         .chain(std::mem::take(&mut checker.imports.spelling))
