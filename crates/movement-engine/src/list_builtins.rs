@@ -1,3 +1,311 @@
+//! The list built ins modelled on Gleam's `list` that never look inside
+//! their members (plans/next-release-2026-12-26/BUILTINS-PLAN.md, batch 2).
+//! A list that is absent is an empty one. Where Gleam answers an error the
+//! answer is absent; a count, a size or a place that is no whole number, and
+//! a window or a chunk of a size below 1, fail the run naming the argument.
+//! A function whose answer can grow far past its list (`permutations`,
+//! `combinations`, `repeat`) checks the size of its answer against the
+//! host's collection limit before it builds it.
+
+use crate::eval::EvalError;
+use crate::js::Js;
+use crate::limits::{LimitExceeded, Limits};
+use movement_parser::lowering::expression::FilterOperator;
+
+fn members(list: &Js, call: &str) -> Result<Vec<Js>, EvalError> {
+    match list {
+        Js::Undefined | Js::Null => Ok(Vec::new()),
+        Js::Array(members) => Ok(members.items().clone()),
+        other => Err(EvalError::engine("MOVENG_RUNTIME", format!("{call} takes a list, and this is {} — the checker should have caught this", other.type_of()))),
+    }
+}
+
+/// A count, size or place: a whole number, clamped to what a list can hold.
+fn whole(value: &Js, call: &str, what: &str) -> Result<i64, EvalError> {
+    let x = if value.is_nullish() { f64::NAN } else { value.to_number() };
+    if x.is_nan() || x.is_infinite() || x.fract() != 0.0 {
+        let given = if value.is_nullish() { "absent".to_string() } else { value.to_js_string() };
+        return Err(EvalError::error(format!("{call}'s {what} must be a whole number, and this is {given}")));
+    }
+    Ok(x.clamp(-9e15, 9e15) as i64)
+}
+
+/// A size of at least 1: a window or a chunk of none is no window.
+fn size_of_at_least_one(value: &Js, call: &str) -> Result<usize, EvalError> {
+    let size = whole(value, call, "size")?;
+    if size < 1 {
+        return Err(EvalError::error(format!("{call}'s size must be a whole number of at least 1, and this is {size}")));
+    }
+    Ok(size as usize)
+}
+
+fn list(items: Vec<Js>) -> Js {
+    Js::array(items)
+}
+
+fn pair(first: Js, second: Js) -> Js {
+    Js::array(vec![first, second])
+}
+
+/// `==`, as `List.distinct` and `List.includes` read it: a record by its
+/// identity, anything else by its value.
+fn same(left: &Js, right: &Js) -> Result<bool, EvalError> {
+    match crate::record::compare_records(left, FilterOperator::Eq, right)? {
+        Some(same) => Ok(same),
+        None => crate::filter::compare_values(left, FilterOperator::Eq, right),
+    }
+}
+
+/// What a pair holds in its first and second place.
+fn parts(pair: &Js, call: &str) -> Result<(Js, Js), EvalError> {
+    let parts = members(pair, call)?;
+    Ok((parts.first().cloned().unwrap_or(Js::Null), parts.get(1).cloned().unwrap_or(Js::Null)))
+}
+
+/// The answer's size, held to the collection limit before anything is built.
+fn within_limit(call: &str, size: u128, limits: &Limits) -> Result<(), EvalError> {
+    if size > limits.max_collection_items as u128 {
+        return Err(EvalError::Limit(LimitExceeded::built_list(call, size, limits.max_collection_items)));
+    }
+    Ok(())
+}
+
+pub fn take(list_: &Js, count: &Js) -> Result<Js, EvalError> {
+    let items = members(list_, "List.take")?;
+    let count = whole(count, "List.take", "count")?.clamp(0, items.len() as i64) as usize;
+    Ok(list(items[..count].to_vec()))
+}
+
+pub fn drop(list_: &Js, count: &Js) -> Result<Js, EvalError> {
+    let items = members(list_, "List.drop")?;
+    let count = whole(count, "List.drop", "count")?.clamp(0, items.len() as i64) as usize;
+    Ok(list(items[count..].to_vec()))
+}
+
+pub fn rest(list_: &Js) -> Result<Js, EvalError> {
+    let items = members(list_, "List.rest")?;
+    Ok(if items.is_empty() { Js::Null } else { list(items[1..].to_vec()) })
+}
+
+pub fn reverse(list_: &Js) -> Result<Js, EvalError> {
+    let mut items = members(list_, "List.reverse")?;
+    items.reverse();
+    Ok(list(items))
+}
+
+pub fn split(list_: &Js, at: &Js) -> Result<Js, EvalError> {
+    let items = members(list_, "List.split")?;
+    let at = whole(at, "List.split", "place")?.clamp(0, items.len() as i64) as usize;
+    Ok(pair(list(items[..at].to_vec()), list(items[at..].to_vec())))
+}
+
+pub fn zip(a: &Js, b: &Js) -> Result<Js, EvalError> {
+    let (a, b) = (members(a, "List.zip")?, members(b, "List.zip")?);
+    Ok(list(a.into_iter().zip(b).map(|(x, y)| pair(x, y)).collect()))
+}
+
+pub fn strict_zip(a: &Js, b: &Js) -> Result<Js, EvalError> {
+    let (first, second) = (members(a, "List.strictZip")?, members(b, "List.strictZip")?);
+    if first.len() != second.len() {
+        return Ok(Js::Null);
+    }
+    zip(a, b)
+}
+
+pub fn unzip(pairs: &Js) -> Result<Js, EvalError> {
+    let (mut firsts, mut seconds) = (Vec::new(), Vec::new());
+    for each in members(pairs, "List.unzip")? {
+        let (first, second) = parts(&each, "List.unzip")?;
+        firsts.push(first);
+        seconds.push(second);
+    }
+    Ok(pair(list(firsts), list(seconds)))
+}
+
+/// The rows of a list of lists. An absent row has nothing in it.
+fn rows(lists: &Js, call: &str) -> Result<Vec<Vec<Js>>, EvalError> {
+    members(lists, call)?.iter().map(|row| members(row, call)).collect()
+}
+
+pub fn transpose(lists: &Js) -> Result<Js, EvalError> {
+    let rows = rows(lists, "List.transpose")?;
+    let widest = rows.iter().map(Vec::len).max().unwrap_or(0);
+    Ok(list((0..widest).map(|column| list(rows.iter().filter_map(|row| row.get(column).cloned()).collect())).collect()))
+}
+
+pub fn interleave(lists: &Js) -> Result<Js, EvalError> {
+    let rows = rows(lists, "List.interleave")?;
+    let widest = rows.iter().map(Vec::len).max().unwrap_or(0);
+    Ok(list((0..widest).flat_map(|column| rows.iter().filter_map(move |row| row.get(column).cloned()).collect::<Vec<_>>()).collect()))
+}
+
+pub fn intersperse(list_: &Js, between: &Js) -> Result<Js, EvalError> {
+    let items = members(list_, "List.intersperse")?;
+    let mut out = Vec::with_capacity(items.len() * 2);
+    for (at, item) in items.into_iter().enumerate() {
+        if at > 0 {
+            out.push(between.clone());
+        }
+        out.push(item);
+    }
+    Ok(list(out))
+}
+
+pub fn window(list_: &Js, size: &Js) -> Result<Js, EvalError> {
+    let size = size_of_at_least_one(size, "List.window")?;
+    let items = members(list_, "List.window")?;
+    Ok(list(items.windows(size).map(|run| list(run.to_vec())).collect()))
+}
+
+pub fn window_by2(list_: &Js) -> Result<Js, EvalError> {
+    let items = members(list_, "List.windowBy2")?;
+    Ok(list(items.windows(2).map(|run| pair(run[0].clone(), run[1].clone())).collect()))
+}
+
+pub fn sized_chunk(list_: &Js, size: &Js) -> Result<Js, EvalError> {
+    let size = size_of_at_least_one(size, "List.sizedChunk")?;
+    let items = members(list_, "List.sizedChunk")?;
+    Ok(list(items.chunks(size).map(|piece| list(piece.to_vec())).collect()))
+}
+
+pub fn repeat(value: &Js, times: &Js, limits: &Limits) -> Result<Js, EvalError> {
+    let times = whole(times, "List.repeat", "times")?.max(0) as u128;
+    within_limit("List.repeat", times, limits)?;
+    Ok(list(vec![value.clone(); times as usize]))
+}
+
+/// How many ways there are to choose `size` of `count`, held at `u128::MAX`
+/// once it passes what any limit could be.
+fn choices(count: usize, size: usize) -> u128 {
+    let size = size.min(count - size.min(count));
+    let mut ways: u128 = 1;
+    for i in 0..size {
+        let next = ways.checked_mul((count - i) as u128).map(|product| product / (i as u128 + 1));
+        match next {
+            Some(next) => ways = next,
+            None => return u128::MAX,
+        }
+    }
+    ways
+}
+
+/// Every choice of `size` indexes of `count`, in the order of the list.
+fn choose(count: usize, size: usize) -> Vec<Vec<usize>> {
+    let mut out = Vec::new();
+    let mut chosen: Vec<usize> = Vec::with_capacity(size);
+    fn step(from: usize, count: usize, size: usize, chosen: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
+        if chosen.len() == size {
+            out.push(chosen.clone());
+            return;
+        }
+        for next in from..count {
+            chosen.push(next);
+            step(next + 1, count, size, chosen, out);
+            chosen.pop();
+        }
+    }
+    step(0, count, size, &mut chosen, &mut out);
+    out
+}
+
+pub fn combinations(list_: &Js, size: &Js, limits: &Limits) -> Result<Js, EvalError> {
+    let items = members(list_, "List.combinations")?;
+    let size = whole(size, "List.combinations", "size")?;
+    if size < 0 || size as usize > items.len() {
+        return Ok(list(vec![]));
+    }
+    within_limit("List.combinations", choices(items.len(), size as usize), limits)?;
+    Ok(list(choose(items.len(), size as usize).into_iter().map(|at| list(at.into_iter().map(|i| items[i].clone()).collect())).collect()))
+}
+
+pub fn combination_pairs(list_: &Js, limits: &Limits) -> Result<Js, EvalError> {
+    let items = members(list_, "List.combinationPairs")?;
+    if items.len() < 2 {
+        return Ok(list(vec![]));
+    }
+    within_limit("List.combinationPairs", choices(items.len(), 2), limits)?;
+    Ok(list(choose(items.len(), 2).into_iter().map(|at| pair(items[at[0]].clone(), items[at[1]].clone())).collect()))
+}
+
+pub fn permutations(list_: &Js, limits: &Limits) -> Result<Js, EvalError> {
+    let items = members(list_, "List.permutations")?;
+    let mut orders: u128 = 1;
+    for next in 2..=items.len() as u128 {
+        orders = orders.saturating_mul(next);
+    }
+    within_limit("List.permutations", orders, limits)?;
+    fn arrange(left: &[Js]) -> Vec<Vec<Js>> {
+        if left.is_empty() {
+            return vec![vec![]];
+        }
+        let mut out = Vec::new();
+        for at in 0..left.len() {
+            let mut others = left.to_vec();
+            let head = others.remove(at);
+            for mut tail in arrange(&others) {
+                tail.insert(0, head.clone());
+                out.push(tail);
+            }
+        }
+        out
+    }
+    Ok(list(arrange(&items).into_iter().map(list).collect()))
+}
+
+pub fn flatten(lists: &Js) -> Result<Js, EvalError> {
+    let mut out = Vec::new();
+    for each in members(lists, "List.flatten")? {
+        out.extend(members(&each, "List.flatten")?);
+    }
+    Ok(list(out))
+}
+
+pub fn key_find(pairs: &Js, key: &Js) -> Result<Js, EvalError> {
+    for each in members(pairs, "List.keyFind")? {
+        let (first, second) = parts(&each, "List.keyFind")?;
+        if same(&first, key)? {
+            return Ok(second);
+        }
+    }
+    Ok(Js::Null)
+}
+
+pub fn key_filter(pairs: &Js, key: &Js) -> Result<Js, EvalError> {
+    let mut values = Vec::new();
+    for each in members(pairs, "List.keyFilter")? {
+        let (first, second) = parts(&each, "List.keyFilter")?;
+        if same(&first, key)? {
+            values.push(second);
+        }
+    }
+    Ok(list(values))
+}
+
+pub fn key_pop(pairs: &Js, key: &Js) -> Result<Js, EvalError> {
+    let mut items = members(pairs, "List.keyPop")?;
+    for at in 0..items.len() {
+        let (first, second) = parts(&items[at], "List.keyPop")?;
+        if same(&first, key)? {
+            items.remove(at);
+            return Ok(pair(second, list(items)));
+        }
+    }
+    Ok(Js::Null)
+}
+
+pub fn key_set(pairs: &Js, key: &Js, value: &Js) -> Result<Js, EvalError> {
+    let mut items = members(pairs, "List.keySet")?;
+    for at in 0..items.len() {
+        let (first, _) = parts(&items[at], "List.keySet")?;
+        if same(&first, key)? {
+            items[at] = pair(key.clone(), value.clone());
+            return Ok(list(items));
+        }
+    }
+    items.push(pair(key.clone(), value.clone()));
+    Ok(list(items))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::js::Js;
@@ -16,6 +324,17 @@ mod tests {
         }
     }
 
+    fn plain(value: &Js) -> Value {
+        match value {
+            Js::Undefined | Js::Null => Value::Null,
+            Js::Bool(b) => json!(b),
+            Js::Number(n) if n.fract() == 0.0 => json!(*n as i64),
+            Js::Number(n) => json!(n),
+            Js::Array(items) => Value::Array(items.items().iter().map(plain).collect()),
+            other => json!(other.to_js_string()),
+        }
+    }
+
     fn around(limits: Limits) -> Surroundings<'static> {
         Surroundings { services: crate::env_services::current(), now: Some(0.0), limits }
     }
@@ -23,7 +342,7 @@ mod tests {
     fn answer(id: &str, args: Value) -> Value {
         let args: Vec<Js> = args.as_array().unwrap().iter().map(js).collect();
         match apply_namespaced(id, &args, around(Limits::default())) {
-            Ok(value) => crate::env::encode_plain(&value),
+            Ok(value) => plain(&value),
             Err(error) => panic!("{id}: {error:?}"),
         }
     }
@@ -69,7 +388,7 @@ mod tests {
     fn a_fraction_where_a_count_is_asked_fails_the_run_naming_it() {
         for (id, args) in [("list.take", json!([[1, 2], 1.5])), ("list.drop", json!([[1, 2], 0.5])), ("list.split", json!([[1, 2], 1.5])), ("list.window", json!([[1, 2], 1.5]))] {
             let said = failure(id, args, Limits::default());
-            assert!(said.contains("whole number") && said.contains("1."), "{id}: {said}");
+            assert!(said.contains("whole number") && (said.contains("this is 1.5") || said.contains("this is 0.5")), "{id}: {said}");
         }
     }
 
@@ -163,7 +482,7 @@ mod tests {
         // The size is the answer's own: five members are 120 permutations, past 100; four are 24.
         assert!(failure("list.permutations", json!([[1, 2, 3, 4, 5]]), limits).starts_with("MOVENG_LIMIT_COLLECTION_SIZE"));
         let four = apply_namespaced("list.permutations", &[js(&json!([1, 2, 3, 4]))], around(limits)).unwrap();
-        assert_eq!(crate::env::encode_plain(&four).as_array().map(Vec::len), Some(24));
+        assert_eq!(plain(&four).as_array().map(Vec::len), Some(24));
     }
 
     #[test]

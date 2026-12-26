@@ -1232,7 +1232,7 @@ mod tests {
     }
 
     fn in_run<'a>(reader: &'a Counting) -> Evaluator<'a> {
-        Evaluator::in_run(&EventOnly, Surroundings { services: crate::env_services::current(), now: None }, reader)
+        Evaluator::in_run(&EventOnly, Surroundings { services: crate::env_services::current(), now: None, limits: Default::default() }, reader)
     }
 
     /// A map is a map: `__proto__` is a key like any other, in a literal

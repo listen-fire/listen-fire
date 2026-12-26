@@ -228,7 +228,7 @@ mod tests {
     fn evaluate(expr: &str, bindings: &str) -> Result<Json, String> {
         let expr: Expression = js_string::from_json_text(expr).map_err(|e| format!("the expression does not read: {e}"))?;
         let envelope = env::read_envelope(bindings)?;
-        let around = stdlib::Surroundings { services: env_services::current(), now: envelope.now };
+        let around = stdlib::Surroundings { services: env_services::current(), now: envelope.now, limits: Default::default() };
         let evaluator = Evaluator::new(&envelope.env, around, envelope.origins);
         Ok(match evaluator.eval_pure(&expr) {
             Ok(result) => json!({

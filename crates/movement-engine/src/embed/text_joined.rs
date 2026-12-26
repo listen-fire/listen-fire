@@ -131,7 +131,7 @@ pub(super) fn tried_answer(text: &str, bindings: Json) -> Result<crate::js::Js, 
     }
     let bindings: serde_json::Map<String, Json> = bindings.as_object().unwrap().iter().map(|(k, v)| (k.clone(), json!({ "value": wire(v) }))).collect();
     let envelope = crate::env::read_envelope(&json!({ "bindings": bindings }).to_string()).unwrap();
-    let around = crate::stdlib::Surroundings { services: crate::env_services::current(), now: envelope.now };
+    let around = crate::stdlib::Surroundings { services: crate::env_services::current(), now: envelope.now, limits: Default::default() };
     let evaluator = crate::eval::Evaluator::new(&envelope.env, around, envelope.origins);
     evaluator.eval_pure(&expr).map(|answer| answer.value).map_err(|e| format!("{e:?}"))
 }

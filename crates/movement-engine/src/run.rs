@@ -2286,7 +2286,7 @@ impl Run<'_> {
     /// `evaluateMovementExpression` with `currentResource`: a `_resources`
     /// WHERE over one resource (`filterResources`).
     pub(crate) async fn evaluate_over_resource(&self, expr: &Expression, scope: &Rc<Scope>, span: Option<Js>, resource: &Js) -> Result<Evaluated, Stop> {
-        let around = Surroundings { services: env_services::current(), now: Some(self.now_ms) };
+        let around = Surroundings { services: env_services::current(), now: Some(self.now_ms), limits: self.input.limits };
         let reader = Reading { run: self, scope, span, subject: None, field: None, resource: Some(resource) };
         Evaluator::in_run(scope.as_ref(), around, &reader).eval(expr).await.map_err(|error| {
             Stop::Thrown(Failure::of_eval(error, "the Rust engine does not reproduce it; run this movement on the TypeScript engine"))
@@ -2303,7 +2303,7 @@ impl Run<'_> {
         subject: Option<Scoped>,
         field: Option<&crate::write::FieldFunctions>,
     ) -> Result<Evaluated, Stop> {
-        let around = Surroundings { services: env_services::current(), now: Some(self.now_ms) };
+        let around = Surroundings { services: env_services::current(), now: Some(self.now_ms), limits: self.input.limits };
         let scoped = subject.is_some();
         let reader = Reading { run: self, scope, span: span.clone(), subject, field, resource: None };
         let evaluator = if scoped {

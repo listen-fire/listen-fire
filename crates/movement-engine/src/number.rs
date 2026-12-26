@@ -209,7 +209,7 @@ mod tests {
     use crate::stdlib::{Surroundings, apply_namespaced};
 
     fn call(id: &str, args: &[Js]) -> Js {
-        let around = Surroundings { services: crate::env_services::current(), now: Some(0.0) };
+        let around = Surroundings { services: crate::env_services::current(), now: Some(0.0), limits: Default::default() };
         apply_namespaced(id, args, around).unwrap_or_else(|e| panic!("{id}: {e:?}"))
     }
 

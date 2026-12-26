@@ -11,6 +11,7 @@ use crate::eval::EvalError;
 use crate::js::{self, Js, JsObject};
 use crate::js_date;
 use crate::js_regex::{Regex, RegexError};
+use crate::list_builtins;
 use crate::number;
 use movement_parser::lowering::expression::{FilterOperator, OrderDirection, SortCompare};
 
@@ -67,11 +68,13 @@ pub fn whole_value_arg(id: &str) -> Option<usize> {
 
 /// What a member reads beyond its arguments: the environment's services and
 /// the run's pinned instant (milliseconds), which only `DATE.TODAY` reads. A
-/// date-time text with no offset is UTC.
+/// date-time text with no offset is UTC. The host's limits are what a
+/// function that can build a long answer holds it to before it builds.
 #[derive(Clone, Copy)]
 pub struct Surroundings<'a> {
     pub services: &'a dyn EnvServices,
     pub now: Option<f64>,
+    pub limits: crate::limits::Limits,
 }
 
 fn arg(args: &[Js], i: usize) -> Js {
@@ -199,6 +202,29 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "datetime.to_date" => apply_flat("date", args),
         "datetime.format" => Ok(date_format(&a, &b)),
         "list.distinct" => list_distinct(&a),
+        "list.take" => list_builtins::take(&a, &b),
+        "list.drop" => list_builtins::drop(&a, &b),
+        "list.rest" => list_builtins::rest(&a),
+        "list.reverse" => list_builtins::reverse(&a),
+        "list.split" => list_builtins::split(&a, &b),
+        "list.zip" => list_builtins::zip(&a, &b),
+        "list.strict_zip" => list_builtins::strict_zip(&a, &b),
+        "list.unzip" => list_builtins::unzip(&a),
+        "list.transpose" => list_builtins::transpose(&a),
+        "list.interleave" => list_builtins::interleave(&a),
+        "list.intersperse" => list_builtins::intersperse(&a, &b),
+        "list.window" => list_builtins::window(&a, &b),
+        "list.window_by2" => list_builtins::window_by2(&a),
+        "list.sized_chunk" => list_builtins::sized_chunk(&a, &b),
+        "list.repeat" => list_builtins::repeat(&a, &b, &around.limits),
+        "list.combinations" => list_builtins::combinations(&a, &b, &around.limits),
+        "list.combination_pairs" => list_builtins::combination_pairs(&a, &around.limits),
+        "list.permutations" => list_builtins::permutations(&a, &around.limits),
+        "list.flatten" => list_builtins::flatten(&a),
+        "list.key_find" => list_builtins::key_find(&a, &b),
+        "list.key_filter" => list_builtins::key_filter(&a, &b),
+        "list.key_pop" => list_builtins::key_pop(&a, &b),
+        "list.key_set" => list_builtins::key_set(&a, &b, &arg(args, 2)),
         "dict.keys" | "dict.values" | "dict.entries" => dict_view(id, &a),
         other => Err(EvalError::engine("MOVENG_RUNTIME", format!("unknown built-in function: {other}"))),
     }
@@ -1130,7 +1156,7 @@ mod tests {
     use super::*;
 
     fn around() -> Surroundings<'static> {
-        Surroundings { services: crate::env_services::current(), now: Some(0.0) }
+        Surroundings { services: crate::env_services::current(), now: Some(0.0), limits: Default::default() }
     }
 
     fn call(id: &str, args: Vec<Js>) -> Js {

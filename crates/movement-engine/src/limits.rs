@@ -77,6 +77,16 @@ impl LimitExceeded {
         )
     }
 
+    /// A list built in whose answer would hold more members than one list
+    /// may, refused before the answer is built.
+    pub fn built_list(call: &str, members: u128, limit: usize) -> LimitExceeded {
+        let would = if members == u128::MAX { "more members than a number can count".to_string() } else { format!("{members} members") };
+        LimitExceeded::new(
+            "MOVENG_LIMIT_COLLECTION_SIZE",
+            format!("{call} would build a list of {would}, more than the {limit} one list may hold (MOVEMENT_MAX_COLLECTION_ITEMS). Give it a shorter list"),
+        )
+    }
+
     pub fn result(bytes: usize, limit: usize) -> LimitExceeded {
         LimitExceeded::new("MOVENG_LIMIT_RESULT_SIZE", format!("this segment's result is {bytes} bytes, over the limit of {limit}"))
     }

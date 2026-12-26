@@ -19,7 +19,7 @@ use serde_json::{Value as Json, json};
 
 /// The generator pins `now` at the epoch and runs in UTC, as a run does.
 fn around() -> Surroundings<'static> {
-    Surroundings { services: movement_engine::env_services::current(), now: Some(0.0) }
+    Surroundings { services: movement_engine::env_services::current(), now: Some(0.0), limits: Default::default() }
 }
 
 /// The wire with object ids dropped (the two sides number them apart) and
