@@ -701,10 +701,11 @@ owners = Text.sort(List.distinct(map(open, (t) => t.Assignee ?? "Unassigned")))
 
 `List.take(list, count)` → a list, the first `count` members. 0 or below is `[]`; past the list is the whole list.
 
-These work on any member type and answer a list of what they are given. A list that comes back in no order, such as a walk with no `ORDER BY`, has no first members: `List.take`, `drop`, `rest`, `reverse`, `split`, `zip`, `strictZip`, `unzip`, `transpose`, `interleave`, `intersperse`, `window`, `windowBy2`, `sizedChunk`, `keyFind`, `keyPop` and `keySet` refuse it. Order the walk, or sort the list first. A count, a size or a place is a whole number.
+These work on any member type, records included, and answer a list of what they are given: the three largest deals are deals, so you can read their fields, link them and write to them. A list that comes back in no order, such as a walk with no `ORDER BY`, has no first members: `List.take`, `drop`, `rest`, `reverse`, `split`, `zip`, `strictZip`, `unzip`, `transpose`, `interleave`, `intersperse`, `window`, `windowBy2`, `sizedChunk`, `keyFind`, `keyPop` and `keySet` refuse it. Order the walk, or sort the list first. A count, a size or a place is a whole number.
 
 ```
-top3 = List.take(Number.sort(amounts, { order: "desc" }), 3)
+deals = crm-[d:Deals ORDER BY d.Amount DESC]->
+top3  = List.take(deals, 3)
 ```
 
 ### List.drop
@@ -785,7 +786,7 @@ named = List.zip(owners, amounts)
 
 ### List.keyFind
 
-`List.keyFind(pairs, key)` → the value of the first pair whose first member is `key` (equal as `==` compares), or absent.
+`List.keyFind(pairs, key)` → the value of the first pair whose first member is `key` (equal as `==` compares), or absent. The four `key` functions compare keys with `==`, so a key is a plain value (text, a number, a boolean or a date); a value may be a record.
 
 ```
 rate = List.keyFind([["EUR", 1.1], ["GBP", 1.3]], "GBP") ?? 1
