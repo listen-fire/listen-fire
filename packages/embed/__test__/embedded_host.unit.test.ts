@@ -246,6 +246,27 @@ listen to book-[:Note]-> fire listed
     expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: 'd,c 24 1 1' }]);
   });
 
+  it("runs the text built ins modelled on Gleam's, counting a flag and an accent written as two code points as one character each", async () => {
+    const { host, notes, written } = setup();
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+    const source = `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function texted(note: <book-[:Note]->>) {
+  cafe = "Café"
+  write book-[:Note]-> { Title: "\${Text.length("🇩🇪")} \${Text.length(cafe)} \${Text.reverse(cafe)} \${Text.padStart("🇩🇪", 3, "-")} \${Text.slice(cafe, -1)} \${Text.endsWith(cafe, "e") ? "cut" : "whole"} \${"a" < "b" ? "before" : "after"}" }
+}
+
+listen to book-[:Note]-> fire texted
+`;
+    expect(await host.save('acme', { name: 'texted', source })).toEqual({ saved: true, listens: 1 });
+    const [fired] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] })).runs;
+    expect(fired?.outcome).toMatchObject({ ok: true });
+    expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '1 4 éfaC --🇩🇪 é whole before' }]);
+  });
+
   it('parks a run that sleeps, and the tick past its wake steps it on to its write', async () => {
     let now = new Date('2026-10-27T09:00:00.000Z');
     const { host, notes, written } = setup({ now: () => now });
