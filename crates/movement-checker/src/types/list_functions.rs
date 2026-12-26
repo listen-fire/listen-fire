@@ -44,6 +44,18 @@ pub fn whole_number_arg(function: &str) -> Option<usize> {
     }
 }
 
+/// The values `function` compares with `==`, which takes plain values as
+/// `List.distinct` does: a `key*` function's key and the key of each pair it
+/// is given. Each is the type of what is compared, beside what it is.
+pub fn compared_with_eq(function: &str, args: &[Option<Ty>]) -> Vec<(Ty, &'static str)> {
+    if !matches!(function, "list.key_find" | "list.key_filter" | "list.key_pop" | "list.key_set") {
+        return Vec::new();
+    }
+    let given = |i: usize| args.get(i).and_then(Option::as_ref);
+    let pair_key = given(0).and_then(collection_element_of).and_then(|pair| pair_slots(&pair)).and_then(|(key, _)| key);
+    [given(1).cloned().map(|key| (key, "the key")), pair_key.map(|key| (key, "the key of a pair"))].into_iter().flatten().collect()
+}
+
 /// What a list function answers, from the types of its arguments; `None`
 /// where it is not one of them, or what it is given cannot be read.
 pub fn answer_type(function: &str, args: &[Option<Ty>]) -> Option<Option<Ty>> {

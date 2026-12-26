@@ -98,6 +98,12 @@ pub fn check_call_operands(typing: &mut Typing, call: &Expression, function: &st
 /// (`checkStdlibLiteralArgs`, `checkStdlibRecordArg`, `checkStdlibWholeValueArg`).
 pub fn check_stdlib_args(typing: &mut Typing, function: &str, args: &[Expression], operands: &[Option<Ty>]) {
     check_stdlib_literal_args(typing, function, args);
+    let call = movement_parser::surface::phrase::spell_code(&function.to_ascii_uppercase());
+    for (compared, what) in crate::types::list_functions::compared_with_eq(function, operands) {
+        if crate::families::values::require_transparent(typing, Some(&compared), &format!("{what} {call} compares with `==`, which compares plain values")) {
+            break;
+        }
+    }
     if let Some(spec) = stdlib_function_by_id(function) {
         crate::families::records::check_stdlib_record_arg(typing, spec, args, operands);
         crate::families::records::check_stdlib_whole_value_arg(typing, spec, operands);
@@ -131,9 +137,10 @@ fn check_builtin_args(typing: &mut Typing, builtin: &Builtin, args: &[Option<Ty>
             continue;
         }
         // A dict is read for its keys and values, whose shapes it carries: it
-        // is checked as a dict, not as one plain value.
+        // is checked as a dict, not as one plain value. A list whose members
+        // are never read is checked as a list, whatever its members are.
         let read_whole = reads_as_value(param.ty);
-        if !read_whole && param.ty != ParamType::Dict {
+        if !read_whole && !matches!(param.ty, ParamType::Dict | ParamType::AnyList) {
             continue;
         }
         if let Some(expr) = exprs.get(index)
