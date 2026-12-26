@@ -34,14 +34,14 @@ const NUMBERS = `${HEADER}function numbers(run: <manual-[:Invocations]->>) {
     modulo: Number.modulo(-3, 2),
     moduloOfFraction: Number.modulo(5.5, -2),
     moduloByZero: Number.modulo(5, 0),
-    truncate: Number.truncate(-1.5),
-    squareRoot: Number.squareRoot(16),
-    squareRootBelowZero: Number.squareRoot(-4),
-    exponential: Number.exponential(0),
-    exponentialPastLargest: Number.exponential(1000),
-    logarithm: Number.logarithm(1),
-    logarithmOfZero: Number.logarithm(0),
-    logarithmBelowZero: Number.logarithm(-1),
+    trunc: Number.trunc(-1.5),
+    sqrt: Number.sqrt(16),
+    sqrtBelowZero: Number.sqrt(-4),
+    exp: Number.exp(0),
+    expPastLargest: Number.exp(1000),
+    log: Number.log(1),
+    logOfZero: Number.log(0),
+    logBelowZero: Number.log(-1),
     product: Number.product(amounts),
     productOfNone: Number.product([]),
     looselyEquals: close,
@@ -81,14 +81,14 @@ const ANSWERS = {
   modulo: 1,
   moduloOfFraction: -0.5,
   moduloByZero: null,
-  truncate: -1,
-  squareRoot: 4,
-  squareRootBelowZero: null,
-  exponential: 1,
-  exponentialPastLargest: null,
-  logarithm: 0,
-  logarithmOfZero: null,
-  logarithmBelowZero: null,
+  trunc: -1,
+  sqrt: 4,
+  sqrtBelowZero: null,
+  exp: 1,
+  expPastLargest: null,
+  log: 0,
+  logOfZero: null,
+  logBelowZero: null,
   product: 30,
   productOfNone: 1,
   looselyEquals: true,
@@ -150,8 +150,9 @@ const WRONG = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {
   b = 2 ** 8
   c = Number.max([1, 2])
   d = Number.largest(1, 2)
-  e = Number.square_root(16)
+  e = Number.squareRoot(4)
   f = pow(2, 8)
+  g = Number.square_root(16)
   return a
 }
 
@@ -168,8 +169,9 @@ test('another language spelling of a number built in is refused with the built i
   said(5, 'MOV_EXPR_PARSE', 'there is no `**` operator — raise a number to a power with `Number.power(base, exponent)`');
   said(6, 'MOV_EXPR_PARSE', 'Number.max(a, b) takes 2 arguments, got 1 — the largest of a list is `Number.largest(list)`');
   said(7, 'MOV_EXPR_PARSE', 'Number.largest(list) takes 1 argument, got 2 — the larger of two numbers is `Number.max(a, b)`');
-  said(8, 'MOV_V5_UNKNOWN_MEMBER', '`Number` has no member `square_root` — did you mean `Number.squareRoot`?');
+  said(8, 'MOV_V5_UNKNOWN_MEMBER', "`Number` has no member `squareRoot` — take a number's square root with `Number.sqrt(x)`");
   said(9, 'MOV_FUNCTION_UNKNOWN', "Unknown function 'pow' — raise a number to a power with `Number.power(base, exponent)`");
+  said(10, 'MOV_V5_UNKNOWN_MEMBER', "`Number` has no member `square_root` — take a number's square root with `Number.sqrt(x)`");
 });
 
 const MATH = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {

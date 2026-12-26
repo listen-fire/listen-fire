@@ -52,10 +52,10 @@ const TYPED: [(&str, &str); 18] = [
     ("Number.max(n, 2)", "number"),
     ("Number.min(n, 2)", "number"),
     ("Number.modulo(n, 2)", "number | null"),
-    ("Number.truncate(n)", "number"),
-    ("Number.squareRoot(n)", "number | null"),
-    ("Number.exponential(n)", "number | null"),
-    ("Number.logarithm(n)", "number | null"),
+    ("Number.trunc(n)", "number"),
+    ("Number.sqrt(n)", "number | null"),
+    ("Number.exp(n)", "number | null"),
+    ("Number.log(n)", "number | null"),
     ("Number.product(xs)", "number"),
     ("Number.looselyEquals(n, 1, 0.1)", "boolean"),
     ("Number.toBaseText(n, 16)", "text | null"),
@@ -85,7 +85,7 @@ fn an_answer_that_may_be_absent_must_be_handled_before_arithmetic() {
 
 #[test]
 fn a_number_that_may_be_absent_is_refused_as_number_abs_refuses_it() {
-    for call in ["Number.power(maybe, 2)", "Number.max(maybe, 2)", "Number.truncate(maybe)", "Number.looselyEquals(maybe, 1, 0.1)", "Number.bitwiseNot(maybe)"] {
+    for call in ["Number.power(maybe, 2)", "Number.max(maybe, 2)", "Number.trunc(maybe)", "Number.looselyEquals(maybe, 1, 0.1)", "Number.bitwiseNot(maybe)"] {
         assert_eq!(codes(&format!("  v = {call}")), vec!["MOV_ABSENT_REQUIRED"], "{call}");
     }
 }
@@ -117,7 +117,9 @@ fn a_bare_word_of_another_language_names_the_built_in() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("Unknown function 'pow' — raise a number to a power with `Number.power(base, exponent)` — "), "{said:?}");
     let said = messages("  v = squareRoot(n)");
-    assert!(said[0].starts_with("Unknown function 'squareRoot' — did you mean `Number.squareRoot`? — "), "{said:?}");
+    assert!(said[0].starts_with("Unknown function 'squareRoot' — take a number's square root with `Number.sqrt(x)` — "), "{said:?}");
+    let said = messages("  v = Number.squareRoot(4)");
+    assert!(said[0].contains("take a number's square root with `Number.sqrt(x)`"), "{said:?}");
 }
 
 #[test]

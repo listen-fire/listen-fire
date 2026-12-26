@@ -72,19 +72,19 @@ pub fn modulo(a: &Js, b: &Js) -> Js {
     })
 }
 
-pub fn truncate(x: &Js) -> Js {
+pub fn trunc(x: &Js) -> Js {
     one(x, |x| finite(x.trunc()))
 }
 
-pub fn square_root(x: &Js) -> Js {
+pub fn sqrt(x: &Js) -> Js {
     one(x, |x| if x < 0.0 { Js::Null } else { finite(x.sqrt()) })
 }
 
-pub fn exponential(x: &Js) -> Js {
+pub fn exp(x: &Js) -> Js {
     one(x, |x| finite(x.exp()))
 }
 
-pub fn logarithm(x: &Js) -> Js {
+pub fn log(x: &Js) -> Js {
     one(x, |x| if x <= 0.0 { Js::Null } else { finite(x.ln()) })
 }
 
@@ -273,17 +273,17 @@ mod tests {
     }
 
     #[test]
-    fn truncate_drops_the_fraction_towards_zero() {
-        numbers("number.truncate", &[(&[-1.5], Some(-1.0)), (&[2.9], Some(2.0)), (&[7.0], Some(7.0))]);
+    fn trunc_drops_the_fraction_towards_zero() {
+        numbers("number.trunc", &[(&[-1.5], Some(-1.0)), (&[2.9], Some(2.0)), (&[7.0], Some(7.0))]);
     }
 
     #[test]
-    fn square_root_exponential_and_logarithm_are_absent_outside_their_domain() {
-        numbers("number.square_root", &[(&[16.0], Some(4.0)), (&[0.0], Some(0.0)), (&[-4.0], None)]);
-        numbers("number.exponential", &[(&[0.0], Some(1.0)), (&[1000.0], None)]);
-        numbers("number.logarithm", &[(&[1.0], Some(0.0)), (&[0.0], None), (&[-1.0], None)]);
-        same(call("number.exponential", &[n(1.0)]), n(std::f64::consts::E), "e");
-        same(call("number.logarithm", &[n(std::f64::consts::E)]), n(1.0), "ln e");
+    fn sqrt_exp_and_log_are_absent_outside_their_domain() {
+        numbers("number.sqrt", &[(&[16.0], Some(4.0)), (&[0.0], Some(0.0)), (&[-4.0], None)]);
+        numbers("number.exp", &[(&[0.0], Some(1.0)), (&[1000.0], None)]);
+        numbers("number.log", &[(&[1.0], Some(0.0)), (&[0.0], None), (&[-1.0], None)]);
+        same(call("number.exp", &[n(1.0)]), n(std::f64::consts::E), "e");
+        same(call("number.log", &[n(std::f64::consts::E)]), n(1.0), "ln e");
     }
 
     #[test]
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn an_absent_argument_answers_absent() {
-        for (id, arity) in [("number.power", 2), ("number.modulo", 2), ("number.square_root", 1), ("number.to_base_text", 2), ("number.bitwise_and", 2), ("number.bitwise_not", 1)] {
+        for (id, arity) in [("number.power", 2), ("number.modulo", 2), ("number.sqrt", 1), ("number.to_base_text", 2), ("number.bitwise_and", 2), ("number.bitwise_not", 1)] {
             let mut args = vec![n(2.0); arity];
             args[0] = Js::Null;
             same(call(id, &args), Js::Null, id);

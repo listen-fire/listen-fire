@@ -214,7 +214,7 @@ import { north } from credentials
 book = connect notes using north
 
 function powered(note: <book-[:Note]->>) {
-  write book-[:Note]-> { Title: "\${Number.power(2, 10) ?? 0} \${Number.toBaseText(255, 16) ?? ""} \${Number.squareRoot(-4) ?? -1}" }
+  write book-[:Note]-> { Title: "\${Number.power(2, 10) ?? 0} \${Number.toBaseText(255, 16) ?? ""} \${Number.sqrt(-4) ?? -1}" }
 }
 
 listen to book-[:Note]-> fire powered

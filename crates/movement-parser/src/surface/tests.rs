@@ -273,10 +273,10 @@ fn namespaces() {
         ("Number.max(a, b)", "NUMBER.MAX(a, b)"),
         ("Number.min(a, b)", "NUMBER.MIN(a, b)"),
         ("Number.modulo(a, b)", "NUMBER.MODULO(a, b)"),
-        ("Number.truncate(n)", "NUMBER.TRUNCATE(n)"),
-        ("Number.squareRoot(n)", "NUMBER.SQUARE_ROOT(n)"),
-        ("Number.exponential(n)", "NUMBER.EXPONENTIAL(n)"),
-        ("Number.logarithm(n)", "NUMBER.LOGARITHM(n)"),
+        ("Number.trunc(n)", "NUMBER.TRUNC(n)"),
+        ("Number.sqrt(n)", "NUMBER.SQRT(n)"),
+        ("Number.exp(n)", "NUMBER.EXP(n)"),
+        ("Number.log(n)", "NUMBER.LOG(n)"),
         ("Number.product(xs)", "NUMBER.PRODUCT(xs)"),
         ("Number.looselyEquals(a, b, t)", "NUMBER.LOOSELY_EQUALS(a, b, t)"),
         ("Number.toBaseText(n, 16)", "NUMBER.TO_BASE_TEXT(n, 16)"),
@@ -492,17 +492,17 @@ fn a_member_spelled_as_another_language_names_the_built_in() {
         ("`Number` has no member `pow` — raise a number to a power with `Number.power(base, exponent)`".into(), Some("Number.power(2, 8)".into()))
     );
     assert_eq!(
-        named("Number.sqrt(n)"),
-        ("`Number` has no member `sqrt` — take a number's square root with `Number.squareRoot(x)`".into(), Some("Number.squareRoot(n)".into()))
+        named("Number.squareRoot(n)"),
+        ("`Number` has no member `squareRoot` — take a number's square root with `Number.sqrt(x)`".into(), Some("Number.sqrt(n)".into()))
     );
     assert_eq!(
         named("Number.square_root(n)"),
-        ("`Number` has no member `square_root` — did you mean `Number.squareRoot`?".into(), Some("Number.squareRoot(n)".into()))
+        ("`Number` has no member `square_root` — take a number's square root with `Number.sqrt(x)`".into(), Some("Number.sqrt(n)".into()))
     );
     // Another namespace's member of the same name.
     assert_eq!(named("Text.power(2, 8)"), ("`Text` has no member `power` — did you mean `Number.power`?".into(), Some("Number.power(2, 8)".into())));
     // Arguments that do not carry over (Python's `math.log(x, base)`) get no edit.
-    assert_eq!(named("Number.log(x, 10)").1, None);
+    assert_eq!(named("Number.logarithm(x, 10)").1, None);
 }
 
 /// The words of another language, the namespaces of Gleam and `Math`, and
@@ -512,8 +512,12 @@ fn the_wrong_spellings_table_answers_each_word() {
     use super::table::{meant, meant_by_operator};
     let hint = |written: &str| meant(written).map(|m| m.hint());
     assert_eq!(hint("Math.max").as_deref(), Some("take the larger of two numbers with `Number.max(a, b)`, or the largest of a list with `Number.largest(list)`"));
-    assert_eq!(hint("math.sqrt").as_deref(), Some("take a number's square root with `Number.squareRoot(x)`"));
-    assert_eq!(hint("float.square_root").as_deref(), Some("did you mean `Number.squareRoot`?"));
+    assert_eq!(hint("math.sqrt").as_deref(), Some("take a number's square root with `Number.sqrt(x)`"));
+    assert_eq!(hint("float.square_root").as_deref(), Some("take a number's square root with `Number.sqrt(x)`"));
+    // The names the first version of the plan built before JavaScript's took over.
+    assert_eq!(hint("Number.exponential").as_deref(), Some("raise e to a power with `Number.exp(x)`"));
+    assert_eq!(hint("Number.logarithm").as_deref(), Some("take a number's natural logarithm with `Number.log(x)`"));
+    assert_eq!(hint("Number.truncate").as_deref(), Some("drop a number's fraction with `Number.trunc(x)`"));
     assert_eq!(hint("int.to_base_string").as_deref(), Some("did you mean `Number.toBaseText`?"));
     assert_eq!(hint("int.bitwise_and").as_deref(), Some("did you mean `Number.bitwiseAnd`?"));
     assert_eq!(hint("pow").as_deref(), Some("raise a number to a power with `Number.power(base, exponent)`"));
@@ -542,7 +546,8 @@ fn a_wrong_spelling_of_a_list_built_in_is_answered_with_the_one_it_means() {
     assert_eq!(hint("List.strict_zip").as_deref(), Some("did you mean `List.strictZip`?"));
     assert_eq!(hint("List.tail").as_deref(), Some("drop the first member of a list with `List.rest(list)`"));
     assert_eq!(hint("tail").as_deref(), Some("drop the first member of a list with `List.rest(list)`"));
-    assert_eq!(hint("List.flat").as_deref(), Some("join the lists of a list into one with `List.flatten(lists)`"));
+    assert_eq!(hint("List.flatten").as_deref(), Some("join the lists of a list into one with `List.flat(lists)`"));
+    assert_eq!(hint("flat").as_deref(), Some("join the lists of a list into one with `List.flat(lists)`"));
     assert_eq!(hint("List.reversed").as_deref(), Some("turn a list around with `List.reverse(list)`"));
     assert_eq!(hint("list.skip").as_deref(), Some("leave out the first members of a list with `List.drop(list, count)`"));
     assert_eq!(hint("List.limit").as_deref(), Some("keep the first members of a list with `List.take(list, count)`"));

@@ -773,10 +773,10 @@ pub const SPELLINGS: &[Spelling] = &[
     row("NUMBER.MAX", "Number.max", Same),
     row("NUMBER.MIN", "Number.min", Same),
     row("NUMBER.MODULO", "Number.modulo", Same),
-    row("NUMBER.TRUNCATE", "Number.truncate", Same),
-    row("NUMBER.SQUARE_ROOT", "Number.squareRoot", Same),
-    row("NUMBER.EXPONENTIAL", "Number.exponential", Same),
-    row("NUMBER.LOGARITHM", "Number.logarithm", Same),
+    row("NUMBER.TRUNC", "Number.trunc", Same),
+    row("NUMBER.SQRT", "Number.sqrt", Same),
+    row("NUMBER.EXP", "Number.exp", Same),
+    row("NUMBER.LOG", "Number.log", Same),
     row("NUMBER.PRODUCT", "Number.product", Same),
     row("NUMBER.LOOSELY_EQUALS", "Number.looselyEquals", Same),
     row("NUMBER.TO_BASE_TEXT", "Number.toBaseText", Same),
@@ -844,7 +844,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("LIST.COMBINATIONS", "List.combinations", Same),
     row("LIST.COMBINATION_PAIRS", "List.combinationPairs", Same),
     row("LIST.PERMUTATIONS", "List.permutations", Same),
-    row("LIST.FLATTEN", "List.flatten", Same),
+    row("LIST.FLAT", "List.flat", Same),
     row("LIST.KEY_FIND", "List.keyFind", Same),
     row("LIST.KEY_FILTER", "List.keyFilter", Same),
     row("LIST.KEY_POP", "List.keyPop", Same),
@@ -930,10 +930,10 @@ const fn offered(current: &'static str, does: &'static str) -> Offered {
 
 pub const OFFERED: &[Offered] = &[
     offered("Number.power", "raise a number to a power"),
-    offered("Number.squareRoot", "take a number's square root"),
-    offered("Number.exponential", "raise e to a power"),
-    offered("Number.logarithm", "take a number's natural logarithm"),
-    offered("Number.truncate", "drop a number's fraction"),
+    offered("Number.sqrt", "take a number's square root"),
+    offered("Number.exp", "raise e to a power"),
+    offered("Number.log", "take a number's natural logarithm"),
+    offered("Number.trunc", "drop a number's fraction"),
     offered("Number.modulo", "take a remainder with the divisor's sign"),
     // The owner's ruling (2026-12-26): each form names the other.
     Offered { current: "Number.max", does: "take the larger of two numbers", also: Some("the largest of a list with `Number.largest(list)`") },
@@ -954,18 +954,23 @@ pub const OFFERED: &[Offered] = &[
     offered("List.sizedChunk", "cut a list into pieces of a size"),
     offered("List.intersperse", "put a value between the members of a list"),
     offered("List.repeat", "build a list of one value repeated"),
-    offered("List.flatten", "join the lists of a list into one"),
+    offered("List.flat", "join the lists of a list into one"),
 ];
 
 /// A word another language writes for a built-in, matched in any letter
 /// case, and the built-in (`OFFERED`) it means.
 pub const OTHER_WORDS: &[(&str, &str)] = &[
     ("pow", "Number.power"),
-    ("sqrt", "Number.squareRoot"),
-    ("exp", "Number.exponential"),
-    ("log", "Number.logarithm"),
-    ("ln", "Number.logarithm"),
-    ("trunc", "Number.truncate"),
+    ("sqrt", "Number.sqrt"),
+    ("squareRoot", "Number.sqrt"),
+    ("square_root", "Number.sqrt"),
+    ("exp", "Number.exp"),
+    ("exponential", "Number.exp"),
+    ("log", "Number.log"),
+    ("ln", "Number.log"),
+    ("logarithm", "Number.log"),
+    ("trunc", "Number.trunc"),
+    ("truncate", "Number.trunc"),
     ("mod", "Number.modulo"),
     ("max", "Number.max"),
     ("min", "Number.min"),
@@ -984,7 +989,8 @@ pub const OTHER_WORDS: &[(&str, &str)] = &[
     ("batched", "List.sizedChunk"),
     ("interpose", "List.intersperse"),
     ("replicate", "List.repeat"),
-    ("flat", "List.flatten"),
+    ("flat", "List.flat"),
+    ("flatten", "List.flat"),
 ];
 
 /// A namespace of another language (Gleam's modules, JavaScript's `Math`),
@@ -1041,7 +1047,7 @@ impl Meant {
     }
 
     /// What a message says after a dash: "raise a number to a power with
-    /// `Number.power(base, exponent)`", or "did you mean `Number.squareRoot`?"
+    /// `Number.power(base, exponent)`", or "did you mean `Number.sqrt`?"
     /// for the same name written another way.
     pub fn hint(&self) -> String {
         match self.offered {

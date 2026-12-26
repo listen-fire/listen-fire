@@ -211,20 +211,20 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 `,
     },
     {
-      construct: 'the number functions from Gleam: Number.power/max/min/modulo/truncate/squareRoot/exponential/logarithm/product/looselyEquals/toBaseText/baseParse and the bitwise functions',
+      construct: 'the number functions from Gleam: Number.power/max/min/modulo/trunc/sqrt/exp/log/product/looselyEquals/toBaseText/baseParse and the bitwise functions',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
-  n     = Number.truncate(Number.parse(m.Subject) ?? 0)
+  n     = Number.trunc(Number.parse(m.Subject) ?? 0)
   size  = Number.max(Number.min(n, 1000), 1)
   bits  = Number.bitwiseOr(Number.bitwiseAnd(size, 255) ?? 0, Number.bitwiseShiftLeft(1, 8) ?? 0) ?? 0
   code  = Number.toBaseText(Number.bitwiseExclusiveOr(bits, Number.bitwiseNot(0) ?? 0) ?? 0, 16) ?? ""
   back  = Number.baseParse(code, 16) ?? Number.bitwiseShiftRight(bits, 1) ?? 0
   grown = (Number.power(1.05, size) ?? 0) * Number.product([size, 2]) + (Number.modulo(back, 7) ?? 0)
-  curve = (Number.squareRoot(grown) ?? 0) + (Number.logarithm(grown) ?? 0) + (Number.exponential(1) ?? 0)
+  curve = (Number.sqrt(grown) ?? 0) + (Number.log(grown) ?? 0) + (Number.exp(1) ?? 0)
   write crm-[:Companies]-> {
     unique by (\`Name\`)
     Name:        Number.looselyEquals(curve, grown, 0.5) ? "even \${code}" : "curved \${code}"
@@ -234,7 +234,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 `,
     },
     {
-      construct: 'the list functions from Gleam that never look inside a member: List.take/drop/rest/reverse/split/zip/strictZip/unzip/transpose/interleave/intersperse/window/windowBy2/sizedChunk/repeat/combinations/combinationPairs/permutations/flatten/keyFind/keyFilter/keyPop/keySet',
+      construct: 'the list functions from Gleam that never look inside a member: List.take/drop/rest/reverse/split/zip/strictZip/unzip/transpose/interleave/intersperse/window/windowBy2/sizedChunk/repeat/combinations/combinationPairs/permutations/flat/keyFind/keyFilter/keyPop/keySet',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/resend\` using mail
@@ -255,7 +255,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
   weight = count(List.keyFilter(tags, "a"))
   popped = List.keyPop(tags, "a") ?? [0, []]
   left   = count(popped[1])
-  pieces = List.flatten([List.interleave([words, firsts]), List.repeat("x", 2), List.rest(words) ?? [], List.combinationPairs(words)[0] ?? []])
+  pieces = List.flat([List.interleave([words, firsts]), List.repeat("x", 2), List.rest(words) ?? [], List.combinationPairs(words)[0] ?? []])
   write crm-[:Companies]-> {
     unique by (\`Name\`)
     Name:        "\${Text.join(pieces, ",")} \${found}"

@@ -66,7 +66,7 @@ const LISTS = `${HEADER}function lists(run: <manual-[:Invocations]->>) {
     combinationPairsOfOne: List.combinationPairs([1]),
     permutations: List.permutations([1, 2, 3]),
     permutationsOfNone: List.permutations([]),
-    flatten: List.flatten([[1, 2], [3], []]),
+    flat: List.flat([[1, 2], [3], []]),
     keyFind: List.keyFind(pairs, "b"),
     keyFindOfNone: List.keyFind(pairs, "z"),
     keyFilter: List.keyFilter(pairs, "a"),
@@ -122,7 +122,7 @@ const ANSWERS = {
   combinationPairsOfOne: [],
   permutations: [[1, 2, 3], [1, 3, 2], [2, 1, 3], [2, 3, 1], [3, 1, 2], [3, 2, 1]],
   permutationsOfNone: [[]],
-  flatten: [1, 2, 3],
+  flat: [1, 2, 3],
   keyFind: 2,
   keyFindOfNone: null,
   keyFilter: [1, 3],
@@ -216,7 +216,7 @@ const UNORDERED = `${HEADER}function unordered(run: <manual-[:Invocations]->>) {
   a = List.take(names, 2)
   b = List.reverse(names)
   c = List.window(names, 2)
-  d = List.flatten([names])
+  d = List.flat([names])
   e = List.combinations(names, 2)
   f = List.repeat(names, 2)
   deals = crm-[x:Deals]->
@@ -249,7 +249,7 @@ const WRONG = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {
   a = Text.take(xs, 2)
   b = take(xs, 2)
   c = List.tail(xs)
-  d = List.flat(xs)
+  d = List.flatten(xs)
   e = List.reversed(xs)
   f = List.key_find([["a", 1]], "a")
   g = List.sized_chunk(xs, 2)
@@ -268,7 +268,7 @@ test('another language spelling of a list built in is refused with the built in 
   said(5, 'MOV_V5_UNKNOWN_MEMBER', '`Text` has no member `take` — did you mean `List.take`?');
   said(6, 'MOV_FUNCTION_UNKNOWN', "Unknown function 'take' — did you mean `List.take`?");
   said(7, 'MOV_V5_UNKNOWN_MEMBER', '`List` has no member `tail` — drop the first member of a list with `List.rest(list)`');
-  said(8, 'MOV_V5_UNKNOWN_MEMBER', '`List` has no member `flat` — join the lists of a list into one with `List.flatten(lists)`');
+  said(8, 'MOV_V5_UNKNOWN_MEMBER', '`List` has no member `flatten` — join the lists of a list into one with `List.flat(lists)`');
   said(9, 'MOV_V5_UNKNOWN_MEMBER', '`List` has no member `reversed` — turn a list around with `List.reverse(list)`');
   said(10, 'MOV_V5_UNKNOWN_MEMBER', '`List` has no member `key_find` — did you mean `List.keyFind`?');
   said(11, 'MOV_V5_UNKNOWN_MEMBER', '`List` has no member `sized_chunk` — did you mean `List.sizedChunk`?');

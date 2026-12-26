@@ -384,25 +384,25 @@ fee = Number.max(amount * 0.02, 5)
 grown = (Number.power(1.05, years) ?? 0) * amount
 ```
 
-### Number.squareRoot
+### Number.sqrt
 
-`Number.squareRoot(x)` → `number | absent`; absent below 0.
+`Number.sqrt(x)` → `number | absent`; absent below 0.
 
-### Number.exponential
+### Number.exp
 
-`Number.exponential(x)` → `number | absent`, e raised to `x`; absent past the largest number.
+`Number.exp(x)` → `number | absent`, e raised to `x`; absent past the largest number.
 
-### Number.logarithm
+### Number.log
 
-`Number.logarithm(x)` → `number | absent`, the natural logarithm; absent for 0 or below.
+`Number.log(x)` → `number | absent`, the natural logarithm; absent for 0 or below.
 
 ### Number.modulo
 
 `Number.modulo(a, b)` → `number | absent`, the remainder with the sign of `b`: `Number.modulo(-3, 2)` is 1, where `-3 % 2` is -1. Absent when `b` is 0.
 
-### Number.truncate
+### Number.trunc
 
-`Number.truncate(x)` → `number`, the fraction dropped towards 0: `Number.truncate(-1.5)` is -1.
+`Number.trunc(x)` → `number`, the fraction dropped towards 0: `Number.trunc(-1.5)` is -1.
 
 ### Number.product
 
@@ -780,9 +780,9 @@ named = List.zip(owners, amounts)
 
 `List.permutations(list)` → every order the members can come in; `[]` is `[[]]`. `List.permutations`, `List.combinations` and `List.repeat` fail the run, before building, when the answer would hold more members than one list may (`maxCollectionItems`, 1,000,000 unless the host sets it).
 
-### List.flatten
+### List.flat
 
-`List.flatten(lists)` → one list, one level deep; an absent member is skipped.
+`List.flat(lists)` → one list, one level deep; an absent member is skipped.
 
 ### List.keyFind
 

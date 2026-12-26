@@ -30,7 +30,7 @@ pub fn answer_order_of(function: &str) -> Option<&'static [usize]> {
         "list.repeat" => Some(&[]),
         "list.zip" | "list.strict_zip" => Some(&[0, 1]),
         "list.take" | "list.drop" | "list.rest" | "list.reverse" | "list.split" | "list.unzip" | "list.transpose" | "list.interleave" | "list.intersperse" | "list.window" | "list.window_by2"
-        | "list.sized_chunk" | "list.combinations" | "list.combination_pairs" | "list.permutations" | "list.flatten" | "list.key_filter" | "list.key_pop" | "list.key_set" => Some(&[0]),
+        | "list.sized_chunk" | "list.combinations" | "list.combination_pairs" | "list.permutations" | "list.flat" | "list.key_filter" | "list.key_pop" | "list.key_set" => Some(&[0]),
         _ => None,
     }
 }
@@ -81,7 +81,7 @@ pub fn answer_type(function: &str, args: &[Option<Ty>]) -> Option<Option<Ty>> {
             Some(pair(list_of(a?, order(0)), list_of(b?, order(0))))
         }
         "list.transpose" => collection_element_of(&members(0)?).map(|of| list_of(list_of(of, order(0)), order(0))),
-        "list.interleave" | "list.flatten" => collection_element_of(&members(0)?).map(|of| list_of(of, order(0))),
+        "list.interleave" | "list.flat" => collection_element_of(&members(0)?).map(|of| list_of(of, order(0))),
         "list.intersperse" => {
             let of = members(0)?;
             let of = match given(1) {

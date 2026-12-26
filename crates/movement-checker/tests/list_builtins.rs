@@ -67,7 +67,7 @@ const TYPED: [(&str, &str); 23] = [
     ("List.combinations(ys, 2)", "text[][]"),
     ("List.combinationPairs(xs)", "[number, number][]"),
     ("List.permutations(xs)", "number[][]"),
-    ("List.flatten(xss)", "number[]"),
+    ("List.flat(xss)", "number[]"),
     ("List.keyFind(pairs, \"a\")", "number | null"),
     ("List.keyFilter(pairs, \"a\")", "number[]"),
     ("List.keyPop(pairs, \"a\")", "[number, [text, number][]] | null"),
@@ -137,7 +137,7 @@ fn the_refusal_names_the_two_forms_that_work() {
 #[test]
 fn a_function_that_takes_any_list_does_not_read_its_order() {
     for call in [
-        "List.flatten([Dict.keys(by)])",
+        "List.flat([Dict.keys(by)])",
         "List.combinations(Dict.keys(by), 2)",
         "List.combinationPairs(Dict.keys(by))",
         "List.permutations(Dict.keys(by))",
@@ -217,7 +217,7 @@ const OVER_DEALS: [(&str, &str); 19] = [
     ("List.combinations(ds, 2)", "Deal[][]"),
     ("List.combinationPairs(ds)", "[Deal, Deal][]"),
     ("List.permutations(ds)", "Deal[][]"),
-    ("List.flatten([ds, ds])", "Deal[]"),
+    ("List.flat([ds, ds])", "Deal[]"),
 ];
 
 #[test]
@@ -271,7 +271,7 @@ fn a_function_that_compares_keys_refuses_a_record_as_its_key() {
 
 #[test]
 fn a_function_that_keeps_the_order_of_what_it_is_given_stays_in_no_order() {
-    assert_eq!(codes("  v = first(List.flatten(Dict.values(by)))"), vec!["MOV_FOLD_NEEDS_ORDER"]);
+    assert_eq!(codes("  v = first(List.flat(Dict.values(by)))"), vec!["MOV_FOLD_NEEDS_ORDER"]);
     assert_eq!(codes("  v = first(List.keyFilter(Dict.values(by), \"a\"))"), vec!["MOV_FOLD_NEEDS_ORDER"]);
     assert_eq!(codes("  v = first(List.permutations(Dict.keys(by)))"), vec!["MOV_FOLD_NEEDS_ORDER"]);
 }

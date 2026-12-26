@@ -252,10 +252,10 @@ pub fn permutations(list_: &Js, limits: &Limits) -> Result<Js, EvalError> {
     Ok(list(arrange(&items).into_iter().map(list).collect()))
 }
 
-pub fn flatten(lists: &Js) -> Result<Js, EvalError> {
+pub fn flat(lists: &Js) -> Result<Js, EvalError> {
     let mut out = Vec::new();
-    for each in members(lists, "List.flatten")? {
-        out.extend(members(&each, "List.flatten")?);
+    for each in members(lists, "List.flat")? {
+        out.extend(members(&each, "List.flat")?);
     }
     Ok(list(out))
 }
@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(answer("list.reverse", json!([null])), json!([]));
         assert_eq!(answer("list.zip", json!([null, [1]])), json!([]));
         assert_eq!(answer("list.unzip", json!([null])), json!([[], []]));
-        assert_eq!(answer("list.flatten", json!([null])), json!([]));
+        assert_eq!(answer("list.flat", json!([null])), json!([]));
         assert_eq!(answer("list.permutations", json!([null])), json!([[]]));
         assert_eq!(answer("list.key_find", json!([null, "a"])), json!(null));
     }
@@ -522,10 +522,10 @@ mod tests {
     }
 
     #[test]
-    fn flatten_joins_one_level_and_skips_an_absent_member() {
-        assert_eq!(answer("list.flatten", json!([[[1, 2], [3], []]])), json!([1, 2, 3]));
-        assert_eq!(answer("list.flatten", json!([[[1], null, [2]]])), json!([1, 2]));
-        assert_eq!(answer("list.flatten", json!([[[[1]], [[2]]]])), json!([[1], [2]]));
+    fn flat_joins_one_level_and_skips_an_absent_member() {
+        assert_eq!(answer("list.flat", json!([[[1, 2], [3], []]])), json!([1, 2, 3]));
+        assert_eq!(answer("list.flat", json!([[[1], null, [2]]])), json!([1, 2]));
+        assert_eq!(answer("list.flat", json!([[[[1]], [[2]]]])), json!([[1], [2]]));
     }
 
     #[test]
