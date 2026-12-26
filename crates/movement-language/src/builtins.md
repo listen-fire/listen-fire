@@ -494,12 +494,12 @@ fee = Number.max(amount * 0.02, 5)
 
 `Number.min(a, b)` → `number`, the smaller of two numbers. The smallest of a list is `Number.smallest(list)`.
 
-### Number.power
+### Number.pow
 
-`Number.power(base, exponent)` → `number | absent`, the base raised to the exponent. Absent for a negative base with a fractional exponent, for 0 to a negative exponent, and for an answer past the largest number.
+`Number.pow(base, exponent)` → `number | absent`, the base raised to the exponent. Absent for a negative base with a fractional exponent, for 0 to a negative exponent, and for an answer past the largest number.
 
 ```
-grown = (Number.power(1.05, years) ?? 0) * amount
+grown = (Number.pow(1.05, years) ?? 0) * amount
 ```
 
 ### Number.sqrt

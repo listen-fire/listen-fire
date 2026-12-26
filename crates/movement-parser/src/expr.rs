@@ -1928,7 +1928,7 @@ mod tests {
     /// where it stands: the language has no operator for a power or for bits.
     #[test]
     fn an_operator_of_another_language_names_the_built_in() {
-        let power = "raise a number to a power with `Number.power(base, exponent)`";
+        let power = "raise a number to a power with `Number.pow(base, exponent)`";
         assert_eq!(error("2 ** 8"), (format!("there is no `**` operator — {power}"), 2));
         assert_eq!(error("2 ^ 8"), (format!("Unrecognised character '^' — {power}"), 2));
         assert_eq!(error("a & b"), ("Unrecognised character '&' — write AND (not & or &&), or keep the bits two whole numbers share with `Number.bitwiseAnd(a, b)`".into(), 2));

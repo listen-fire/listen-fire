@@ -48,7 +48,7 @@ fn type_of(body: &str, name: &str) -> String {
 
 /// Each call, and the type of its answer.
 const TYPED: [(&str, &str); 18] = [
-    ("Number.power(n, 2)", "number | null"),
+    ("Number.pow(n, 2)", "number | null"),
     ("Number.max(n, 2)", "number"),
     ("Number.min(n, 2)", "number"),
     ("Number.modulo(n, 2)", "number | null"),
@@ -79,20 +79,20 @@ fn each_number_built_in_checks_clean_and_is_typed_as_gleam_answers() {
 
 #[test]
 fn an_answer_that_may_be_absent_must_be_handled_before_arithmetic() {
-    assert_eq!(codes("  v = Number.power(n, 2) + 1"), vec!["MOV_ABSENT_REQUIRED"]);
-    assert_eq!(codes("  v = (Number.power(n, 2) ?? 0) + 1"), Vec::<String>::new());
+    assert_eq!(codes("  v = Number.pow(n, 2) + 1"), vec!["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes("  v = (Number.pow(n, 2) ?? 0) + 1"), Vec::<String>::new());
 }
 
 #[test]
 fn a_number_that_may_be_absent_is_refused_as_number_abs_refuses_it() {
-    for call in ["Number.power(maybe, 2)", "Number.max(maybe, 2)", "Number.trunc(maybe)", "Number.looselyEquals(maybe, 1, 0.1)", "Number.bitwiseNot(maybe)"] {
+    for call in ["Number.pow(maybe, 2)", "Number.max(maybe, 2)", "Number.trunc(maybe)", "Number.looselyEquals(maybe, 1, 0.1)", "Number.bitwiseNot(maybe)"] {
         assert_eq!(codes(&format!("  v = {call}")), vec!["MOV_ABSENT_REQUIRED"], "{call}");
     }
 }
 
 #[test]
 fn a_value_of_another_type_is_refused() {
-    assert_eq!(codes("  v = Number.power(t, 2)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(codes("  v = Number.pow(t, 2)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
     assert_eq!(codes("  v = Number.product(ys)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
     assert_eq!(codes("  v = Number.baseParse(n, 2)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
 }
@@ -115,7 +115,9 @@ fn the_list_form_and_the_two_number_form_name_each_other() {
 fn a_bare_word_of_another_language_names_the_built_in() {
     let said = messages("  v = pow(n, 2)");
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("Unknown function 'pow' — raise a number to a power with `Number.power(base, exponent)` — "), "{said:?}");
+    assert!(said[0].starts_with("Unknown function 'pow' — raise a number to a power with `Number.pow(base, exponent)` — "), "{said:?}");
+    let said = messages("  v = Number.power(n, 2)");
+    assert!(said[0].contains("`Number` has no member `power` — raise a number to a power with `Number.pow(base, exponent)`"), "{said:?}");
     let said = messages("  v = squareRoot(n)");
     assert!(said[0].starts_with("Unknown function 'squareRoot' — take a number's square root with `Number.sqrt(x)` — "), "{said:?}");
     let said = messages("  v = Number.squareRoot(4)");

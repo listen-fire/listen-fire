@@ -107,7 +107,7 @@
         { "name": "TO_PRECISION", "params": ["number", "places"] },
         { "name": "SORT", "params": ["list", "order?"] },
         { "name": "TO_TEXT", "params": ["number"] },
-        { "name": "POWER", "params": ["base", "exponent"] },
+        { "name": "POW", "params": ["base", "exponent"] },
         { "name": "MAX", "params": ["a", "b"] },
         { "name": "MIN", "params": ["a", "b"] },
         { "name": "MODULO", "params": ["a", "b"] },

@@ -45,10 +45,10 @@ fn one(x: &Js, f: impl FnOnce(f64) -> Js) -> Js {
     number(x).map_or(Js::Null, f)
 }
 
-/// `Number.power(base, exponent)`: a negative base to a fractional exponent
+/// `Number.pow(base, exponent)`: a negative base to a fractional exponent
 /// has no real answer, 0 to a negative one and a power past the largest
 /// number no finite one.
-pub fn power(base: &Js, exponent: &Js) -> Js {
+pub fn pow(base: &Js, exponent: &Js) -> Js {
     both(base, exponent, |base, exponent| finite(base.powf(exponent)))
 }
 
@@ -234,9 +234,9 @@ mod tests {
     }
 
     #[test]
-    fn power_is_absent_where_no_finite_real_answer_is() {
+    fn pow_is_absent_where_no_finite_real_answer_is() {
         numbers(
-            "number.power",
+            "number.pow",
             &[
                 (&[2.0, 10.0], Some(1024.0)),
                 (&[2.0, -1.0], Some(0.5)),
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn an_absent_argument_answers_absent() {
-        for (id, arity) in [("number.power", 2), ("number.modulo", 2), ("number.sqrt", 1), ("number.to_base_text", 2), ("number.bitwise_and", 2), ("number.bitwise_not", 1)] {
+        for (id, arity) in [("number.pow", 2), ("number.modulo", 2), ("number.sqrt", 1), ("number.to_base_text", 2), ("number.bitwise_and", 2), ("number.bitwise_not", 1)] {
             let mut args = vec![n(2.0); arity];
             args[0] = Js::Null;
             same(call(id, &args), Js::Null, id);

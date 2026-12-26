@@ -1,9 +1,9 @@
-// The number built ins modelled on Gleam's `int` and `float` (Number.power,
+// The number built ins modelled on Gleam's `int` and `float` (Number.pow,
 // Number.max and the rest), each with its edges, through the real tool: a
 // project over a fake CRM whose `Deals` have a `Name` and an `Amount`
 // (deals_module), `listen-fire check`, `listen-fire run`, and the run's answer
 // read back with `listen-fire runs show`. A spelling of another language
-// (`**`, `Number.pow`, `Math.max`) is answered with the built in's name.
+// (`**`, `Number.power`, `Math.max`) is answered with the built in's name.
 
 import './no_module_process';
 import { test } from 'node:test';
@@ -24,10 +24,10 @@ const NUMBERS = `${HEADER}function numbers(run: <manual-[:Invocations]->>) {
   close = Number.looselyEquals(1, 1.05, 0.1)
   never = Number.looselyEquals(1, 1, -1)
   return {
-    power: Number.power(2, 10),
-    powerOfNegativeFraction: Number.power(-8, 0.5),
-    powerOfZeroToNegative: Number.power(0, -1),
-    powerPastLargest: Number.power(10, 400),
+    pow: Number.pow(2, 10),
+    powOfNegativeFraction: Number.pow(-8, 0.5),
+    powOfZeroToNegative: Number.pow(0, -1),
+    powPastLargest: Number.pow(10, 400),
     max: Number.max(3, 7),
     maxOfProduct: Number.max(Number.product(amounts), 7),
     min: Number.min(3, 7),
@@ -71,10 +71,10 @@ listen to manual-[:Invocations]-> fire numbers
 `;
 
 const ANSWERS = {
-  power: 1024,
-  powerOfNegativeFraction: null,
-  powerOfZeroToNegative: null,
-  powerPastLargest: null,
+  pow: 1024,
+  powOfNegativeFraction: null,
+  powOfZeroToNegative: null,
+  powPastLargest: null,
   max: 7,
   maxOfProduct: 30,
   min: 3,
@@ -146,7 +146,7 @@ test('every number built in checks clean, runs, and answers as Gleam does at its
 });
 
 const WRONG = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {
-  a = Number.pow(2, 8)
+  a = Number.power(2, 8)
   b = 2 ** 8
   c = Number.max([1, 2])
   d = Number.largest(1, 2)
@@ -165,12 +165,12 @@ test('another language spelling of a number built in is refused with the built i
   assert.equal(checked.code, 1, checked.out);
   const said = (line: number, code: string, message: string) =>
     assert.ok(checked.out.includes(`numbers.mvt:${line}:`) && checked.out.includes(`${code} ${message}`), `${line}: ${message}\n${checked.out}`);
-  said(4, 'MOV_V5_UNKNOWN_MEMBER', '`Number` has no member `pow` — raise a number to a power with `Number.power(base, exponent)`');
-  said(5, 'MOV_EXPR_PARSE', 'there is no `**` operator — raise a number to a power with `Number.power(base, exponent)`');
+  said(4, 'MOV_V5_UNKNOWN_MEMBER', '`Number` has no member `power` — raise a number to a power with `Number.pow(base, exponent)`');
+  said(5, 'MOV_EXPR_PARSE', 'there is no `**` operator — raise a number to a power with `Number.pow(base, exponent)`');
   said(6, 'MOV_EXPR_PARSE', 'Number.max(a, b) takes 2 arguments, got 1 — the largest of a list is `Number.largest(list)`');
   said(7, 'MOV_EXPR_PARSE', 'Number.largest(list) takes 1 argument, got 2 — the larger of two numbers is `Number.max(a, b)`');
   said(8, 'MOV_V5_UNKNOWN_MEMBER', "`Number` has no member `squareRoot` — take a number's square root with `Number.sqrt(x)`");
-  said(9, 'MOV_FUNCTION_UNKNOWN', "Unknown function 'pow' — raise a number to a power with `Number.power(base, exponent)`");
+  said(9, 'MOV_FUNCTION_UNKNOWN', "Unknown function 'pow' — raise a number to a power with `Number.pow(base, exponent)`");
   said(10, 'MOV_V5_UNKNOWN_MEMBER', "`Number` has no member `square_root` — take a number's square root with `Number.sqrt(x)`");
 });
 

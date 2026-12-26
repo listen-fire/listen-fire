@@ -138,7 +138,7 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
                 FamilyFunction { name: "TO_PRECISION", id: "number.to_precision", signature: "NUMBER.TO_PRECISION(number, places)", arity: Arity { min: 2, max: 2 } },
                 FamilyFunction { name: "SORT", id: "number.sort", signature: "NUMBER.SORT(list, order?)", arity: Arity { min: 1, max: 2 } },
                 FamilyFunction { name: "TO_TEXT", id: "number.to_text", signature: "NUMBER.TO_TEXT(number)", arity: Arity { min: 1, max: 1 } },
-                FamilyFunction { name: "POWER", id: "number.power", signature: "NUMBER.POWER(base, exponent)", arity: Arity { min: 2, max: 2 } },
+                FamilyFunction { name: "POW", id: "number.pow", signature: "NUMBER.POW(base, exponent)", arity: Arity { min: 2, max: 2 } },
                 FamilyFunction { name: "MAX", id: "number.max", signature: "NUMBER.MAX(a, b)", arity: Arity { min: 2, max: 2 } },
                 FamilyFunction { name: "MIN", id: "number.min", signature: "NUMBER.MIN(a, b)", arity: Arity { min: 2, max: 2 } },
                 FamilyFunction { name: "MODULO", id: "number.modulo", signature: "NUMBER.MODULO(a, b)", arity: Arity { min: 2, max: 2 } },

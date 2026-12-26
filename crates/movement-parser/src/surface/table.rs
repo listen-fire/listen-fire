@@ -797,7 +797,7 @@ pub const SPELLINGS: &[Spelling] = &[
     row("NUMBER.SORT", "Number.sort", SortKey),
     row("NUMBER.TO_TEXT", "Number.toText", Same),
     // Number, from Gleam's `int` and `float`
-    row("NUMBER.POWER", "Number.power", Same),
+    row("NUMBER.POW", "Number.pow", Same),
     row("NUMBER.MAX", "Number.max", Same),
     row("NUMBER.MIN", "Number.min", Same),
     row("NUMBER.MODULO", "Number.modulo", Same),
@@ -958,7 +958,7 @@ pub const NAMESPACES: &[&str] = &["Text", "Number", "Date", "DateTime", "Boolean
 // A batch of built-ins adds its rows here and nowhere else.
 
 /// A built-in a message offers by what it does: "raise a number to a power
-/// with `Number.power(base, exponent)`". `also` is a second built-in the
+/// with `Number.pow(base, exponent)`". `also` is a second built-in the
 /// same words may mean, offered after it.
 #[derive(Debug)]
 pub struct Offered {
@@ -972,7 +972,7 @@ const fn offered(current: &'static str, does: &'static str) -> Offered {
 }
 
 pub const OFFERED: &[Offered] = &[
-    offered("Number.power", "raise a number to a power"),
+    offered("Number.pow", "raise a number to a power"),
     offered("Number.sqrt", "take a number's square root"),
     offered("Number.exp", "raise e to a power"),
     offered("Number.log", "take a number's natural logarithm"),
@@ -1035,7 +1035,8 @@ pub const OFFERED: &[Offered] = &[
 /// case, and the built-in (`OFFERED`) it means. A word written twice means
 /// a built-in of each namespace: under one, its own; bare, the first.
 pub const OTHER_WORDS: &[(&str, &str)] = &[
-    ("pow", "Number.power"),
+    ("pow", "Number.pow"),
+    ("power", "Number.pow"),
     ("sqrt", "Number.sqrt"),
     ("squareRoot", "Number.sqrt"),
     ("square_root", "Number.sqrt"),
@@ -1117,8 +1118,8 @@ pub const OTHER_NAMESPACES: &[(&str, &str)] =
 /// An operator the language does not have, and the built-in (`OFFERED`)
 /// that does its job.
 pub const OTHER_OPERATORS: &[(&str, &str)] = &[
-    ("**", "Number.power"),
-    ("^", "Number.power"),
+    ("**", "Number.pow"),
+    ("^", "Number.pow"),
     ("&", "Number.bitwiseAnd"),
     ("|", "Number.bitwiseOr"),
     ("~", "Number.bitwiseNot"),
@@ -1155,7 +1156,7 @@ impl Meant {
         Meant { current, offered: OFFERED.iter().find(|o| o.current == current), same_arguments: true }
     }
 
-    /// The call as its signature writes it (`Number.power(base, exponent)`),
+    /// The call as its signature writes it (`Number.pow(base, exponent)`),
     /// or the name alone where the vocabulary holds no signature for it.
     pub fn signature(&self) -> String {
         match family_function(self.current) {
@@ -1165,7 +1166,7 @@ impl Meant {
     }
 
     /// What a message says after a dash: "raise a number to a power with
-    /// `Number.power(base, exponent)`", or "did you mean `Number.sqrt`?"
+    /// `Number.pow(base, exponent)`", or "did you mean `Number.sqrt`?"
     /// for the same name written another way.
     pub fn hint(&self) -> String {
         match self.offered {

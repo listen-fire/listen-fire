@@ -269,7 +269,7 @@ fn namespaces() {
         ("Number.smallest(xs)", "NUMBER.SMALLEST(xs)"),
         ("Number.largest(xs)", "NUMBER.LARGEST(xs)"),
         ("Number.toText(n)", "NUMBER.TO_TEXT(n)"),
-        ("Number.power(n, 2)", "NUMBER.POWER(n, 2)"),
+        ("Number.pow(n, 2)", "NUMBER.POW(n, 2)"),
         ("Number.max(a, b)", "NUMBER.MAX(a, b)"),
         ("Number.min(a, b)", "NUMBER.MIN(a, b)"),
         ("Number.modulo(a, b)", "NUMBER.MODULO(a, b)"),
@@ -488,8 +488,8 @@ fn a_member_spelled_as_another_language_names_the_built_in() {
         (said.to_string(), f[0].edits.as_ref().map(|edits| apply(text, edits)))
     };
     assert_eq!(
-        named("Number.pow(2, 8)"),
-        ("`Number` has no member `pow` — raise a number to a power with `Number.power(base, exponent)`".into(), Some("Number.power(2, 8)".into()))
+        named("Number.power(2, 8)"),
+        ("`Number` has no member `power` — raise a number to a power with `Number.pow(base, exponent)`".into(), Some("Number.pow(2, 8)".into()))
     );
     assert_eq!(
         named("Number.squareRoot(n)"),
@@ -500,7 +500,7 @@ fn a_member_spelled_as_another_language_names_the_built_in() {
         ("`Number` has no member `square_root` — take a number's square root with `Number.sqrt(x)`".into(), Some("Number.sqrt(n)".into()))
     );
     // Another namespace's member of the same name.
-    assert_eq!(named("Text.power(2, 8)"), ("`Text` has no member `power` — did you mean `Number.power`?".into(), Some("Number.power(2, 8)".into())));
+    assert_eq!(named("Text.pow(2, 8)"), ("`Text` has no member `pow` — raise a number to a power with `Number.pow(base, exponent)`".into(), Some("Number.pow(2, 8)".into())));
     // Arguments that do not carry over (Python's `math.log(x, base)`) get no edit.
     assert_eq!(named("Number.logarithm(x, 10)").1, None);
 }
@@ -520,13 +520,15 @@ fn the_wrong_spellings_table_answers_each_word() {
     assert_eq!(hint("Number.truncate").as_deref(), Some("drop a number's fraction with `Number.trunc(x)`"));
     assert_eq!(hint("int.to_base_string").as_deref(), Some("did you mean `Number.toBaseText`?"));
     assert_eq!(hint("int.bitwise_and").as_deref(), Some("did you mean `Number.bitwiseAnd`?"));
-    assert_eq!(hint("pow").as_deref(), Some("raise a number to a power with `Number.power(base, exponent)`"));
-    assert_eq!(hint("power").as_deref(), Some("did you mean `Number.power`?"));
+    assert_eq!(hint("pow").as_deref(), Some("raise a number to a power with `Number.pow(base, exponent)`"));
+    assert_eq!(hint("power").as_deref(), Some("raise a number to a power with `Number.pow(base, exponent)`"));
+    assert_eq!(hint("Number.power").as_deref(), Some("raise a number to a power with `Number.pow(base, exponent)`"));
+    assert_eq!(hint("Math.pow").as_deref(), Some("raise a number to a power with `Number.pow(base, exponent)`"));
     // Nothing near, or more than one namespace holds it: no guess.
     assert_eq!(hint("Math.frobnicate"), None);
     assert_eq!(hint("sort"), None);
     let op = |written: &str| meant_by_operator(written).map(|m| m.hint());
-    assert_eq!(op("**").as_deref(), Some("raise a number to a power with `Number.power(base, exponent)`"));
+    assert_eq!(op("**").as_deref(), Some("raise a number to a power with `Number.pow(base, exponent)`"));
     assert_eq!(op("<<").as_deref(), Some("shift the bits of a whole number left with `Number.bitwiseShiftLeft(n, by)`"));
     assert_eq!(op("~").as_deref(), Some("flip the bits of a whole number with `Number.bitwiseNot(n)`"));
 }

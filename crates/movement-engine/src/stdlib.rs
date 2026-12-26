@@ -195,7 +195,7 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "number.smallest" => Ok(number_fold(NumberFold::Smallest, &a)),
         "number.largest" => Ok(number_fold(NumberFold::Largest, &a)),
         "number.to_precision" => Ok(to_precision(&a, &b)),
-        "number.power" => Ok(number::power(&a, &b)),
+        "number.pow" => Ok(number::pow(&a, &b)),
         "number.max" => Ok(number::max(&a, &b)),
         "number.min" => Ok(number::min(&a, &b)),
         "number.modulo" => Ok(number::modulo(&a, &b)),

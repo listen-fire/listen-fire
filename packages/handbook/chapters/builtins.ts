@@ -211,7 +211,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 `,
     },
     {
-      construct: 'the number functions from Gleam: Number.power/max/min/modulo/trunc/sqrt/exp/log/product/looselyEquals/toBaseText/baseParse and the bitwise functions',
+      construct: 'the number functions from Gleam: Number.pow/max/min/modulo/trunc/sqrt/exp/log/product/looselyEquals/toBaseText/baseParse and the bitwise functions',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/resend\` using mail
@@ -223,7 +223,7 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
   bits  = Number.bitwiseOr(Number.bitwiseAnd(size, 255) ?? 0, Number.bitwiseShiftLeft(1, 8) ?? 0) ?? 0
   code  = Number.toBaseText(Number.bitwiseExclusiveOr(bits, Number.bitwiseNot(0) ?? 0) ?? 0, 16) ?? ""
   back  = Number.baseParse(code, 16) ?? Number.bitwiseShiftRight(bits, 1) ?? 0
-  grown = (Number.power(1.05, size) ?? 0) * Number.product([size, 2]) + (Number.modulo(back, 7) ?? 0)
+  grown = (Number.pow(1.05, size) ?? 0) * Number.product([size, 2]) + (Number.modulo(back, 7) ?? 0)
   curve = (Number.sqrt(grown) ?? 0) + (Number.log(grown) ?? 0) + (Number.exp(1) ?? 0)
   write crm-[:Companies]-> {
     unique by (\`Name\`)
