@@ -357,6 +357,42 @@ mod tests {
         }
     }
 
+    /// A record the run holds, standing in for a deal a walk read.
+    fn record(name: &str) -> Js {
+        let instance = crate::bindings::InstanceBinding { name: name.into(), adapter_slug: "crm".into(), credential_name: None, construction_config: Vec::new(), schema: None };
+        Js::Record(std::rc::Rc::new(crate::bindings::Binding::Instance(std::rc::Rc::new(instance))))
+    }
+
+    /// The members a list of lists holds, in order, one level down at most.
+    fn leaves(value: &Js) -> Vec<Js> {
+        match value {
+            Js::Array(items) => items.items().iter().flat_map(|item| if matches!(item, Js::Array(_)) { leaves(item) } else { vec![item.clone()] }).collect(),
+            other => vec![other.clone()],
+        }
+    }
+
+    #[test]
+    fn a_list_of_records_comes_out_as_the_same_records_so_each_can_still_be_linked_and_written() {
+        let (a, b, c) = (record("a"), record("b"), record("c"));
+        let deals = Js::array(vec![a.clone(), b.clone(), c.clone()]);
+        let same = |id: &str, args: Vec<Js>, expected: Vec<&Js>| {
+            let answer = apply_namespaced(id, &args, around(Limits::default())).unwrap_or_else(|e| panic!("{id}: {e:?}"));
+            let got = leaves(&answer);
+            assert_eq!(got.len(), expected.len(), "{id}");
+            for (got, expected) in got.iter().zip(expected) {
+                assert!(crate::js::strict_equals(got, expected), "{id}: a member came out as another value");
+            }
+        };
+        same("list.take", vec![deals.clone(), Js::Number(2.0)], vec![&a, &b]);
+        same("list.drop", vec![deals.clone(), Js::Number(2.0)], vec![&c]);
+        same("list.reverse", vec![deals.clone()], vec![&c, &b, &a]);
+        same("list.split", vec![deals.clone(), Js::Number(1.0)], vec![&a, &b, &c]);
+        same("list.window_by2", vec![deals.clone()], vec![&a, &b, &b, &c]);
+        same("list.zip", vec![deals.clone(), deals.clone()], vec![&a, &a, &b, &b, &c, &c]);
+        same("list.combination_pairs", vec![deals.clone()], vec![&a, &b, &a, &c, &b, &c]);
+        same("list.repeat", vec![a.clone(), Js::Number(2.0)], vec![&a, &a]);
+    }
+
     #[test]
     fn take_drop_and_rest_cut_a_list_at_a_count() {
         assert_eq!(answer("list.take", json!([[1, 2, 3, 4], 2])), json!([1, 2]));
