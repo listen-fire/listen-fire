@@ -1163,6 +1163,28 @@ fn plain(name: &str) -> String {
     name.chars().filter(|c| *c != '_').flat_map(char::to_lowercase).collect::<String>().replace("string", "text")
 }
 
+/// Every namespace's built-in whose member is `member` exactly
+/// (`Text.reverse`, `List.reverse` for `reverse`), in the table's order.
+pub fn holding(member: &str) -> Vec<&'static str> {
+    let mut found: Vec<&'static str> = SPELLINGS
+        .iter()
+        .filter(|s| !s.old_only && !s.retired)
+        .filter(|s| s.current.split_once('.').is_some_and(|(_, m)| m == member))
+        .map(|s| s.current)
+        .collect();
+    let mut seen = std::collections::BTreeSet::new();
+    found.retain(|current| seen.insert(*current));
+    found
+}
+
+/// What a message says of a member two namespaces hold, where nothing tells
+/// which was meant: each is named and none chosen.
+pub fn in_several_places(forms: &[&str]) -> String {
+    let member = forms.first().and_then(|form| form.rsplit('.').next()).unwrap_or_default();
+    let named: Vec<String> = forms.iter().map(|form| format!("`{form}`")).collect();
+    format!("'{member}' is in more than one place, {}: write the one that takes this value", named.join(" and "))
+}
+
 /// The one built-in of `namespace` (of any, where `None`) whose member is
 /// `member` written plainly: none where two namespaces hold it (`sort`).
 fn same_name(member: &str, namespace: Option<&str>) -> Option<Meant> {

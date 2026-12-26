@@ -711,7 +711,14 @@ impl<'s> Canon<'s> {
         let (message, edit) = match row.shape {
             Shape::Same | Shape::Contains | Shape::ListIncludes => {
                 let asked = row.did.map(|did| format!("; the old call {did}, so `listen-fire upgrade --all` applies it")).unwrap_or_default();
-                (format!("the retired spelling `{written}` is written `{}`{asked}", row.current), Some(rename))
+                // A bare name two namespaces now hold (`last`: `Text.last`, `List.last`) names each.
+                let holding = table::holding(written);
+                let now = if holding.len() > 1 && holding.contains(&row.current) {
+                    format!("{}: write the one that takes this value", holding.iter().map(|form| format!("`{form}`")).collect::<Vec<_>>().join(" or "))
+                } else {
+                    format!("`{}`", row.current)
+                };
+                (format!("the retired spelling `{written}` is written {now}{asked}"), Some(rename))
             }
             Shape::SettingsLast if args.len() == 3 => {
                 (format!("`{written}` is written `{}`, its settings last", row.current), Some(Edit { at, text: format!("{}({}, {}, {})", row.current, a(0), a(2), a(1)) }))

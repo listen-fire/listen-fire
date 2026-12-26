@@ -839,7 +839,11 @@ impl<'a> Evaluator<'a> {
             if !reader.field_function(id) {
                 // A dotted name no namespace holds (`Math.max`) checks clean,
                 // as a field may offer it: the run names the built-in meant.
-                let meant = movement_parser::surface::table::meant(id).map_or(String::new(), |meant| format!(" — {}", meant.hint()));
+                let meant = match (movement_parser::surface::table::meant(id), movement_parser::surface::table::holding(id).as_slice()) {
+                    (Some(meant), _) => format!(" — {}", meant.hint()),
+                    (None, holding @ [_, _, ..]) => format!(" — {}", movement_parser::surface::table::in_several_places(holding)),
+                    (None, _) => String::new(),
+                };
                 return Err(EvalError::engine(
                     "MOVENG_RUNTIME",
                     format!(

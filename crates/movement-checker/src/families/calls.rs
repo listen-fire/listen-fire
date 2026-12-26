@@ -1584,6 +1584,9 @@ impl Checker<'_> {
         if let Some(meant) = movement_parser::surface::table::meant(name) {
             return format!("Unknown function '{name}' — {} — a call names a movement or function declared or imported here, or a built-in", meant.hint());
         }
+        if let holding @ [_, _, ..] = movement_parser::surface::table::holding(name).as_slice() {
+            return format!("Unknown function '{name}' — {} — a call names a movement or function declared or imported here, or a built-in", several_forms_sentence(holding));
+        }
         let hint = match (self.closest_function_name(name, scope), corrected) {
             (None, _) => String::new(),
             (Some(closest), Some(corrected)) => format!(" — did you mean '{closest}'? Write '{corrected}'"),
@@ -2020,8 +2023,7 @@ enum MethodForm {
 }
 
 fn several_forms_sentence(forms: &[&str]) -> String {
-    let named: Vec<String> = forms.iter().map(|form| format!("`{form}`")).collect();
-    format!("'{}' is in more than one place, {}: write the one that takes this value", forms.first().and_then(|form| form.rsplit('.').next()).unwrap_or_default(), named.join(" and "))
+    movement_parser::surface::table::in_several_places(forms)
 }
 
 /// Whether a plain call named `written` runs one of the functions the
