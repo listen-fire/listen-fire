@@ -154,6 +154,121 @@ fn a_list_ordered_by_a_sort_is_cut_by_its_order() {
     assert_eq!(codes("  v = List.take(Text.sort(Dict.keys(by)), 1)"), Vec::<String>::new());
 }
 
+/// A CRM whose deals have a `Name` and an `Amount`, each joined to people
+/// along `Owner`, which a run may link and write.
+const CRM: &str = r#"{"adapters":{"crm":{"canFire":false,"constructionArgs":[],"schemas":{"":{"positions":{
+    "Deal":{"properties":{"Name":"text","Amount":"number"},"edges":{"Owner":{"target":"Person","writable":true}}},
+    "Person":{"properties":{"Name":"text"},"edges":{}}},
+  "collections":{"Deals":{"target":"Deal"},"People":{"target":"Person"}},
+  "supportsInPlaceUpdate":true,
+  "writableRoots":{
+    "Deal":{"fields":{"Name":"text","Amount":"number"},"requiredFields":[],"resultShape":{"Name":"text"}},
+    "Person":{"fields":{"Name":"text"},"requiredFields":[],"resultShape":{"Name":"text"}}}}}}},
+  "credentials":{},"plugins":{}}"#;
+
+/// `body` in a function that holds `ds`, the deals largest first, `ps`, the
+/// people by name, and `rows`, the plain records a walk's block answers.
+fn crm_source(body: &str) -> String {
+    format!(
+        "import {{ crm as m }} from adapters\ncrm = connect m\nfunction go() {{\n  ds = crm-[d:Deals ORDER BY d.Amount DESC]->\n  ps = crm-[p:People ORDER BY p.Name]->\n  rows = crm-[d:Deals ORDER BY d.Amount DESC]-> {{\n    return {{ name: d.Name, amount: d.Amount }}\n  }}\n{body}\n  return 1\n}}\n"
+    )
+}
+
+fn crm_told(body: &str) -> Vec<Diagnostic> {
+    let source = crm_source(body);
+    check_source(&source, &CatalogSnapshot::load(CRM).unwrap(), options())
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .filter(|d| d.severity != Some(Severity::Info))
+        .collect()
+}
+
+fn crm_codes(body: &str) -> Vec<String> {
+    crm_told(body).into_iter().map(|d| d.code).collect()
+}
+
+fn crm_type_of(body: &str, name: &str) -> String {
+    let source = crm_source(body);
+    let program = movement_parser::stmt::parse_program(&source, false).unwrap();
+    let analysis = analyze(&program, &CatalogSnapshot::load(CRM).unwrap(), options());
+    let last = source.lines().count() - 1;
+    let id = analysis.resolve(Loc { line: last, col: 3 }, name).unwrap_or_else(|| panic!("{name} is not bound"));
+    analysis.type_text(id).unwrap_or_else(|| panic!("{name} is untyped"))
+}
+
+/// Every function of the batch that never compares members, over a list of
+/// deals: the same calls a list of numbers takes.
+const OVER_DEALS: [(&str, &str); 19] = [
+    ("List.take(ds, 3)", "Deal[]"),
+    ("List.drop(ds, 1)", "Deal[]"),
+    ("List.rest(ds)", "Deal[] | null"),
+    ("List.reverse(ds)", "Deal[]"),
+    ("List.split(ds, 1)", "[Deal[], Deal[]]"),
+    ("List.zip(ds, ps)", "[Deal, Person][]"),
+    ("List.strictZip(ds, ps)", "[Deal, Person][] | null"),
+    ("List.unzip(List.zip(ds, ps))", "[Deal[], Person[]]"),
+    ("List.transpose([ds, ds])", "Deal[][]"),
+    ("List.interleave([ds, ds])", "Deal[]"),
+    ("List.intersperse([ds, ds], ds)", "Deal[][]"),
+    ("List.window(ds, 2)", "Deal[][]"),
+    ("List.windowBy2(ds)", "[Deal, Deal][]"),
+    ("List.sizedChunk(ds, 2)", "Deal[][]"),
+    ("List.repeat(ds, 2)", "Deal[][]"),
+    ("List.combinations(ds, 2)", "Deal[][]"),
+    ("List.combinationPairs(ds)", "[Deal, Deal][]"),
+    ("List.permutations(ds)", "Deal[][]"),
+    ("List.flatten([ds, ds])", "Deal[]"),
+];
+
+#[test]
+fn each_function_that_never_compares_members_takes_a_list_of_deals_and_answers_deals() {
+    for (call, ty) in OVER_DEALS {
+        let body = format!("  v = {call}");
+        assert_eq!(crm_codes(&body), Vec::<String>::new(), "{call}: {:?}", crm_told(&body));
+        assert_eq!(crm_type_of(&body, "v"), ty, "{call}");
+    }
+}
+
+#[test]
+fn a_list_of_the_plain_records_a_block_answers_is_cut_and_keeps_their_fields() {
+    let body = "  top = List.take(rows, 1)\n  best = first(top)\n  n = best?.amount";
+    assert_eq!(crm_codes(body), Vec::<String>::new(), "{:?}", crm_told(body));
+    assert_eq!(crm_type_of(body, "n"), "number | null");
+    assert_eq!(crm_codes("  v = List.reverse(List.take(rows, 1))"), Vec::<String>::new());
+}
+
+#[test]
+fn a_deal_out_of_list_take_is_read_mapped_linked_and_written_as_before() {
+    let body = "  top = List.take(ds, 3)\n  best = first(top)\n  n = best?.Amount";
+    assert_eq!(crm_codes(body), Vec::<String>::new(), "{:?}", crm_told(body));
+    assert_eq!(crm_type_of(body, "n"), "number | null");
+    // A wrong field draws the error it draws off a deal the walk answers.
+    assert_eq!(crm_codes("  top = List.take(ds, 3)\n  v = map(top, (d) => d.Amont)"), crm_codes("  v = map(ds, (d) => d.Amont)"));
+    assert_eq!(crm_codes("  v = map(List.take(ds, 3), (d) => d.Amont)"), vec!["MOV_UNKNOWN_PROPERTY"]);
+    for statement in ["link best -[:Owner]-> owner", "write best { Name: \"Biggest\" }"] {
+        let body = format!("  best = first(List.take(ds, 3))\n  owner = first(List.take(ps, 1))\n  if (best != null && owner != null) {{\n    {statement}\n  }}");
+        assert_eq!(crm_codes(&body), Vec::<String>::new(), "{statement}: {:?}", crm_told(&body));
+    }
+}
+
+#[test]
+fn a_walk_of_deals_in_no_order_is_still_refused_by_a_function_that_cuts_it() {
+    assert_eq!(crm_codes("  some = crm-[x:Deals]->\n  v = List.take(some, 2)"), vec!["MOV_FOLD_NEEDS_ORDER"]);
+    assert_eq!(crm_codes("  some = crm-[x:Deals]->\n  v = List.combinations(some, 2)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_function_that_compares_keys_refuses_a_record_as_its_key() {
+    let said = crm_told("  best = first(ds)\n  v = List.keyFind([[\"a\", 1]], best)");
+    assert_eq!(said.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_RECORD_NOT_A_VALUE"], "{said:?}");
+    assert!(said[0].message.contains("the key List.keyFind compares with `==`, which compares plain values"), "{said:?}");
+    let said = crm_told("  v = List.keyFilter(List.zip(ds, ps), \"a\")");
+    assert_eq!(said.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(), ["MOV_RECORD_NOT_A_VALUE"], "{said:?}");
+    assert!(said[0].message.contains("the key of a pair List.keyFilter compares"), "{said:?}");
+    // A pair's value is never compared: a deal looked up by its name.
+    assert_eq!(crm_codes("  v = List.keyFind(List.zip(map(ds, (d) => d.Name), ds), \"Osprey\")"), Vec::<String>::new());
+}
+
 #[test]
 fn a_function_that_keeps_the_order_of_what_it_is_given_stays_in_no_order() {
     assert_eq!(codes("  v = first(List.flatten(Dict.values(by)))"), vec!["MOV_FOLD_NEEDS_ORDER"]);
