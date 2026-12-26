@@ -111,6 +111,12 @@ pub struct SegmentInput {
     pub spend: crate::ledger::Spend,
     /// The run's pinned instant (`firedAt`, else when the run began).
     pub now: String,
+    /// The run's seed (crate::random): a whole number from 0 to 2^53 - 1,
+    /// made by the host for each run and kept with it, or one the host was
+    /// given. A parked state's seed wins over it, so a resume draws on as the
+    /// run began. Absent: the run cannot draw.
+    #[serde(default)]
+    pub seed: Option<f64>,
     /// Kept as text: the catalog's maps are ordered.
     pub catalog: Box<RawValue>,
     /// A rehearsal: every write captured by the host, not committed, and a
@@ -489,6 +495,8 @@ pub(crate) struct Run<'a> {
     pub(crate) ledger: &'a crate::ledger::Ledger,
     pub(crate) event: Js,
     pub(crate) now_ms: f64,
+    /// The run's seed and how many numbers it has drawn, across its segments.
+    pub(crate) draws: crate::random::Draws,
     pub(crate) catalog: CatalogSnapshot,
     pub(crate) checked: Checked,
     /// Aliased imports: local name → the catalog's name.
@@ -637,6 +645,14 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
     let Some(now_ms) = js_date::parse(&input.now) else {
         return Err(Stop::Declined("instant_does_not_read".into()));
     };
+    let seed = match input.seed {
+        None => None,
+        Some(seed) => Some(crate::random::seed_of(seed).ok_or_else(|| Stop::Declined("seed_does_not_read".into()))?),
+    };
+    let draws = match &input.resume {
+        Some(resume) => crate::park::draws_in(&resume.state, seed),
+        None => crate::random::Draws::new(seed, 0),
+    };
     // A resume is checked only where its run can still go (crate::still_runs).
     let check = match &input.resume {
         Some(resume) if input.native_check => resume_check(input.movement_name.as_deref(), &resume.state, &root.program, &catalog),
@@ -684,6 +700,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         ledger,
         event: event.clone(),
         now_ms,
+        draws,
         catalog,
         checked,
         recorder,
@@ -2960,6 +2977,10 @@ impl Reader for Reading<'_, '_> {
         self.run.trace(entry);
     }
 
+    fn draws(&self) -> Option<&crate::random::Draws> {
+        Some(&self.run.draws)
+    }
+
     fn resource_field(&self, field: &str) -> Option<Evaluated> {
         Some(match self.resource {
             Some(resource) => self.run.resource_field(resource, field),
@@ -4678,6 +4699,7 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         ledger: &ledger,
         event: Js::Undefined,
         now_ms: 0.0,
+        draws: crate::random::Draws::default(),
         catalog: movement_parser::catalog::types::CatalogSnapshot::load(input.catalog.get()).unwrap(),
         recorder: Recorder::new(None, &checked, 0),
         placed_failure: RefCell::default(),

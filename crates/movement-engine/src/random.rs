@@ -32,7 +32,7 @@ pub struct Draws {
 
 impl Draws {
     pub fn new(seed: Option<u64>, drawn: u64) -> Draws {
-        unimplemented!("{seed:?} {drawn}")
+        Draws { seed, drawn: Cell::new(drawn) }
     }
 
     pub fn seed(&self) -> Option<u64> {
@@ -42,11 +42,22 @@ impl Draws {
     pub fn drawn(&self) -> u64 {
         self.drawn.get()
     }
+
+    /// The next whole number from 0 up to, not including, `max` (at least 1).
+    fn below(&self, seed: u64, max: u64) -> u64 {
+        let n = self.drawn.get();
+        self.drawn.set(n + 1);
+        let fraction = (output(seed, n) >> 11) as f64 / (1u64 << 53) as f64;
+        ((fraction * max as f64).floor() as u64).min(max - 1)
+    }
 }
 
 /// The `n`-th output (from 0) of SplitMix64 started at `seed`.
 pub fn output(seed: u64, n: u64) -> u64 {
-    unimplemented!("{seed} {n}")
+    let mut z = seed.wrapping_add((n + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
 }
 
 /// Whether `id` draws at random.
@@ -60,9 +71,72 @@ pub struct Drawn {
     pub entry: Members,
 }
 
-/// A call of a random built in, drawing from `draws`.
+/// A call of a random built in, drawing from `draws` (none outside a run).
 pub fn call(id: &str, args: &[Js], draws: Option<&Draws>) -> Result<Drawn, EvalError> {
-    unimplemented!("{id} {args:?} {:?}", draws.map(Draws::drawn))
+    let (call, draws) = match (id, draws) {
+        ("number.random", Some(draws)) => ("Number.random", draws),
+        ("list.shuffle", Some(draws)) => ("List.shuffle", draws),
+        ("list.sample", Some(draws)) => ("List.sample", draws),
+        (_, None) => return Err(EvalError::error(format!("{id} draws from the run's seed, and only a run draws"))),
+        (other, _) => return Err(EvalError::engine("MOVENG_RUNTIME", format!("{other} does not draw at random"))),
+    };
+    let from = draws.drawn();
+    let seeded = || draws.seed.ok_or_else(|| EvalError::engine("MOVENG_RUNTIME", format!("the host gave this run no seed, so {call} cannot draw: a host passes `seed` in the segment input")));
+    let (value, answer) = match id {
+        "number.random" => match most(args.first().unwrap_or(&Js::Undefined)) {
+            Some(max) => {
+                let n = Js::Number(draws.below(seeded()?, max) as f64);
+                (n.clone(), n)
+            }
+            None => (Js::Null, Js::Null),
+        },
+        "list.shuffle" => {
+            let members = crate::list_builtins::members(args.first().unwrap_or(&Js::Undefined), call)?;
+            let mut places: Vec<usize> = (0..members.len()).collect();
+            for i in (1..places.len()).rev() {
+                let j = draws.below(seeded()?, i as u64 + 1) as usize;
+                places.swap(i, j);
+            }
+            picked(&members, &places)
+        }
+        _ => {
+            let members = crate::list_builtins::members(args.first().unwrap_or(&Js::Undefined), call)?;
+            let count = crate::list_builtins::whole(args.get(1).unwrap_or(&Js::Undefined), call, "count")?;
+            let mut places: Vec<usize> = (0..members.len()).collect();
+            if count <= 0 {
+                places.clear();
+            } else if (count as usize) < members.len() {
+                let count = count as usize;
+                for i in 0..count {
+                    let j = i + draws.below(seeded()?, (members.len() - i) as u64) as usize;
+                    places.swap(i, j);
+                }
+                places.truncate(count);
+            }
+            picked(&members, &places)
+        }
+    };
+    let mut entry = Members::default();
+    entry.set("call", Js::str(call));
+    entry.set("seed", draws.seed.map_or(Js::Null, |seed| Js::Number(seed as f64)));
+    entry.set("from", Js::Number(from as f64));
+    entry.set("draws", Js::Number((draws.drawn() - from) as f64));
+    entry.set("answer", answer);
+    Ok(Drawn { value, entry })
+}
+
+/// A most `Number.random` draws below: a whole number from 1 to 2^53 - 1.
+fn most(value: &Js) -> Option<u64> {
+    match value {
+        Js::Number(max) if *max >= 1.0 => seed_of(*max),
+        _ => None,
+    }
+}
+
+/// The members at `places`, and the places as numbers: what the trace
+/// records of a shuffle or a sample, so no member's data is in it.
+fn picked(members: &[Js], places: &[usize]) -> (Js, Js) {
+    (Js::array(places.iter().map(|&i| members[i].clone()).collect()), Js::array(places.iter().map(|&i| Js::Number(i as f64)).collect()))
 }
 
 #[cfg(test)]
@@ -71,7 +145,13 @@ mod tests {
     use serde_json::json;
 
     fn js(value: serde_json::Value) -> Js {
-        crate::env::Wire::default().decode(&value).unwrap()
+        match value {
+            serde_json::Value::Null => Js::Null,
+            serde_json::Value::Number(n) => Js::Number(n.as_f64().unwrap()),
+            serde_json::Value::String(s) => Js::str(s.as_str()),
+            serde_json::Value::Array(items) => Js::array(items.into_iter().map(js).collect()),
+            other => panic!("a plain list is enough here: {other}"),
+        }
     }
 
     fn json_of(value: &Js) -> serde_json::Value {

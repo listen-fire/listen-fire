@@ -261,6 +261,8 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "list.key_filter" => list_builtins::key_filter(&a, &b),
         "list.key_pop" => list_builtins::key_pop(&a, &b),
         "list.key_set" => list_builtins::key_set(&a, &b, &arg(args, 2)),
+        // A run draws through its reader (crate::eval); here nothing draws.
+        "number.random" | "list.shuffle" | "list.sample" => crate::random::call(id, args, None).map(|drawn| drawn.value),
         "dict.keys" | "dict.values" | "dict.entries" => dict_view(id, &a),
         other => Err(EvalError::engine("MOVENG_RUNTIME", format!("unknown built-in function: {other}"))),
     }

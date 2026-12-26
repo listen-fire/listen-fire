@@ -242,6 +242,11 @@ pub trait Reader {
     }
     /// An entry onto the running flow's trace (`ctx.trace.push`).
     fn trace(&self, _entry: crate::trace::TraceEntry) {}
+    /// The run's seed and how many numbers it has drawn; `None` where no run
+    /// answers, so nothing draws.
+    fn draws(&self) -> Option<&crate::random::Draws> {
+        None
+    }
     /// One expression evaluated, against the segment's step budget.
     fn step(&self) -> Result<(), EvalError> {
         Ok(())
@@ -798,7 +803,16 @@ impl<'a> Evaluator<'a> {
                 };
                 values.push(value);
             }
-            let value = stdlib::apply_namespaced(id, &values, self.around)?;
+            let value = if crate::random::is_random(id) {
+                let reader = self.reader();
+                let drawn = crate::random::call(id, &values, reader.and_then(|reader| reader.draws()))?;
+                if let Some(reader) = reader {
+                    reader.trace(crate::trace::TraceEntry::Random(drawn.entry));
+                }
+                drawn.value
+            } else {
+                stdlib::apply_namespaced(id, &values, self.around)?
+            };
             return Ok(Evaluated { value, prov: self.union(&provs.iter().collect::<Vec<_>>()) });
         }
         if id == "chunks"

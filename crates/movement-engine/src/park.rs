@@ -169,6 +169,12 @@ fn park_state_in(run: &Run<'_>, address: &str, binding_name: Option<&str>, leaf:
     if spent > 0 {
         state.push(("recordedValueBytes", Js::Number(spent as f64)));
     }
+    // A resume draws on from here, whatever seed its host hands it. A run
+    // that has drawn nothing parks as it did before it could draw.
+    if let Some(seed) = run.draws.seed().filter(|_| run.draws.drawn() > 0) {
+        state.push(("randomSeed", Js::Number(seed as f64)));
+        state.push(("randomDraws", Js::Number(run.draws.drawn() as f64)));
+    }
     // Every held name says where it was declared and its type: a resume
     // may check it by those types.
     if park.undeclared.is_empty() {
@@ -339,6 +345,25 @@ pub(crate) fn recorded_value_bytes(state: &Json) -> usize {
     match at(&state, "recordedValueBytes") {
         Some(Js::Number(n)) if n.is_finite() && *n >= 0.0 => *n as usize,
         _ => 0,
+    }
+}
+
+/// The seed a parked run drew from and how many numbers it had drawn: a
+/// state that names no seed (it parked before it drew, or before the release
+/// that draws) takes the host's, from no draws.
+pub(crate) fn draws_in(state: &Json, host_seed: Option<u64>) -> crate::random::Draws {
+    let Ok(state) = crate::env::decode(state) else { return crate::random::Draws::new(host_seed, 0) };
+    let seed = match at(&state, "randomSeed") {
+        Some(Js::Number(n)) => crate::random::seed_of(*n),
+        _ => None,
+    };
+    let drawn = match at(&state, "randomDraws") {
+        Some(Js::Number(n)) => crate::random::seed_of(*n).unwrap_or(0),
+        _ => 0,
+    };
+    match seed {
+        Some(seed) => crate::random::Draws::new(Some(seed), drawn),
+        None => crate::random::Draws::new(host_seed, 0),
     }
 }
 

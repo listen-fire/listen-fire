@@ -12,7 +12,7 @@ use crate::js::Js;
 use crate::limits::{LimitExceeded, Limits};
 use movement_parser::lowering::expression::FilterOperator;
 
-fn members(list: &Js, call: &str) -> Result<Vec<Js>, EvalError> {
+pub(crate) fn members(list: &Js, call: &str) -> Result<Vec<Js>, EvalError> {
     match list {
         Js::Undefined | Js::Null => Ok(Vec::new()),
         Js::Array(members) => Ok(members.items().clone()),
