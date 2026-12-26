@@ -61,9 +61,9 @@ The core is at the new version; the plain tags move npm `latest`, make the GitHu
    scripts/release/trust-npm-packages.sh
    git push origin main
    ```
-7. Push the three tags, in separate pushes: GitHub creates no push event when more than three tags arrive in one push, and a tag pushed together with others has gone unbuilt before. `v*` marks the crates and npm release; `lf-v*` builds the `listen-fire` binaries and the GitHub release; `docs-v*` publishes the docs under `/docs/<compatibility key>/`, the minor of the release under 0.x (`/docs/0.18/` for 0.18.1). Then tag the packages (`changeset tag`) and push those; no workflow reads them.
+7. Push the three tags, in separate pushes: GitHub creates no push event when more than three tags arrive in one push, and a tag pushed together with others has gone unbuilt before. `v*` marks the crates and npm release; `lf-v*` builds the `listen-fire` binaries and the GitHub release; `docs-v*` publishes the docs under `/docs/<compatibility key>/`, the minor of the release under 0.x (`/docs/0.18/` for 0.18.2). Then tag the packages (`changeset tag`) and push those; no workflow reads them.
    ```sh
-   V=0.18.1   # the release being cut
+   V=0.18.2   # the release being cut
    git tag "v${V}" && git tag "lf-v${V}" && git tag "docs-v${V}"
    git push origin "v${V}"
    git push origin "lf-v${V}"
