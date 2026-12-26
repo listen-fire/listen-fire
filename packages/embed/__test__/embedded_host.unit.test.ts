@@ -267,6 +267,26 @@ listen to book-[:Note]-> fire texted
     expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '1 4 éfaC --🇩🇪 é whole before' }]);
   });
 
+  it("runs the URL built ins modelled on Gleam's, absent where Gleam answers an error", async () => {
+    const { host, notes, written } = setup();
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+    const source = `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function linked(note: <book-[:Note]->>) {
+  write book-[:Note]-> { Title: "\${Url.merge("https://acme.com/a/b", "../c") ?? ""} \${Url.percentEncode("a b&c")} \${Url.percentDecode("%zz") ?? "broken"} \${count(Url.parseQuery("x=1&y=2") ?? [])}" }
+}
+
+listen to book-[:Note]-> fire linked
+`;
+    expect(await host.save('acme', { name: 'linked', source })).toEqual({ saved: true, listens: 1 });
+    const [fired] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] })).runs;
+    expect(fired?.outcome).toMatchObject({ ok: true });
+    expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: 'https://acme.com/c a%20b%26c broken 2' }]);
+  });
+
   it('runs List.indexMap, handing its function each member and its position', async () => {
     const { host, notes, written } = setup();
     await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
