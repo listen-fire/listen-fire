@@ -178,10 +178,9 @@ fn a_list_operation_hands_its_count_and_leaves_the_optional_parameter_absent() {
     assert_eq!(inside("", "  n: <number> = reduce(xs, (acc, x, extra?) => extra ?? acc, 0)"), CLEAN);
     assert_eq!(inside("", "  ys = Number.sort(xs, (x, extra?) => Text.length(x))"), CLEAN);
     let named = "function pick(x: <text>, y?: <number>): <text> {\n  return x\n}\n";
-    assert_eq!(codes(&inside(named, "  ys = map(xs, pick)")), ["MOV_COLLECTION_OP_ARITY"]);
+    // A function by name may be handed its optional parameter by its other callers.
+    assert_eq!(inside(named, "  ys = map(xs, pick)"), CLEAN);
     let typed = "function each(xs: <text[]>, g: <(t: <text>, o?: <number>) => <text>>) {\n  return map(xs, g)\n}\n";
-    // A parameter typed as a function may hold a plugin, whose optional last
-    // parameter is its options: `map` leaving it absent is how it is called.
     assert_eq!(found(typed), CLEAN);
     let too_few = inside("", "  ys = map(xs, () => 1)");
     assert_eq!(codes(&too_few), ["MOV_COLLECTION_OP_ARITY"], "{too_few:#?}");

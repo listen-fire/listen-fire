@@ -71,9 +71,11 @@ fn op_spelling(op: &CollectionOpExpression) -> String {
     }
 }
 
-/// Whether a function handed to `map` takes a second parameter, optional or
-/// not: `map` never hands one, so it would always be absent (the position is
-/// `List.indexMap`'s).
+/// Whether a closure written in place for `map` takes a second parameter,
+/// optional or not: `map` never hands one, and nothing else calls the
+/// closure, so it would always be absent (the position is `List.indexMap`'s).
+/// A function by name may take an optional second parameter that its other
+/// callers hand, as a plugin's options are, and is not held to this.
 fn takes_position_from_map(kind: &str, takes: &std::ops::RangeInclusive<usize>) -> bool {
     kind == "MAP" && *takes.end() > 1
 }
@@ -544,10 +546,7 @@ impl Checker<'_> {
     /// back, where known, and what calling it may do.
     fn check_named_arm(&mut self, written: &str, span: Span, kind: &str, scope: ScopeId, handed: &[Handed]) -> (Option<bool>, EffectRow) {
         let expected = handed.len();
-        // A plugin's optional last parameter is its options, which `map`
-        // leaving absent is how it is called; a program's own function's is
-        // a position `map` never hands.
-        let refused = |arity: &std::ops::RangeInclusive<usize>| !arity.contains(&expected) || takes_position_from_map(kind, arity);
+        let refused = |arity: &std::ops::RangeInclusive<usize>| !arity.contains(&expected);
         let callee = written.to_string();
         self.record_callable_named(&callee, span, scope);
         let id = match self.resolve_named_function(&callee, scope) {
@@ -621,14 +620,7 @@ impl Checker<'_> {
             return;
         }
         let (what, write) = handed_words(expected);
-        let message = if takes_position_from_map(kind, takes) {
-            format!(
-                "'{kind}' calls its function with one member at a time, and never with its position, so a second parameter could only ever arrive absent. For each member with its position, write `List.indexMap(xs, (x, i) => …)`"
-            )
-        } else {
-            format!("'{kind}' calls its function with {what}, and this one takes {got}: write '{write} => {{ … }}'")
-        };
-        self.report(codes::COLLECTION_OP_ARITY, message, span);
+        self.report(codes::COLLECTION_OP_ARITY, format!("'{kind}' calls its function with {what}, and this one takes {got}: write '{write} => {{ … }}'"), span);
     }
 
     /// `checkCollectionOp`: the slots, the function the op is given, and
@@ -713,7 +705,13 @@ impl Checker<'_> {
         let (returns, shape, kept_present) = match &op.r#fn {
             ArmExpression::Closure { closure, span } => {
                 let takes = crate::types::position::written_arity(&closure.params);
-                if !takes.contains(&arity) || takes_position_from_map(spelling, &takes) {
+                if takes_position_from_map(spelling, &takes) {
+                    self.report(
+                        codes::COLLECTION_OP_ARITY,
+                        format!("'{spelling}' calls its function with one member at a time, and never with its position, so a second parameter could only ever arrive absent. For each member with its position, write `List.indexMap(xs, (x, i) => …)`"),
+                        *span,
+                    );
+                } else if !takes.contains(&arity) {
                     self.report_arm_arity(spelling, handed, &takes, closure.params.first().map(|p| p.name.as_str()), *span);
                 }
                 let keeps = if op.op == CollectionOp::Filter { closure.params.first().map(|p| p.name.as_str()) } else { None };

@@ -90,12 +90,14 @@ fn the_function_is_handed_exactly_what_the_row_names() {
 
 #[test]
 fn a_second_parameter_handed_to_map_is_refused_naming_index_map() {
-    for body in ["  v = map(xs, (x, i?) => i)", "  v = map(xs, (x, i) => i)", "  f = (x: <number>, i?: <number>) => x\n  v = map(xs, f)"] {
+    for body in ["  v = map(xs, (x, i?) => i)", "  v = map(xs, (x, i) => i)", "  v = map(xs, (x: <number>, i?: <number>) => x)"] {
         let said = told(body);
         assert_eq!(said.first().map(|d| d.code.as_str()), Some("MOV_COLLECTION_OP_ARITY"), "{body}: {said:?}");
         assert!(said[0].message.contains("`List.indexMap(xs, (x, i) => …)`"), "{said:?}");
     }
     assert_eq!(codes("  v = map(xs, (x) => x)"), Vec::<String>::new());
+    // A function by name may be handed its optional parameter by its other callers.
+    assert_eq!(codes("  f = (x: <number>, o?: <number>) => x\n  v = map(xs, f)"), Vec::<String>::new());
 }
 
 #[test]
