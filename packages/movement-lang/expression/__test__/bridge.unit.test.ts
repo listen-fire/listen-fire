@@ -655,7 +655,7 @@ describe('parseMovementCondition', () => {
     // A bare DOTTED spelling lands on the valid address in one hop — never on
     // the retired dotted marker.
     expect(() => parseMovementCondition('rec IS crm.company')).toThrow(
-      /Write '<crm-\[:company\]->>' instead of '<crm\.company>'/,
+      /'<crm\.company>' is the type of a field.* A record type behind an edge is written '<crm-\[:company\]->>'\.$/,
     );
     expect(() => parseMovementCondition('rec IS kg')).toThrow(
       /wrap the type in angle brackets: <kg>/,
@@ -664,10 +664,10 @@ describe('parseMovementCondition', () => {
 
   it('the dotted IS type is retired with the exact address replacement', () => {
     expect(() => parseMovementCondition('rec IS <crm.company>')).toThrow(
-      /'\.' reads a property — a type names an EDGE, and an edge is an address\. Write '<crm-\[:company\]->>' instead of '<crm\.company>'\./,
+      /^'\.' reads a field: '<crm\.company>' is the type of a field, which is written as a typed variable's or a `type`'s type \(`type company = <crm\.company>`\)\. A record type behind an edge is written '<crm-\[:company\]->>'\./,
     );
     expect(() => parseMovementCondition('rec IS <crm.`Record Created`>')).toThrow(
-      /Write '<crm-\[:`Record Created`\]->>' instead of '<crm\.`Record Created`>'/,
+      /'<crm\.`Record Created`>' is the type of a field.* A record type behind an edge is written '<crm-\[:`Record Created`\]->>'\./,
     );
   });
 
@@ -723,7 +723,7 @@ describe('parseMovementCondition', () => {
 
     it('a backtick-quoted root in the retired dotted form gets the address replacement, backticks preserved', () => {
       expect(() => parseMovementCondition('rec IS <`My CRM`.company>')).toThrow(
-        /Write '<`My CRM`-\[:company\]->>' instead of '<`My CRM`\.company>'/,
+        /'<`My CRM`\.company>' is the type of a field.* A record type behind an edge is written '<`My CRM`-\[:company\]->>'\./,
       );
     });
   });
