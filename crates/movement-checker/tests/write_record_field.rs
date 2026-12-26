@@ -330,8 +330,10 @@ fn a_record_field_of_a_type_the_catalog_does_not_describe_is_refused_at_load() {
     assert!(described.is_ok(), "{described:?}");
 }
 
-/// What the module's author is told to do about a type it holds and never describes.
-const LIST_IT: &str = "its author lists the type among the module's entry points (marked not readable where no program reads it), so it is described; a catalog built by hand describes it among its types";
+/// What the module's author is told to do about a type it holds and never
+/// describes: describe it, or where the system does not define what the
+/// record holds, declare the field as any value.
+const LIST_IT: &str = "its author lists the type among the module's entry points (marked not readable where no program reads it), so it is described; a catalog built by hand describes it among its types; where the system itself does not define what the record holds, the field is declared as any value instead (`json`), and a program reads it untyped";
 
 /// A record of a union is refused likewise when the union, or one of its
 /// members, is not described. The union is shown by the name the catalog
@@ -342,7 +344,7 @@ fn a_record_field_of_a_union_with_a_member_the_catalog_does_not_describe_is_refu
     let member = holder(either, MONEY_TYPE, r#"{"priced":["tblMoney","gone"]},"unionDisplayNames":{"priced":"money | gone"}"#, r#"{"Name":"text"}"#).expect_err("a missing member");
     assert_eq!(member, format!(r#"adapters.crm.schemas[""]: the module crm describes type Deal, whose field Value holds a record of the union money | gone, whose member gone the catalog does not describe: {LIST_IT}"#));
     let union = holder(either, MONEY_TYPE, "{}", r#"{"Name":"text"}"#).expect_err("a missing union");
-    assert_eq!(union, r#"adapters.crm.schemas[""]: the module crm describes type Deal, whose field Value holds a record of the union priced, which the catalog does not describe: describe the union"#);
+    assert_eq!(union, r#"adapters.crm.schemas[""]: the module crm describes type Deal, whose field Value holds a record of the union priced, which the catalog does not describe: describe the union; where the system itself does not define what the record holds, the field is declared as any value instead (`json`), and a program reads it untyped"#);
     let described = holder(either, MONEY_TYPE, r#"{"priced":["tblMoney"]}"#, r#"{"Name":"text"}"#);
     assert!(described.is_ok(), "{described:?}");
 }

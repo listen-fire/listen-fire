@@ -372,7 +372,7 @@ fn a_hidden_type_that_is_writable_is_named_and_listed_as_on_0_18_1() {
 #[test]
 fn a_record_field_of_a_type_the_module_never_lists_stops_the_project_as_the_catalog_s_other_faults_do() {
     let unlisted = Project::new(serve(Deals { money_unlisted: true, ..Deals::default() })).stopped();
-    let said = r#"the catalog does not load: adapters.deals.schemas[""]: the module deals describes type Deal, whose field Value holds a record of type money, which the catalog does not describe: its author lists the type among the module's entry points (marked not readable where no program reads it), so it is described; a catalog built by hand describes it among its types"#;
+    let said = r#"the catalog does not load: adapters.deals.schemas[""]: the module deals describes type Deal, whose field Value holds a record of type money, which the catalog does not describe: its author lists the type among the module's entry points (marked not readable where no program reads it), so it is described; a catalog built by hand describes it among its types; where the system itself does not define what the record holds, the field is declared as any value instead (`json`), and a program reads it untyped"#;
     assert_eq!(unlisted[0], (Some(1), said.to_string()));
     let unnamed = Project::new(serve(Deals { value_names_no_type: true, ..Deals::default() })).stopped();
     assert!(unnamed[0].1.contains("declares no 'record.typeId'"), "{unnamed:?}");
