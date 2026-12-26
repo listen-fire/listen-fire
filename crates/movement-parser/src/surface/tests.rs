@@ -302,6 +302,15 @@ fn namespaces() {
         ("Currency.codeFromFigure(f)", "CURRENCY.GET_CODE_FROM_FIGURE(f)"),
         ("Currency.formatFigure(n, \"USD\")", "CURRENCY.FORMAT_FIGURE(n, \"USD\")"),
         ("Url.host(t)", "URL.HOST(t)"),
+        ("Url.parse(t)", "URL.PARSE(t)"),
+        ("Url.toText(p)", "URL.TO_TEXT(p)"),
+        ("Url.origin(t)", "URL.ORIGIN(t)"),
+        ("Url.merge(a, b)", "URL.MERGE(a, b)"),
+        ("Url.pathSegments(t)", "URL.PATH_SEGMENTS(t)"),
+        ("Url.parseQuery(t)", "URL.PARSE_QUERY(t)"),
+        ("Url.queryToText(p)", "URL.QUERY_TO_TEXT(p)"),
+        ("Url.percentEncode(t)", "URL.PERCENT_ENCODE(t)"),
+        ("Url.percentDecode(t)", "URL.PERCENT_DECODE(t)"),
         ("List.last(xs)", "LAST(xs)"),
         ("List.from(co-[t:Team]->)", "COLLECT(co-[t:Team]->)"),
         ("List.compact(a, b)", "MULTI(a, b)"),
@@ -591,6 +600,29 @@ fn a_wrong_spelling_of_a_text_built_in_is_answered_with_the_one_it_means() {
     // JavaScript's `substr` takes a length where `Text.slice` takes an end, so no edit renames it.
     assert!(meant("Text.substring").is_some_and(|m| m.takes(3)));
     assert!(meant("Text.substr").is_some_and(|m| !m.takes(3)));
+}
+
+/// Gleam's `uri` module and JavaScript's and Python's words for the URL
+/// built ins each name the one that does the job.
+#[test]
+fn a_wrong_spelling_of_a_url_built_in_is_answered_with_the_one_it_means() {
+    use super::table::meant;
+    let hint = |written: &str| meant(written).map(|m| m.hint());
+    assert_eq!(hint("Url.percent_encode").as_deref(), Some("did you mean `Url.percentEncode`?"));
+    assert_eq!(hint("uri.percent_decode").as_deref(), Some("did you mean `Url.percentDecode`?"));
+    assert_eq!(hint("uri.parse_query").as_deref(), Some("did you mean `Url.parseQuery`?"));
+    assert_eq!(hint("uri.path_segments").as_deref(), Some("did you mean `Url.pathSegments`?"));
+    assert_eq!(hint("uri.query_to_string").as_deref(), Some("write key and value pairs as a query with `Url.queryToText(pairs)`"));
+    assert_eq!(hint("uri.to_string").as_deref(), Some("write a URL's parts as text with `Url.toText(parts)`"));
+    assert_eq!(hint("Url.toString").as_deref(), Some("write a URL's parts as text with `Url.toText(parts)`"));
+    assert_eq!(hint("encodeURIComponent").as_deref(), Some("percent encode a text with `Url.percentEncode(text)`"));
+    assert_eq!(hint("decodeURIComponent").as_deref(), Some("percent decode a text with `Url.percentDecode(text)`"));
+    assert_eq!(hint("urlparse").as_deref(), Some("read a URL into its parts with `Url.parse(text)`"));
+    assert_eq!(hint("urljoin").as_deref(), Some("resolve a relative URL against a base with `Url.merge(base, relative)`"));
+    assert_eq!(hint("urlencode").as_deref(), Some("write key and value pairs as a query with `Url.queryToText(pairs)`"));
+    // A word that two namespaces hold is read in the one written.
+    assert_eq!(hint("Number.to_string").as_deref(), Some("write a number as text with `Number.toText(number)`"));
+    assert_eq!(hint("Number.toString").as_deref(), Some("write a number as text with `Number.toText(number)`"));
 }
 
 fn program(source: &str) -> crate::ast::Program {
