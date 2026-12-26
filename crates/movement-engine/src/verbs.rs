@@ -7,8 +7,10 @@
 //!   narrowed by the target's WHERE, the rules and the judge — binding what
 //!   it found (its data read whole where the adapter can), never writing. A
 //!   miss binds absent and the block carries on;
-//! - `link a -[:e]-> b` and `unlink a -[:e]-> b`: two handles in one graph,
-//!   the edge checked against the from side's type, then `linkRecords` /
+//! - `link a -[:e]-> b` and `unlink a -[:e]-> b`: two records of one
+//!   connection, each found as `write x { … }` finds its record (a write's
+//!   handle, a walk's landing, the record a listen hands its function), the
+//!   edge checked against the from side's type, then `linkRecords` /
 //!   `unlinkRecords` under the edge's lock;
 //! - `delete x`: the record a handle or a traversed record stands on,
 //!   through `deleteRecord` under the record's lock.
@@ -26,7 +28,7 @@ use crate::env;
 use crate::js::{self, Js, JsObject};
 use crate::run::{Failure, Run, Stop};
 use crate::unique;
-use crate::write::{Line, Target, Verb, WriteRecord, Written, candidate_data, describe_binding, thrown};
+use crate::write::{Line, PositionTarget, RecordUse, Target, Verb, WriteRecord, Written, candidate_data, describe_binding, thrown};
 
 fn merge_into(into: &mut JsObject, bag: &Js) {
     if let Js::Object(bag) = bag {
@@ -117,11 +119,19 @@ fn fresh_keys(fresh: &Js) -> Result<Vec<String>, Failure> {
     }
 }
 
-/// `ResolvedLinkStatement`: the edge, and the two handles it joins.
+/// `ResolvedLinkStatement`: the edge, and the write origin of each record
+/// it joins (an empty trail for a record the run read).
 struct LinkPlan {
     edge: Edge,
-    from: Rc<Handle>,
-    to: Rc<Handle>,
+    from_provenance: Js,
+    to_provenance: Js,
+}
+
+/// A link's end: the record, found as an update finds its record, and its
+/// write origin.
+struct LinkEnd {
+    record: PositionTarget,
+    provenance: Js,
 }
 
 impl Run<'_> {
@@ -445,60 +455,74 @@ impl Run<'_> {
         );
         record.set(
             "provenance".into(),
-            env::object_of(vec![("from", handle_provenance(&plan.from)), ("to", handle_provenance(&plan.to))]),
+            env::object_of(vec![("from", plan.from_provenance.clone()), ("to", plan.to_provenance.clone())]),
         );
         self.append_write(Rc::new(WriteRecord { object: Js::object(record) }));
     }
 
-    /// `resolveLinkStatement`: two handles in one graph, the edge the from
-    /// side's type declares (where the schema declares the type), and both
-    /// records' ids.
+    /// `resolveLinkStatement`: two records of one connection, each found as
+    /// `write x { … }` finds its record, the edge the from side's type
+    /// declares (where the schema declares the type), and both records' ids.
+    /// The from record's carried values are thrown away, as an update's are:
+    /// a module may keep the edge as a field of it.
     async fn link_plan(&self, from_name: &str, edge: &str, to_name: &str, to: Option<Binding>, scope: &Rc<Scope>, at: &str) -> Result<LinkPlan, Stop> {
-        let from = endpoint_handle(from_name, scope.resolve(from_name), at)?;
-        let to = endpoint_handle(to_name, to, at)?;
-        let graph = from.graph.clone();
-        if !Rc::ptr_eq(&to.graph, &graph) {
+        let from_binding = self.record_in_scope(from_name, scope).map_err(thrown)?;
+        let from = self.link_end(from_name, from_binding.clone(), at).await?;
+        let to = self.link_end(to_name, self.record_of_binding(to).map_err(thrown)?, at).await?;
+        let graph = from.record.graph.clone();
+        // By the connection's name, the rule the check uses: a record a
+        // resume restores holds its own copy of the connection it was read
+        // through.
+        if to.record.graph.name != graph.name {
             return Err(thrown(Failure::engine(
                 "MOVENG_RUNTIME",
                 format!(
-                    "{at}: both handles must live in the same graph — '{from_name}' is in '{}' and '{to_name}' is in '{}'",
-                    graph.name, to.graph.name
+                    "{at}: both ends must be records of one connection — '{from_name}' is a record of '{}' and '{to_name}' of '{}'",
+                    graph.name, to.record.graph.name
                 ),
             )));
         }
-        let from_key = crate::stamp::stamp_key(graph.schema.as_ref(), &from.target_type).map_err(thrown)?;
+        let (from_type, to_type) = (from.record.target.record_type.clone(), to.record.target.record_type.clone());
+        let from_key = crate::stamp::stamp_key(graph.schema.as_ref(), &from_type).map_err(thrown)?;
         let from_position = graph.schema.as_ref().and_then(|s| s.positions.0.get(&from_key));
         let declared = from_position.and_then(|p| p.edges.0.get(edge));
         if from_position.is_some() && declared.is_none() {
             return Err(thrown(Failure::engine(
                 "MOVENG_RUNTIME",
-                format!("{at}: '{edge}' is not a declared edge of {} — the edge resolves against the from-side's type", from.target_type),
+                format!("{at}: '{edge}' is not a declared edge of {from_type} — the edge resolves against the from-side's type"),
             )));
         }
         if let Some(declared) = declared
             && declared.polymorphic != Some(true)
-            && !crate::is_test::is_of(graph.schema.as_ref(), &declared.target, &crate::stamp::stamp_key(graph.schema.as_ref(), &to.target_type).map_err(thrown)?)
+            && !crate::is_test::is_of(graph.schema.as_ref(), &declared.target, &crate::stamp::stamp_key(graph.schema.as_ref(), &to_type).map_err(thrown)?)
         {
             return Err(thrown(Failure::engine(
                 "MOVENG_RUNTIME",
-                format!("{at}: '{edge}' connects {} to {}, but '{to_name}' is a {} handle", from.target_type, declared.target, to.target_type),
+                format!("{at}: '{edge}' connects {from_type} to {}, but '{to_name}' is a {to_type} record", declared.target),
             )));
         }
-        let (from_id, to_id) = (from.record().get("externalId"), to.record().get("externalId"));
-        if matches!(from_id, Js::Undefined) || matches!(to_id, Js::Undefined) {
-            let missing = if matches!(from_id, Js::Undefined) { from_name } else { to_name };
-            return Err(thrown(Failure::engine("MOVENG_RUNTIME", format!("{at}: '{missing}' carries no written record id to link"))));
+        if let Some(Binding::Landed(landed)) = &from_binding {
+            landed.void_carried();
         }
-        let adapter = self.target_adapter(&graph).await?;
-        let edge = Edge { adapter, name: edge.to_string(), from_type: from.target_type.clone(), from_id, to_type: to.target_type.clone(), to_id };
-        Ok(LinkPlan { edge, from, to })
+        let edge = Edge { adapter: from.record.target.adapter, name: edge.to_string(), from_type, from_id: from.record.external_id, to_type, to_id: to.record.external_id };
+        Ok(LinkPlan { edge, from_provenance: from.provenance, to_provenance: to.provenance })
+    }
+
+    /// One end of a link: the record `binding` holds, as an update finds it.
+    async fn link_end(&self, name: &str, binding: Option<Binding>, at: &str) -> Result<LinkEnd, Stop> {
+        let provenance = match &binding {
+            Some(Binding::Handle(handle)) => handle_provenance(handle),
+            _ => Js::array(vec![]),
+        };
+        let record = self.position_target_of(name, binding, RecordUse::LinkEnd(at)).await?;
+        Ok(LinkEnd { record, provenance })
     }
 
     /// `executeDeleteStatement`.
     pub(crate) async fn delete(&self, name: &str, scope: &Rc<Scope>) -> Result<(), Stop> {
         let at = format!("delete {name}");
         let binding = scope.resolve(name);
-        let crate::write::PositionTarget { target, external_id, .. } = self.position_target(name, scope, "delete").await?;
+        let crate::write::PositionTarget { target, external_id, .. } = self.position_target(name, scope, RecordUse::Delete).await?;
         let adapter = &target.adapter;
         if !adapter.has("deleteRecord") {
             return Err(thrown(Failure::engine(
@@ -532,17 +556,5 @@ impl Run<'_> {
         record.set("provenance".into(), provenance);
         self.append_write(Rc::new(WriteRecord { object: Js::object(record) }));
         Ok(())
-    }
-}
-
-/// `resolveEdgeEndpoint`: a link's endpoints are written handles.
-fn endpoint_handle(name: &str, binding: Option<Binding>, at: &str) -> Result<Rc<Handle>, Stop> {
-    match binding {
-        None => Err(thrown(Failure::engine("MOVENG_RUNTIME", format!("'{name}' is not in scope — the checker should have caught this")))),
-        Some(Binding::Handle(handle)) => Ok(handle),
-        Some(other) => Err(thrown(Failure::engine(
-            "MOVENG_RUNTIME",
-            format!("{at}: link statements connect written handles — '{name}' is {}", describe_binding(&other)),
-        ))),
     }
 }

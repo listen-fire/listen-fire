@@ -400,6 +400,36 @@ pub(crate) struct PositionTarget {
     pub(crate) external_id: Js,
 }
 
+/// Which statement takes a record in hand (`position_target_of`): its
+/// refusals name the statement as written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RecordUse<'a> {
+    /// `write x { … }`.
+    Update,
+    /// `delete x`.
+    Delete,
+    /// One end of a `link` or an `unlink`, the statement as written.
+    LinkEnd(&'a str),
+}
+
+impl RecordUse<'_> {
+    fn verb(self) -> &'static str {
+        match self {
+            RecordUse::Update => "update",
+            RecordUse::Delete => "delete",
+            RecordUse::LinkEnd(_) => "link",
+        }
+    }
+
+    fn statement(self, alias: &str) -> String {
+        match self {
+            RecordUse::Update => format!("write {alias} {{ … }}"),
+            RecordUse::Delete => format!("delete {alias}"),
+            RecordUse::LinkEnd(at) => at.to_string(),
+        }
+    }
+}
+
 /// Which statement a target is resolved for: its messages name it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Verb {
@@ -1697,7 +1727,7 @@ impl Run<'_> {
     /// stands on — a write's handle, or a traversed record.
     async fn position_write(&self, alias: &str, lines: &[Line], binding_name: Option<&str>, scope: &Rc<Scope>) -> Result<Bound, Stop> {
         let binding = self.record_in_scope(alias, scope).map_err(thrown)?;
-        let PositionTarget { target, graph, external_id } = self.position_target_of(alias, binding.clone(), "update").await?;
+        let PositionTarget { target, graph, external_id } = self.position_target_of(alias, binding.clone(), RecordUse::Update).await?;
         let fields = self.write_fields(lines, &target, scope).await?;
         let lock = unique::record_lock_name(&target.adapter.adapter_type, &external_id);
         let prior = Prior {
@@ -1743,14 +1773,19 @@ impl Run<'_> {
     /// update's (or a delete's) destination, and its id. A traversed record
     /// is written through its graph's target adapter, under the type its
     /// position names; a handle under the type it stands on.
-    pub(crate) async fn position_target(&self, alias: &str, scope: &Rc<Scope>, action: &str) -> Result<PositionTarget, Stop> {
-        self.position_target_of(alias, self.record_in_scope(alias, scope).map_err(thrown)?, action).await
+    pub(crate) async fn position_target(&self, alias: &str, scope: &Rc<Scope>, use_: RecordUse<'_>) -> Result<PositionTarget, Stop> {
+        self.position_target_of(alias, self.record_in_scope(alias, scope).map_err(thrown)?, use_).await
     }
 
     /// What `alias` names, the event parameter as the record the event fired
     /// on (its source position), so a write or a delete reaches that record.
-    fn record_in_scope(&self, alias: &str, scope: &Scope) -> Result<Option<Binding>, Failure> {
-        Ok(match scope.resolve(alias) {
+    pub(crate) fn record_in_scope(&self, alias: &str, scope: &Scope) -> Result<Option<Binding>, Failure> {
+        self.record_of_binding(scope.resolve(alias))
+    }
+
+    /// `binding`, the event parameter read as the record the event fired on.
+    pub(crate) fn record_of_binding(&self, binding: Option<Binding>) -> Result<Option<Binding>, Failure> {
+        Ok(match binding {
             Some(Binding::Event) => Some(self.event_record()?),
             other => other,
         })
@@ -1758,15 +1793,17 @@ impl Run<'_> {
 
     /// `resolvePositionWriteTarget` of a binding in hand, `alias` naming it
     /// in the messages.
-    pub(crate) async fn position_target_of(&self, alias: &str, binding: Option<Binding>, action: &str) -> Result<PositionTarget, Stop> {
+    pub(crate) async fn position_target_of(&self, alias: &str, binding: Option<Binding>, use_: RecordUse<'_>) -> Result<PositionTarget, Stop> {
         let unstable = || {
-            thrown(Failure::engine(
-                "MOVENG_RUNTIME",
-                format!(
+            let message = match use_ {
+                RecordUse::Update | RecordUse::Delete => format!(
                     "can't update '{alias}' — it has no stable record to update (an inbound payload, an extracted node, or a write that produced no record). Create a new record instead"
                 ),
-            ))
+                RecordUse::LinkEnd(at) => format!("{at}: '{alias}' has no stable record to link (an inbound payload, an extracted node, or a write that produced no record)"),
+            };
+            thrown(Failure::engine("MOVENG_RUNTIME", message))
         };
+        let action = use_.verb();
         let target = |adapter, record_type, graph: Rc<InstanceBinding>, external_id| PositionTarget {
             target: Target { adapter, record_type, graph: Some(graph.clone()), parents: Vec::new(), handle_type: None, where_: Vec::new() },
             graph,
@@ -1798,11 +1835,18 @@ impl Run<'_> {
                 Ok(target(adapter, handle.target_type.clone(), handle.graph.clone(), external_id))
             }
             Some(other) => {
-                let statement = if action == "delete" { format!("delete {alias}") } else { format!("write {alias} {{ … }}") };
-                Err(thrown(Failure::engine(
-                    "MOVENG_RUNTIME",
-                    format!("'{alias}' is {} — '{statement}' needs a record position (a traversal alias or a prior write result)", describe_binding(&other)),
-                )))
+                let message = match use_ {
+                    RecordUse::Update | RecordUse::Delete => format!(
+                        "'{alias}' is {} — '{}' needs a record position (a traversal alias or a prior write result)",
+                        describe_binding(&other),
+                        use_.statement(alias)
+                    ),
+                    RecordUse::LinkEnd(at) => format!(
+                        "{at}: '{alias}' is {} — a link joins one record to one record (a traversal alias, the record a listen hands its function, or a prior write result)",
+                        describe_binding(&other)
+                    ),
+                };
+                Err(thrown(Failure::engine("MOVENG_RUNTIME", message)))
             }
         }
     }
