@@ -994,12 +994,13 @@ impl Meant {
     }
 
     /// What a message says after a dash: "raise a number to a power with
-    /// `Number.power(base, exponent)`", or "did you mean `Number.squareRoot(x)`?"
+    /// `Number.power(base, exponent)`", or "did you mean `Number.squareRoot`?"
     /// for the same name written another way.
     pub fn hint(&self) -> String {
         match self.offered {
             Some(o) => format!("{} with `{}`{}", o.does, self.signature(), o.also.map_or(String::new(), |also| format!(", or {also}"))),
-            None => format!("did you mean `{}`?", self.signature()),
+            // A name that differs only in its spelling keeps the hint 0.18.2 gave.
+            None => format!("did you mean `{}`?", self.current),
         }
     }
 

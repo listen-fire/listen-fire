@@ -117,7 +117,7 @@ fn a_bare_word_of_another_language_names_the_built_in() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("Unknown function 'pow' — raise a number to a power with `Number.power(base, exponent)` — "), "{said:?}");
     let said = messages("  v = squareRoot(n)");
-    assert!(said[0].starts_with("Unknown function 'squareRoot' — did you mean `Number.squareRoot(x)`? — "), "{said:?}");
+    assert!(said[0].starts_with("Unknown function 'squareRoot' — did you mean `Number.squareRoot`? — "), "{said:?}");
 }
 
 #[test]

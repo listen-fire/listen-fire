@@ -168,7 +168,7 @@ test('another language spelling of a number built in is refused with the built i
   said(5, 'MOV_EXPR_PARSE', 'there is no `**` operator — raise a number to a power with `Number.power(base, exponent)`');
   said(6, 'MOV_EXPR_PARSE', 'Number.max(a, b) takes 2 arguments, got 1 — the largest of a list is `Number.largest(list)`');
   said(7, 'MOV_EXPR_PARSE', 'Number.largest(list) takes 1 argument, got 2 — the larger of two numbers is `Number.max(a, b)`');
-  said(8, 'MOV_V5_UNKNOWN_MEMBER', '`Number` has no member `square_root` — did you mean `Number.squareRoot(x)`?');
+  said(8, 'MOV_V5_UNKNOWN_MEMBER', '`Number` has no member `square_root` — did you mean `Number.squareRoot`?');
   said(9, 'MOV_FUNCTION_UNKNOWN', "Unknown function 'pow' — raise a number to a power with `Number.power(base, exponent)`");
 });
 

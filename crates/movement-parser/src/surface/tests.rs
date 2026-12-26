@@ -493,10 +493,10 @@ fn a_member_spelled_as_another_language_names_the_built_in() {
     );
     assert_eq!(
         named("Number.square_root(n)"),
-        ("`Number` has no member `square_root` — did you mean `Number.squareRoot(x)`?".into(), Some("Number.squareRoot(n)".into()))
+        ("`Number` has no member `square_root` — did you mean `Number.squareRoot`?".into(), Some("Number.squareRoot(n)".into()))
     );
     // Another namespace's member of the same name.
-    assert_eq!(named("Text.power(2, 8)"), ("`Text` has no member `power` — did you mean `Number.power(base, exponent)`?".into(), Some("Number.power(2, 8)".into())));
+    assert_eq!(named("Text.power(2, 8)"), ("`Text` has no member `power` — did you mean `Number.power`?".into(), Some("Number.power(2, 8)".into())));
     // Arguments that do not carry over (Python's `math.log(x, base)`) get no edit.
     assert_eq!(named("Number.log(x, 10)").1, None);
 }
@@ -509,11 +509,11 @@ fn the_wrong_spellings_table_answers_each_word() {
     let hint = |written: &str| meant(written).map(|m| m.hint());
     assert_eq!(hint("Math.max").as_deref(), Some("take the larger of two numbers with `Number.max(a, b)`, or the largest of a list with `Number.largest(list)`"));
     assert_eq!(hint("math.sqrt").as_deref(), Some("take a number's square root with `Number.squareRoot(x)`"));
-    assert_eq!(hint("float.square_root").as_deref(), Some("did you mean `Number.squareRoot(x)`?"));
-    assert_eq!(hint("int.to_base_string").as_deref(), Some("did you mean `Number.toBaseText(n, base)`?"));
-    assert_eq!(hint("int.bitwise_and").as_deref(), Some("did you mean `Number.bitwiseAnd(a, b)`?"));
+    assert_eq!(hint("float.square_root").as_deref(), Some("did you mean `Number.squareRoot`?"));
+    assert_eq!(hint("int.to_base_string").as_deref(), Some("did you mean `Number.toBaseText`?"));
+    assert_eq!(hint("int.bitwise_and").as_deref(), Some("did you mean `Number.bitwiseAnd`?"));
     assert_eq!(hint("pow").as_deref(), Some("raise a number to a power with `Number.power(base, exponent)`"));
-    assert_eq!(hint("power").as_deref(), Some("did you mean `Number.power(base, exponent)`?"));
+    assert_eq!(hint("power").as_deref(), Some("did you mean `Number.power`?"));
     // Nothing near, or more than one namespace holds it: no guess.
     assert_eq!(hint("Math.frobnicate"), None);
     assert_eq!(hint("sort"), None);
