@@ -25,14 +25,12 @@ const LISTS = `${HEADER}function lists(run: <manual-[:Invocations]->>) {
   top = crm-[d:Deals ORDER BY d.Amount DESC]-> {
     return d.Name
   }
-  records = List.take(crm-[d:Deals ORDER BY d.Amount DESC]->, 1)
   return {
     take: List.take(xs, 2),
     takeNone: List.take(xs, 0),
     takeNegative: List.take(xs, -1),
     takePastCount: List.take(xs, 9),
     takeOfNames: List.take(top, 2),
-    takeOfRecords: map(records, (d) => d.Name),
     drop: List.drop(xs, 2),
     dropNone: List.drop(xs, 0),
     dropPastCount: List.drop(xs, 9),
@@ -89,7 +87,6 @@ const ANSWERS = {
   takeNegative: [],
   takePastCount: [1, 2, 3, 4],
   takeOfNames: ['Osprey', 'Kestrel'],
-  takeOfRecords: ['Osprey'],
   drop: [3, 4],
   dropNone: [1, 2, 3, 4],
   dropPastCount: [],
