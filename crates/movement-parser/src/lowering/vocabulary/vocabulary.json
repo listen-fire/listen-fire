@@ -83,7 +83,25 @@
         { "name": "LARGEST", "params": ["list"] },
         { "name": "TO_PRECISION", "params": ["number", "places"] },
         { "name": "SORT", "params": ["list", "order?"] },
-        { "name": "TO_TEXT", "params": ["number"] }
+        { "name": "TO_TEXT", "params": ["number"] },
+        { "name": "POWER", "params": ["base", "exponent"] },
+        { "name": "MAX", "params": ["a", "b"] },
+        { "name": "MIN", "params": ["a", "b"] },
+        { "name": "MODULO", "params": ["a", "b"] },
+        { "name": "TRUNCATE", "params": ["x"] },
+        { "name": "SQUARE_ROOT", "params": ["x"] },
+        { "name": "EXPONENTIAL", "params": ["x"] },
+        { "name": "LOGARITHM", "params": ["x"] },
+        { "name": "PRODUCT", "params": ["list"] },
+        { "name": "LOOSELY_EQUALS", "params": ["a", "b", "tolerance"] },
+        { "name": "TO_BASE_TEXT", "params": ["n", "base"] },
+        { "name": "BASE_PARSE", "params": ["text", "base"] },
+        { "name": "BITWISE_AND", "params": ["a", "b"] },
+        { "name": "BITWISE_OR", "params": ["a", "b"] },
+        { "name": "BITWISE_EXCLUSIVE_OR", "params": ["a", "b"] },
+        { "name": "BITWISE_NOT", "params": ["n"] },
+        { "name": "BITWISE_SHIFT_LEFT", "params": ["n", "by"] },
+        { "name": "BITWISE_SHIFT_RIGHT", "params": ["n", "by"] }
       ]
     },
     {
