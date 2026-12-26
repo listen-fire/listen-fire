@@ -165,6 +165,50 @@ test('every list built in checks clean, runs, and answers as Gleam does at its e
   assert.deepEqual(run.returned.value, ANSWERS);
 });
 
+// The list functions never look inside a member, so a list of deals is cut as
+// a list of numbers is, and what comes out is still deals: a field read off
+// one, a map over them, and the plain records a walk's block answers.
+const RECORDS = `${HEADER}function records(run: <manual-[:Invocations]->>) {
+  deals = crm-[d:Deals ORDER BY d.Amount DESC]->
+  top = List.take(deals, 3)
+  best = first(top)
+  rows = crm-[d:Deals ORDER BY d.Amount DESC]-> {
+    return { name: d.Name, amount: d.Amount }
+  }
+  return {
+    top: map(top, (d) => d.Name),
+    bestAmount: best?.Amount,
+    two: map(List.take(deals, 2), (d) => d.Name),
+    reversed: map(List.reverse(deals), (d) => d.Name),
+    pairs: map(List.windowBy2(deals), (p) => p[0].Amount - p[1].Amount),
+    firstRow: List.take(rows, 1),
+  }
+}
+
+listen to manual-[:Invocations]-> fire records
+`;
+
+test('a list of deals is cut as a list of numbers is, and what comes out is still deals', () => {
+  const dir = dealsProject(RECORDS);
+  const checked = lf(dir, 'check');
+  assert.equal(checked.code, 0, checked.out);
+  assert.match(checked.out, / 0 error\(s\)/);
+  const ran = lf(dir, 'run', 'records');
+  assert.equal(ran.code, 0, ran.out);
+  const shown = lf(dir, 'runs', 'show', runId(ran.out), '--json');
+  assert.equal(shown.code, 0, shown.out);
+  const run = (JSON.parse(shown.out) as { run: { status: string; returned: { value: unknown } } }).run;
+  assert.equal(run.status, 'completed', shown.out);
+  assert.deepEqual(run.returned.value, {
+    top: ['Osprey', 'Kestrel', 'Vireo'],
+    bestAmount: 5,
+    two: ['Osprey', 'Kestrel'],
+    reversed: ['Vireo', 'Kestrel', 'Osprey'],
+    pairs: [2, 1],
+    firstRow: [{ name: 'Osprey', amount: 5 }],
+  });
+});
+
 const UNORDERED = `${HEADER}function unordered(run: <manual-[:Invocations]->>) {
   names = crm-[d:Deals]-> {
     return d.Name
@@ -175,6 +219,8 @@ const UNORDERED = `${HEADER}function unordered(run: <manual-[:Invocations]->>) {
   d = List.flatten([names])
   e = List.combinations(names, 2)
   f = List.repeat(names, 2)
+  deals = crm-[x:Deals]->
+  g = List.take(deals, 2)
   return a
 }
 
@@ -193,6 +239,7 @@ test('a list from a walk with no ORDER BY has no order to cut by, so List.take a
   refused(7, 'List.take');
   refused(8, 'List.reverse');
   refused(9, 'List.window');
+  refused(14, 'List.take');
   // These take any list: a members' order is not read.
   assert.ok(!/lists\.mvt:(10|11|12):[^\n]*MOV_FOLD_NEEDS_ORDER/.test(checked.out), checked.out);
 });
