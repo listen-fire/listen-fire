@@ -14,6 +14,7 @@ use crate::js_regex::{Regex, RegexError};
 use crate::list_builtins;
 use crate::number;
 use crate::text_builtins;
+use crate::url_builtins;
 use movement_parser::lowering::expression::{FilterOperator, OrderDirection, SortCompare};
 
 /// The 17 flat built-ins `applyMovementFunction` runs (`coalesce` is the
@@ -189,6 +190,15 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "text.to_code_points" => Ok(text_builtins::to_code_points(&a)),
         "text.from_code_point" => Ok(text_builtins::from_code_point(&a)),
         "url.host" => url_host(&a),
+        "url.parse" => Ok(url_builtins::parse(&a)),
+        "url.to_text" => url_builtins::to_text(&a),
+        "url.origin" => Ok(url_builtins::origin(&a)),
+        "url.merge" => Ok(url_builtins::merge(&a, &b)),
+        "url.path_segments" => Ok(url_builtins::path_segments(&a)),
+        "url.parse_query" => Ok(url_builtins::parse_query(&a)),
+        "url.query_to_text" => url_builtins::query_to_text(&a),
+        "url.percent_encode" => Ok(url_builtins::percent_encode(&a)),
+        "url.percent_decode" => Ok(url_builtins::percent_decode(&a)),
         "number.format" => Ok(number_format(&a, &b)),
         "number.sum" => Ok(number_fold(NumberFold::Sum, &a)),
         "number.average" => Ok(number_fold(NumberFold::Average, &a)),

@@ -1,3 +1,404 @@
+//! The URL built ins modelled on Gleam's `uri`
+//! (plans/next-release-2026-12-26/BUILTINS-PLAN.md, batch 5).
+//!
+//! A URL is read by RFC 3986, as Gleam's `uri.parse` reads one, and not by
+//! WHATWG (`url_parts`, which `Url.host` keeps): nothing is lower cased,
+//! resolved or added, so a URL written back is the URL that was read. A text
+//! that is no URL answers absent, and so does a percent escape that is
+//! broken or that decodes to bytes that are no text. The engine hands a
+//! program the same answer whatever runtime hosts it, as it has no parser of
+//! its own to differ: this is a few hundred lines over `std`.
+
+use crate::eval::EvalError;
+use crate::js::{Js, JsObject};
+
+/// A URL's seven parts, as `Url.parse` answers them.
+struct Uri {
+    scheme: Option<String>,
+    userinfo: Option<String>,
+    host: Option<String>,
+    port: Option<u64>,
+    path: String,
+    query: Option<String>,
+    fragment: Option<String>,
+}
+
+/// The largest whole number a program's number holds exactly.
+const LARGEST_PORT: u64 = 9_007_199_254_740_991;
+
+fn text_of(value: &Js) -> Option<String> {
+    (!value.is_nullish()).then(|| value.to_js_string())
+}
+
+/// A text that is made only of what RFC 3986 allows in the part it stands
+/// in: the unreserved characters, the sub delimiters, a percent escape of
+/// two hex digits, and any character past ASCII (as a person writes an
+/// address), and of `extra`.
+fn allowed_in(part: &str, extra: &[char]) -> bool {
+    let mut chars = part.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '%' => {
+                let escape: Vec<char> = chars.by_ref().take(2).collect();
+                if escape.len() != 2 || !escape.iter().all(char::is_ascii_hexdigit) {
+                    return false;
+                }
+            }
+            c if c.is_ascii_alphanumeric() || "-._~!$&'()*+,;=".contains(c) || !c.is_ascii() || extra.contains(&c) => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// The characters a path, a query and a fragment add to the unreserved ones.
+const PATH_EXTRA: [char; 3] = [':', '@', '/'];
+const QUERY_EXTRA: [char; 4] = [':', '@', '/', '?'];
+
+fn scheme_of(text: &str) -> Option<&str> {
+    let (scheme, _) = text.split_once(':')?;
+    let mut chars = scheme.chars();
+    (chars.next().is_some_and(|c| c.is_ascii_alphabetic()) && chars.all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))).then_some(scheme)
+}
+
+/// A host in brackets: an IPv6 address, or IPvFuture.
+fn ip_literal_ok(inside: &str) -> bool {
+    match inside.strip_prefix(['v', 'V']) {
+        Some(future) => !future.is_empty() && allowed_in(future, &[':']) && !future.contains('%'),
+        None => inside.contains(':') && inside.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.'),
+    }
+}
+
+/// `host`, `host:port` or `[ip]:port`, with the userinfo before it taken off.
+fn read_host_and_port(rest: &str) -> Option<(String, Option<u64>)> {
+    let (host, port) = if let Some(after) = rest.strip_prefix('[') {
+        let (inside, tail) = after.split_once(']')?;
+        if !ip_literal_ok(inside) {
+            return None;
+        }
+        let port = match tail {
+            "" => None,
+            tail => Some(tail.strip_prefix(':')?),
+        };
+        (format!("[{inside}]"), port)
+    } else {
+        match rest.rsplit_once(':') {
+            Some((host, port)) => (host.to_string(), Some(port)),
+            None => (rest.to_string(), None),
+        }
+    };
+    if !host.starts_with('[') && !allowed_in(&host, &[]) {
+        return None;
+    }
+    let port = match port {
+        None | Some("") => None,
+        Some(digits) if digits.bytes().all(|b| b.is_ascii_digit()) => Some(digits.parse::<u64>().ok().filter(|port| *port <= LARGEST_PORT)?),
+        Some(_) => return None,
+    };
+    Some((host, port))
+}
+
+fn parse_uri(text: &str) -> Option<Uri> {
+    let (rest, fragment) = match text.split_once('#') {
+        Some((rest, fragment)) => (rest, Some(fragment)),
+        None => (text, None),
+    };
+    let (rest, query) = match rest.split_once('?') {
+        Some((rest, query)) => (rest, Some(query)),
+        None => (rest, None),
+    };
+    if !fragment.is_none_or(|f| allowed_in(f, &QUERY_EXTRA)) || !query.is_none_or(|q| allowed_in(q, &QUERY_EXTRA)) {
+        return None;
+    }
+    let (scheme, rest) = match scheme_of(rest) {
+        Some(scheme) => (Some(scheme.to_string()), &rest[scheme.len() + 1..]),
+        None => (None, rest),
+    };
+    let (userinfo, host, port, path) = match rest.strip_prefix("//") {
+        Some(after) => {
+            let (authority, path) = after.split_at(after.find('/').unwrap_or(after.len()));
+            if authority.matches('@').count() > 1 {
+                return None;
+            }
+            let (userinfo, hostport) = match authority.split_once('@') {
+                Some((userinfo, hostport)) => (Some(userinfo.to_string()), hostport),
+                None => (None, authority),
+            };
+            if !userinfo.as_deref().is_none_or(|u| allowed_in(u, &[':'])) {
+                return None;
+            }
+            let (host, port) = read_host_and_port(hostport)?;
+            (userinfo, Some(host), port, path)
+        }
+        None => {
+            // Without a scheme, a colon in the first segment would read as one.
+            if scheme.is_none() && rest.split('/').next().is_some_and(|first| first.contains(':')) {
+                return None;
+            }
+            (None, None, None, rest)
+        }
+    };
+    if !allowed_in(path, &PATH_EXTRA) {
+        return None;
+    }
+    Some(Uri { scheme, userinfo, host, port, path: path.to_string(), query: query.map(String::from), fragment: fragment.map(String::from) })
+}
+
+fn text_or_absent(part: &Option<String>) -> Js {
+    part.as_deref().map_or(Js::Null, Js::str)
+}
+
+pub fn parse(text: &Js) -> Js {
+    let Some(uri) = text_of(text).and_then(|text| parse_uri(&text)) else { return Js::Null };
+    let mut parts = JsObject::new();
+    parts.set("scheme".into(), text_or_absent(&uri.scheme));
+    parts.set("userinfo".into(), text_or_absent(&uri.userinfo));
+    parts.set("host".into(), text_or_absent(&uri.host));
+    parts.set("port".into(), uri.port.map_or(Js::Null, |port| Js::Number(port as f64)));
+    parts.set("path".into(), Js::str(uri.path));
+    parts.set("query".into(), text_or_absent(&uri.query));
+    parts.set("fragment".into(), text_or_absent(&uri.fragment));
+    Js::object(parts)
+}
+
+/// A URL written as text. A path that has a host before it starts with a
+/// slash, so a host and a path never run together.
+fn write_uri(uri: &Uri) -> String {
+    let mut out = String::new();
+    if let Some(scheme) = &uri.scheme {
+        out.push_str(scheme);
+        out.push(':');
+    }
+    if let Some(host) = &uri.host {
+        out.push_str("//");
+        if let Some(userinfo) = &uri.userinfo {
+            out.push_str(userinfo);
+            out.push('@');
+        }
+        out.push_str(host);
+        if let Some(port) = uri.port {
+            out.push_str(&format!(":{port}"));
+        }
+        if !uri.path.is_empty() && !uri.path.starts_with('/') {
+            out.push('/');
+        }
+    }
+    out.push_str(&uri.path);
+    if let Some(query) = &uri.query {
+        out.push('?');
+        out.push_str(query);
+    }
+    if let Some(fragment) = &uri.fragment {
+        out.push('#');
+        out.push_str(fragment);
+    }
+    out
+}
+
+fn part_text(parts: &JsObject, key: &str) -> Result<Option<String>, EvalError> {
+    match parts.get(key) {
+        None | Some(Js::Null | Js::Undefined) => Ok(None),
+        Some(Js::String(text)) => Ok(Some(text.to_string())),
+        Some(other) => Err(EvalError::error(format!("Url.toText's {key} must be text, and this is {}", other.to_js_string()))),
+    }
+}
+
+fn part_port(parts: &JsObject) -> Result<Option<u64>, EvalError> {
+    match parts.get("port") {
+        None | Some(Js::Null | Js::Undefined) => Ok(None),
+        Some(Js::Number(n)) if n.fract() == 0.0 && *n >= 0.0 && *n <= LARGEST_PORT as f64 => Ok(Some(*n as u64)),
+        Some(other) => Err(EvalError::error(format!("Url.toText's port must be a whole number, and this is {}", other.to_js_string()))),
+    }
+}
+
+pub fn to_text(parts: &Js) -> Result<Js, EvalError> {
+    let Js::Object(parts) = parts else {
+        return Err(EvalError::error(format!("Url.toText takes the parts of a URL, a dict that Url.parse answers, and this is {}", parts.to_js_string())));
+    };
+    let uri = Uri {
+        scheme: part_text(parts, "scheme")?,
+        userinfo: part_text(parts, "userinfo")?,
+        host: part_text(parts, "host")?,
+        port: part_port(parts)?,
+        path: part_text(parts, "path")?.unwrap_or_default(),
+        query: part_text(parts, "query")?,
+        fragment: part_text(parts, "fragment")?,
+    };
+    Ok(Js::str(write_uri(&uri)))
+}
+
+/// An http or https URL's scheme, host and port, with the scheme's own port
+/// left out, so two spellings of one site are one text.
+pub fn origin(text: &Js) -> Js {
+    let Some(uri) = text_of(text).and_then(|text| parse_uri(&text)) else { return Js::Null };
+    let (Some(scheme), Some(host)) = (uri.scheme.as_deref().map(str::to_ascii_lowercase), uri.host.as_deref()) else { return Js::Null };
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return Js::Null,
+    };
+    if host.is_empty() {
+        return Js::Null;
+    }
+    let port = uri.port.filter(|port| *port != default_port).map(|port| format!(":{port}")).unwrap_or_default();
+    Js::str(format!("{scheme}://{}{port}", host.to_ascii_lowercase()))
+}
+
+/// RFC 3986's 5.2.4: `.` and `..` segments taken out of a path, its trailing
+/// slash and its empty segments kept.
+fn remove_dot_segments(path: &str) -> String {
+    let mut input = path;
+    let mut out = String::new();
+    let drop_last_segment = |out: &mut String| match out.rfind('/') {
+        Some(at) => out.truncate(at),
+        None => out.clear(),
+    };
+    while !input.is_empty() {
+        if let Some(rest) = input.strip_prefix("../").or_else(|| input.strip_prefix("./")) {
+            input = rest;
+        } else if input.starts_with("/./") {
+            input = &input[2..];
+        } else if input == "/." {
+            input = "/";
+        } else if input.starts_with("/../") {
+            input = &input[3..];
+            drop_last_segment(&mut out);
+        } else if input == "/.." {
+            input = "/";
+            drop_last_segment(&mut out);
+        } else if input == "." || input == ".." {
+            input = "";
+        } else {
+            let from = usize::from(input.starts_with('/'));
+            let end = input[from..].find('/').map_or(input.len(), |at| at + from);
+            out.push_str(&input[..end]);
+            input = &input[end..];
+        }
+    }
+    out
+}
+
+/// RFC 3986's 5.2.2: a relative reference resolved against a base that has a
+/// scheme and a host, as Gleam's `uri.merge` asks of its base.
+pub fn merge(base: &Js, relative: &Js) -> Js {
+    let (Some(base), Some(relative)) = (text_of(base).and_then(|text| parse_uri(&text)), text_of(relative).and_then(|text| parse_uri(&text))) else {
+        return Js::Null;
+    };
+    if base.scheme.is_none() || base.host.is_none() {
+        return Js::Null;
+    }
+    let resolved = if relative.scheme.is_some() {
+        Uri { path: remove_dot_segments(&relative.path), ..relative }
+    } else if relative.host.is_some() {
+        Uri { scheme: base.scheme, path: remove_dot_segments(&relative.path), ..relative }
+    } else {
+        let (path, query) = if relative.path.is_empty() {
+            (base.path.clone(), relative.query.or(base.query))
+        } else if relative.path.starts_with('/') {
+            (remove_dot_segments(&relative.path), relative.query)
+        } else {
+            let joined = match base.path.rfind('/') {
+                Some(at) => format!("{}{}", &base.path[..=at], relative.path),
+                None => format!("/{}", relative.path),
+            };
+            (remove_dot_segments(&joined), relative.query)
+        };
+        Uri { scheme: base.scheme, userinfo: base.userinfo, host: base.host, port: base.port, path, query, fragment: relative.fragment }
+    };
+    Js::str(write_uri(&resolved))
+}
+
+/// Gleam's `uri.path_segments`: the segments of a path with `.` and `..`
+/// resolved and the empty ones dropped, each as written.
+pub fn path_segments(path: &Js) -> Js {
+    let text = text_of(path).unwrap_or_default();
+    let mut kept: Vec<&str> = Vec::new();
+    for segment in text.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                kept.pop();
+            }
+            segment => kept.push(segment),
+        }
+    }
+    Js::array(kept.into_iter().map(Js::str).collect())
+}
+
+/// The bytes a percent encoded text stands for, as text; absent for an escape
+/// that is not two hex digits and for bytes that are no UTF-8.
+fn decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let digits = std::str::from_utf8(bytes.get(at + 1..at + 3)?).ok()?;
+            out.push(u8::from_str_radix(digits, 16).ok().filter(|_| digits.bytes().all(|b| b.is_ascii_hexdigit()))?);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Everything but the unreserved characters, as an escape of each UTF-8 byte.
+fn encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+pub fn percent_encode(text: &Js) -> Js {
+    text_of(text).map_or(Js::Null, |text| Js::str(encode(&text)))
+}
+
+pub fn percent_decode(text: &Js) -> Js {
+    text_of(text).and_then(|text| decode(&text)).map_or(Js::Null, Js::str)
+}
+
+/// A query's pairs, each side decoded with a `+` read as a space first, so
+/// an escaped `%2B` stays a plus.
+pub fn parse_query(query: &Js) -> Js {
+    let Some(query) = text_of(query) else { return Js::Null };
+    let mut pairs = Vec::new();
+    for section in query.split('&').filter(|section| !section.is_empty()) {
+        let (key, value) = section.split_once('=').unwrap_or((section, ""));
+        let read = |side: &str| decode(&side.replace('+', " "));
+        let (Some(key), Some(value)) = (read(key), read(value)) else { return Js::Null };
+        pairs.push(Js::array(vec![Js::str(key), Js::str(value)]));
+    }
+    Js::array(pairs)
+}
+
+pub fn query_to_text(pairs: &Js) -> Result<Js, EvalError> {
+    let Js::Array(pairs) = pairs else {
+        return if pairs.is_nullish() { Ok(Js::str("")) } else { Err(not_pairs(pairs)) };
+    };
+    let mut written = Vec::new();
+    for pair in pairs.items().iter() {
+        let sides = match pair {
+            Js::Array(sides) => sides.items().clone(),
+            _ => Vec::new(),
+        };
+        let [Js::String(key), Js::String(value)] = sides.as_slice() else { return Err(not_pairs(pair)) };
+        written.push(format!("{}={}", encode(&key.to_string()), encode(&value.to_string())));
+    }
+    Ok(Js::str(written.join("&")))
+}
+
+fn not_pairs(given: &Js) -> EvalError {
+    EvalError::error(format!("Url.queryToText takes pairs of a key and a value, and this is {}", given.to_js_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::js::Js;
@@ -71,8 +472,8 @@ mod tests {
         assert_eq!(parse("file:///etc/hosts"), parts(json!("file"), json!(null), json!(""), json!(null), "/etc/hosts", json!(null), json!(null)));
         // An empty port is no port; the text is kept as written, not normalised.
         assert_eq!(parse("HTTP://Example.COM:/X"), parts(json!("HTTP"), json!(null), json!("Example.COM"), json!(null), "/X", json!(null), json!(null)));
-        // Query and fragment hold what follows their mark, `?` and `#` inside included.
-        assert_eq!(parse("a?b?c#d#e"), parts(json!(null), json!(null), json!(null), json!(null), "a", json!("b?c"), json!("d#e")));
+        // Query and fragment hold what follows their mark, a `?` inside included.
+        assert_eq!(parse("a?b?c#d?e"), parts(json!(null), json!(null), json!(null), json!(null), "a", json!("b?c"), json!("d?e")));
         assert_eq!(parse(""), parts(json!(null), json!(null), json!(null), json!(null), "", json!(null), json!(null)));
         assert_eq!(parse("é/ü?ö#ä"), parts(json!(null), json!(null), json!(null), json!(null), "é/ü", json!("ö"), json!("ä")));
     }
@@ -94,6 +495,7 @@ mod tests {
             "a b",
             "http://example.com/<>",
             "http://example.com/a[0]",
+            "a#b#c",
             "\u{1}",
         ] {
             assert_eq!(parse(text), json!(null), "{text}");
