@@ -249,8 +249,8 @@ test('a text repeated past the size one text may have fails the run with the tex
 });
 
 const FRACTION = `${HEADER}function fraction(run: <manual-[:Invocations]->>) {
-  count = Number.max(0.5, 0)
-  return Text.dropStart("abc", count)
+  half = Number.max(0.5, 0)
+  return Text.dropStart("abc", half)
 }
 
 listen to manual-[:Invocations]-> fire fraction
