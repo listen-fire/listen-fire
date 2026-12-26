@@ -172,6 +172,10 @@ pub enum Returns {
     MaybeAbsentText,
     /// Two texts, or absent (`Text.splitOnce`'s: what comes before and after).
     MaybeAbsentTextPair,
+    /// Pairs of texts, or absent (`Url.parseQuery`'s: each key with its value).
+    MaybeAbsentTextPairs,
+    /// A URL's seven parts, or absent (`Url.parse`'s).
+    MaybeAbsentUrlParts,
     MaybeAbsentNumber,
     MaybeAbsentDate,
     MaybeAbsentDatetime,
@@ -197,7 +201,9 @@ impl Returns {
             Returns::ListOfText => Ty::list(Ty::Text),
             Returns::ListOfNumber => Ty::list(Ty::Number),
             Returns::MaybeAbsentText => maybe_absent(Ty::Text),
-            Returns::MaybeAbsentTextPair => maybe_absent(Ty::Tuple { of: std::rc::Rc::new(vec![Some(Ty::Text), Some(Ty::Text)]), rest: None }),
+            Returns::MaybeAbsentTextPair => maybe_absent(text_pair()),
+            Returns::MaybeAbsentTextPairs => maybe_absent(Ty::list(text_pair())),
+            Returns::MaybeAbsentUrlParts => maybe_absent(url_parts()),
             Returns::MaybeAbsentNumber => maybe_absent(Ty::Number),
             Returns::MaybeAbsentDate => maybe_absent(Ty::Date),
             Returns::MaybeAbsentDatetime => maybe_absent(Ty::Datetime),
@@ -205,6 +211,31 @@ impl Returns {
             Returns::Derived => return None,
         })
     }
+}
+
+fn text_pair() -> Ty {
+    Ty::Tuple { of: std::rc::Rc::new(vec![Some(Ty::Text), Some(Ty::Text)]), rest: None }
+}
+
+/// What `Url.parse` answers: Gleam's `Uri` as a dict of its seven parts, each
+/// absent where the URL has none and the path always text.
+fn url_parts() -> Ty {
+    let part = |ty: Ty| Some(maybe_absent(ty));
+    let shape: movement_parser::catalog::types::JsMap<Option<Ty>> = movement_parser::catalog::types::JsMap(
+        [
+            ("scheme", part(Ty::Text)),
+            ("userinfo", part(Ty::Text)),
+            ("host", part(Ty::Text)),
+            ("port", part(Ty::Number)),
+            ("path", Some(Ty::Text)),
+            ("query", part(Ty::Text)),
+            ("fragment", part(Ty::Text)),
+        ]
+        .into_iter()
+        .map(|(key, ty)| (key.to_string(), ty))
+        .collect(),
+    );
+    Ty::Dict { of: std::rc::Rc::new(Ty::Json), shape: Some(std::rc::Rc::new(shape)) }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -434,6 +465,15 @@ pub static STANDARD_LIBRARY: &[Builtin] = &[
     b!("TEXT.TO_CODE_POINTS", [p("text", T::Text)], R::ListOfNumber, "a text's Unicode code points — TEXT.TO_CODE_POINTS(\"Hi\") is [72, 105]; empty text is []", family),
     b!("TEXT.FROM_CODE_POINT", [p("numbers", T::Numbers)], R::MaybeAbsentText, "the text a list of Unicode code points makes — TEXT.FROM_CODE_POINT([72, 105]) is \"Hi\"; absent if any member is no Unicode scalar value", family),
     b!("URL.HOST", [p("text", T::Text)], R::MaybeAbsentText, "the host of a URL or a scheme-less address, lowercased and otherwise verbatim (`www.` kept, no port, no path) — URL.HOST(\"https://WWW.Acme.com:8080/x\") is \"www.acme.com\", URL.HOST(\"acme.com:8080\") is \"acme.com\"; an email (`joe@acme.com`) is not a host, and text that names no address at all is absent", family),
+    b!("URL.PARSE", [p("text", T::Text)], R::MaybeAbsentUrlParts, "a URL read by RFC 3986 into its parts { scheme, userinfo, host, port, path, query, fragment }, each absent where the URL has none and the path always text — URL.PARSE(\"https://acme.com:8080/a?b=c#d\") is { scheme: \"https\", userinfo: null, host: \"acme.com\", port: 8080, path: \"/a\", query: \"b=c\", fragment: \"d\" }; text that is no URL is absent", family),
+    b!("URL.TO_TEXT", [p("parts", T::Dict)], R::Text, "a URL's parts, as URL.PARSE answers them, written as text, a part left out where it is absent — URL.TO_TEXT({ scheme: \"http\", host: \"acme.com\", path: \"/a\", query: \"b=c\" }) is \"http://acme.com/a?b=c\"", family),
+    b!("URL.ORIGIN", [p("text", T::Text)], R::MaybeAbsentText, "the scheme, host and port of an http or https URL, lowercased, without the scheme's default port — URL.ORIGIN(\"https://acme.com:443/a\") is \"https://acme.com\"; absent for any other scheme or for a URL with no host", family),
+    b!("URL.MERGE", [p("base", T::Text), p("relative", T::Text)], R::MaybeAbsentText, "a relative URL resolved against an absolute base, as RFC 3986 says — URL.MERGE(\"http://acme.com/a/b\", \"../c\") is \"http://acme.com/c\"; absent when the base has no scheme and host, or either is no URL", family),
+    b!("URL.PATH_SEGMENTS", [p("path", T::Text)], R::ListOfText, "the segments of a URL's path, `.` and `..` resolved and empty segments dropped, each kept as written — URL.PATH_SEGMENTS(\"/a/./b/../c//d\") is [\"a\", \"c\", \"d\"]", family),
+    b!("URL.PARSE_QUERY", [p("query", T::Text)], R::MaybeAbsentTextPairs, "a query's keys and values, each percent decoded and a `+` read as a space, as a list of [key, value] pairs — URL.PARSE_QUERY(\"a=1&b=x%20y\") is [[\"a\", \"1\"], [\"b\", \"x y\"]]; a key with no `=` has the value \"\"; absent for a broken percent escape", family),
+    b!("URL.QUERY_TO_TEXT", [p("pairs", T::Nested)], R::Text, "a list of [key, value] pairs written as a query, each percent encoded — URL.QUERY_TO_TEXT([[\"a\", \"1\"], [\"b\", \"x y\"]]) is \"a=1&b=x%20y\"; [] is the empty text", family),
+    b!("URL.PERCENT_ENCODE", [p("text", T::Text)], R::Text, "a text with every character but letters, digits and `-._~` written as percent escapes of its UTF-8 bytes — URL.PERCENT_ENCODE(\"100% great\") is \"100%25%20great\"", family),
+    b!("URL.PERCENT_DECODE", [p("text", T::Text)], R::MaybeAbsentText, "a text with its percent escapes read as UTF-8 bytes, a `+` left as it is — URL.PERCENT_DECODE(\"100%25%20great+fun\") is \"100% great+fun\"; absent for a broken escape or for bytes that are no text", family),
     b!("LIST.DISTINCT", [p("list", T::List)], R::Derived, "a list of plain values with repeats removed (equal as `==` compares them), each kept where it first appears — an ordered list stays in order, one in no order stays in none", family),
     b!("LIST.TAKE", [p("list", T::AnyList), p("count", T::Number)], R::Derived, "the first members of a list — LIST.TAKE([1, 2, 3], 2) is [1, 2]; a count of 0 or below is [], and one past the list is the whole list. A list in no order has no first members", family),
     b!("LIST.DROP", [p("list", T::AnyList), p("count", T::Number)], R::Derived, "a list without its first members — LIST.DROP([1, 2, 3], 2) is [3]; a count of 0 or below is the whole list, and one past the list is []. A list in no order has no first members", family),
@@ -665,6 +705,9 @@ fn absence_of(name: &str) -> Option<Absence> {
         "TEXT.REPLACE_ALL" | "TEXT.TRIM_START" | "TEXT.TRIM_END" | "TEXT.REMOVE_PREFIX" | "TEXT.REMOVE_SUFFIX" | "TEXT.CROP" | "TEXT.REPEAT" | "TEXT.CAPITALISE" | "TEXT.FIRST" | "TEXT.LAST"
         | "TEXT.SLICE" | "TEXT.DROP_START" | "TEXT.DROP_END" | "TEXT.PAD_START" | "TEXT.PAD_END" | "TEXT.REVERSE" => (&[0], &[]),
         "NUMBER.TO_TEXT" | "BOOLEAN.TO_TEXT" | "DATETIME.TO_DATE" | "DATETIME.FORMAT" => (&[0], &[]),
+        // The URL functions from Gleam's `uri` that read a text and answer text, a URL's parts or pairs.
+        "URL.PARSE" | "URL.ORIGIN" | "URL.PARSE_QUERY" | "URL.PERCENT_ENCODE" | "URL.PERCENT_DECODE" => (&[0], &[]),
+        "URL.MERGE" => (&[0, 1], &[]),
         // The retired readers of any plain value: text that reads as no date answers nothing.
         "DATE" | "DATETIME" => (&[0], &[0]),
         // A date or a date and time is always a day; text is read by `Date.parse` or `DateTime.parse` first.

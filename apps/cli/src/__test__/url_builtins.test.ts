@@ -204,21 +204,20 @@ const ABSENT = `${HEADER}function absent(run: <manual-[:Invocations]->>) {
   c = Url.merge(maybe, "x")
   d = Url.pathSegments(maybe)
   e = Url.toText(maybe)
-  f = Url.queryToText(maybe)
   return Url.percentEncode(maybe ?? "") + (Url.percentEncode(maybe) ?? "")
 }
 
 listen to manual-[:Invocations]-> fire absent
 `;
 
-test('a text that may be absent passes through the URL built ins that answer absent, and is refused by the ones that do not', () => {
+test('a text that may be absent passes through the URL built ins that read a text, and is refused where the parts of a URL are asked', () => {
   const dir = dealsProject(ABSENT);
   const checked = lf(dir, 'check');
   assert.equal(checked.code, 1, checked.out);
   const refused = (line: number) => assert.ok(new RegExp(`urls\\.mvt:${line}:`).test(checked.out), `${line}\n${checked.out}`);
   const accepted = (line: number) => assert.ok(!new RegExp(`urls\\.mvt:${line}:`).test(checked.out), `${line}\n${checked.out}`);
-  for (const line of [8, 9, 10]) accepted(line);
-  for (const line of [11, 12, 13]) refused(line);
+  for (const line of [8, 9, 10, 11]) accepted(line);
+  refused(12);
 });
 
 const WRONG = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {

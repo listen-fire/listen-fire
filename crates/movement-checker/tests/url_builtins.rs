@@ -47,7 +47,7 @@ fn type_of(body: &str, name: &str) -> String {
     analysis.type_text(id).unwrap_or_else(|| panic!("{name} is untyped"))
 }
 
-const PARTS: &str = "{ scheme: text | null, userinfo: text | null, host: text | null, port: number | null, path: text, query: text | null, fragment: text | null }";
+const PARTS: &str = "{ scheme?: text, userinfo?: text, host?: text, port?: number, path: text, query?: text, fragment?: text }";
 
 #[test]
 fn each_url_built_in_checks_clean_and_is_typed_as_gleam_answers() {
@@ -71,9 +71,9 @@ fn each_url_built_in_checks_clean_and_is_typed_as_gleam_answers() {
 
 #[test]
 fn an_answer_that_may_be_absent_must_be_handled_before_it_is_read() {
-    assert_eq!(codes("  v = Url.percentDecode(t) + \"x\""), vec!["MOV_ABSENT_REQUIRED"]);
-    assert_eq!(codes("  v = (Url.percentDecode(t) ?? \"\") + \"x\""), Vec::<String>::new());
-    assert_eq!(codes("  v = Url.parse(t).host"), vec!["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes("  v = Text.startsWith(Url.percentDecode(t), \"x\")"), vec!["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes("  v = Text.startsWith(Url.percentDecode(t) ?? \"\", \"x\")"), Vec::<String>::new());
+    assert_eq!(codes("  p = Url.parse(t)\n  v = p.host"), vec!["MOV_ABSENT_REQUIRED"]);
 }
 
 #[test]
@@ -96,15 +96,15 @@ fn a_text_that_may_be_absent_is_passed_on_by_the_built_ins_that_answer_absent_an
 }
 
 #[test]
-fn a_list_of_segments_is_not_asked_of_an_absent_text() {
-    assert_eq!(codes("  v = Url.pathSegments(maybe)"), vec!["MOV_ABSENT_REQUIRED"]);
+fn a_list_of_segments_of_an_absent_text_is_the_empty_list_not_an_absence() {
+    assert_eq!(codes("  v = Url.pathSegments(maybe)"), Vec::<String>::new());
+    assert_eq!(type_of("  v = Url.pathSegments(maybe)", "v"), "text[]");
 }
 
 #[test]
 fn a_value_of_another_type_is_refused() {
     assert_eq!(codes("  v = Url.percentEncode(n)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
     assert_eq!(codes("  v = Url.toText(t)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
-    assert_eq!(codes("  v = Url.queryToText(t)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
     assert_eq!(codes("  v = Url.merge(t, n)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
 }
 

@@ -88,6 +88,8 @@ impl CurrentBuiltin {
             Returns::ListOfNumber => "Returns a list of numbers.",
             Returns::MaybeAbsentText => "Returns text, or null.",
             Returns::MaybeAbsentTextPair => "Returns a pair of texts, or null.",
+            Returns::MaybeAbsentTextPairs => "Returns a list of pairs of texts, or null.",
+            Returns::MaybeAbsentUrlParts => "Returns the parts of a URL, or null.",
             Returns::MaybeAbsentNumber => "Returns a number, or null.",
             Returns::MaybeAbsentDate => "Returns a date, or null.",
             Returns::MaybeAbsentDatetime => "Returns a date and time, or null.",
