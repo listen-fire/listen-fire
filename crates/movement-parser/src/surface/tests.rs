@@ -523,6 +523,32 @@ fn the_wrong_spellings_table_answers_each_word() {
     assert_eq!(op("~").as_deref(), Some("flip the bits of a whole number with `Number.bitwiseNot(n)`"));
 }
 
+/// The list built ins modelled on Gleam's `list`: each spelled as another
+/// language spells it is answered with the one it means.
+#[test]
+fn a_wrong_spelling_of_a_list_built_in_is_answered_with_the_one_it_means() {
+    use super::table::meant;
+    let hint = |written: &str| meant(written).map(|m| m.hint());
+    assert_eq!(hint("Text.take").as_deref(), Some("did you mean `List.take`?"));
+    assert_eq!(hint("take").as_deref(), Some("did you mean `List.take`?"));
+    assert_eq!(hint("List.key_find").as_deref(), Some("did you mean `List.keyFind`?"));
+    assert_eq!(hint("List.sized_chunk").as_deref(), Some("did you mean `List.sizedChunk`?"));
+    assert_eq!(hint("List.window_by_2").as_deref(), Some("did you mean `List.windowBy2`?"));
+    assert_eq!(hint("List.combination_pairs").as_deref(), Some("did you mean `List.combinationPairs`?"));
+    assert_eq!(hint("List.strict_zip").as_deref(), Some("did you mean `List.strictZip`?"));
+    assert_eq!(hint("List.tail").as_deref(), Some("drop the first member of a list with `List.rest(list)`"));
+    assert_eq!(hint("tail").as_deref(), Some("drop the first member of a list with `List.rest(list)`"));
+    assert_eq!(hint("List.flat").as_deref(), Some("join the lists of a list into one with `List.flatten(lists)`"));
+    assert_eq!(hint("List.reversed").as_deref(), Some("turn a list around with `List.reverse(list)`"));
+    assert_eq!(hint("list.skip").as_deref(), Some("leave out the first members of a list with `List.drop(list, count)`"));
+    assert_eq!(hint("List.limit").as_deref(), Some("keep the first members of a list with `List.take(list, count)`"));
+    assert_eq!(hint("List.pairwise").as_deref(), Some("pair each member of a list with the next with `List.windowBy2(list)`"));
+    assert_eq!(hint("List.sliding").as_deref(), Some("slide a window over a list with `List.window(list, size)`"));
+    assert_eq!(hint("List.chunked").as_deref(), Some("cut a list into pieces of a size with `List.sizedChunk(list, size)`"));
+    assert_eq!(hint("List.interpose").as_deref(), Some("put a value between the members of a list with `List.intersperse(list, between)`"));
+    assert_eq!(hint("List.replicate").as_deref(), Some("build a list of one value repeated with `List.repeat(value, times)`"));
+}
+
 fn program(source: &str) -> crate::ast::Program {
     crate::stmt::parse_program(source, false).unwrap_or_else(|e| panic!("{source}: {e:?}"))
 }

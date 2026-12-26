@@ -1,0 +1,161 @@
+//! The list built ins modelled on Gleam's `list` that never look inside their
+//! members: each is typed from the list it is given, never per member type;
+//! one that reads members by position refuses a list in no order, naming the
+//! two forms that work; and one that may answer a long list needs no order.
+
+use movement_checker::query::analyze;
+use movement_checker::{CheckOptions, Diagnostic, Severity, check_source};
+use movement_parser::ast::Loc;
+use movement_parser::catalog::types::CatalogSnapshot;
+
+const CATALOG: &str = r#"{"adapters":{},"credentials":{},"plugins":{}}"#;
+
+const HEAD: &str = "function go(t: <text>, n: <number>, xs: <number[]>, ys: <text[]>, xss: <number[][]>, maybe: <number[] | null>) {\n  by = List.groupBy([\"a\", \"b\"], (s) => s)\n  pairs = List.zip(ys, xs)\n";
+
+fn source(body: &str) -> String {
+    format!("{HEAD}{body}\n  return 1\n}}\n")
+}
+
+fn options() -> CheckOptions<'static> {
+    CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones }
+}
+
+fn told(body: &str) -> Vec<Diagnostic> {
+    let source = source(body);
+    check_source(&source, &CatalogSnapshot::load(CATALOG).unwrap(), options())
+        .unwrap_or_else(|e| panic!("{source}: {e:?}"))
+        .into_iter()
+        .filter(|d| d.severity != Some(Severity::Info))
+        .collect()
+}
+
+fn codes(body: &str) -> Vec<String> {
+    told(body).into_iter().map(|d| d.code).collect()
+}
+
+fn messages(body: &str) -> Vec<String> {
+    told(body).into_iter().map(|d| d.message).collect()
+}
+
+fn type_of(body: &str, name: &str) -> String {
+    let source = source(body);
+    let program = movement_parser::stmt::parse_program(&source, false).unwrap();
+    let analysis = analyze(&program, &CatalogSnapshot::load(CATALOG).unwrap(), options());
+    let last = source.lines().count() - 1;
+    let id = analysis.resolve(Loc { line: last, col: 3 }, name).unwrap_or_else(|| panic!("{name} is not bound"));
+    analysis.type_text(id).unwrap_or_else(|| panic!("{name} is untyped"))
+}
+
+/// Each call, and the type of its answer: the list's own member type, in a
+/// list, a pair or a tuple, as TypeScript types `take<T>(xs: T[], n: number): T[]`.
+const TYPED: [(&str, &str); 23] = [
+    ("List.take(xs, 2)", "number[]"),
+    ("List.drop(ys, 2)", "text[]"),
+    ("List.rest(xs)", "number[] | null"),
+    ("List.reverse(ys)", "text[]"),
+    ("List.split(xs, 1)", "[number[], number[]]"),
+    ("List.zip(xs, ys)", "[number, text][]"),
+    ("List.strictZip(xs, ys)", "[number, text][] | null"),
+    ("List.unzip(pairs)", "[text[], number[]]"),
+    ("List.transpose(xss)", "number[][]"),
+    ("List.interleave(xss)", "number[]"),
+    ("List.intersperse(xs, 0)", "number[]"),
+    ("List.window(ys, 2)", "text[][]"),
+    ("List.windowBy2(xs)", "[number, number][]"),
+    ("List.sizedChunk(xs, 2)", "number[][]"),
+    ("List.repeat(t, 2)", "text[]"),
+    ("List.combinations(ys, 2)", "text[][]"),
+    ("List.combinationPairs(xs)", "[number, number][]"),
+    ("List.permutations(xs)", "number[][]"),
+    ("List.flatten(xss)", "number[]"),
+    ("List.keyFind(pairs, \"a\")", "number | null"),
+    ("List.keyFilter(pairs, \"a\")", "number[]"),
+    ("List.keyPop(pairs, \"a\")", "[number, [text, number][]] | null"),
+    ("List.keySet(pairs, \"a\", 1)", "[text, number][]"),
+];
+
+#[test]
+fn each_list_built_in_checks_clean_and_is_typed_from_the_list_it_is_given() {
+    for (call, ty) in TYPED {
+        let body = format!("  v = {call}");
+        assert_eq!(codes(&body), Vec::<String>::new(), "{call}");
+        assert_eq!(type_of(&body, "v"), ty, "{call}");
+    }
+}
+
+#[test]
+fn a_list_that_may_be_absent_is_an_empty_one_and_the_answer_that_may_be_absent_must_be_handled() {
+    assert_eq!(codes("  v = List.take(maybe, 2)"), Vec::<String>::new());
+    assert_eq!(codes("  v = List.rest(xs) + 1"), vec!["MOV_ABSENT_REQUIRED"]);
+    assert_eq!(codes("  v = List.rest(xs) ?? []"), Vec::<String>::new());
+}
+
+#[test]
+fn a_value_that_is_not_a_list_is_refused() {
+    assert_eq!(codes("  v = List.take(t, 2)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(codes("  v = List.reverse(n)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
+    assert_eq!(codes("  v = List.take(xs, t)"), vec!["MOV_BUILTIN_ARG_TYPE"]);
+}
+
+#[test]
+fn a_function_that_reads_by_position_refuses_a_list_in_no_order() {
+    for call in [
+        "List.take(Dict.keys(by), 1)",
+        "List.drop(Dict.keys(by), 1)",
+        "List.rest(Dict.keys(by))",
+        "List.reverse(Dict.keys(by))",
+        "List.split(Dict.keys(by), 1)",
+        "List.zip(Dict.keys(by), ys)",
+        "List.zip(ys, Dict.keys(by))",
+        "List.strictZip(Dict.keys(by), ys)",
+        "List.intersperse(Dict.keys(by), \",\")",
+        "List.window(Dict.keys(by), 2)",
+        "List.windowBy2(Dict.keys(by))",
+        "List.sizedChunk(Dict.keys(by), 2)",
+        "List.keyFind(Dict.values(by), \"a\")",
+        "List.keyPop(Dict.values(by), \"a\")",
+        "List.keySet(Dict.values(by), \"a\", \"b\")",
+        "List.unzip(Dict.values(by))",
+        "List.transpose(Dict.values(by))",
+        "List.interleave(Dict.values(by))",
+    ] {
+        assert_eq!(codes(&format!("  v = {call}")), vec!["MOV_FOLD_NEEDS_ORDER"], "{call}");
+    }
+}
+
+#[test]
+fn the_refusal_names_the_two_forms_that_work() {
+    let said = messages("  v = List.take(Dict.keys(by), 1)");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("List.take reads a list by the place of its members, and"), "{said:?}");
+    assert!(said[0].contains("no particular order"), "{said:?}");
+    assert!(said[0].contains("Order the traversal it came from"), "{said:?}");
+    assert!(said[0].contains("sort the list"), "{said:?}");
+}
+
+#[test]
+fn a_function_that_takes_any_list_does_not_read_its_order() {
+    for call in [
+        "List.flatten([Dict.keys(by)])",
+        "List.combinations(Dict.keys(by), 2)",
+        "List.combinationPairs(Dict.keys(by))",
+        "List.permutations(Dict.keys(by))",
+        "List.keyFilter(Dict.values(by), \"a\")",
+        "List.repeat(Dict.keys(by), 2)",
+    ] {
+        let said = codes(&format!("  v = {call}"));
+        assert!(!said.iter().any(|c| c == "MOV_FOLD_NEEDS_ORDER"), "{call}: {said:?}");
+    }
+}
+
+#[test]
+fn a_list_ordered_by_a_sort_is_cut_by_its_order() {
+    assert_eq!(codes("  v = List.take(Text.sort(Dict.keys(by)), 1)"), Vec::<String>::new());
+}
+
+#[test]
+fn a_function_that_keeps_the_order_of_what_it_is_given_stays_in_no_order() {
+    assert_eq!(codes("  v = first(List.flatten(Dict.values(by)))"), vec!["MOV_FOLD_NEEDS_ORDER"]);
+    assert_eq!(codes("  v = first(List.keyFilter(Dict.values(by), \"a\"))"), vec!["MOV_FOLD_NEEDS_ORDER"]);
+    assert_eq!(codes("  v = first(List.permutations(Dict.keys(by)))"), vec!["MOV_FOLD_NEEDS_ORDER"]);
+}
