@@ -609,6 +609,19 @@ total = Number.sum(sizes)
 most  = Number.largest(sizes)
 ```
 
+### number-maths
+
+Raise a number to a power, or take the larger of two numbers
+search: power exponent raise squared square root pow larger smaller of two numbers remainder modulo truncate logarithm bitwise hex binary base
+
+```body
+grown = (Number.power(1.05, 3) ?? 0) * 100
+fee   = Number.max(grown * 0.02, 5)
+hex   = Number.toBaseText(255, 16) ?? ""
+```
+
+A function that has no answer for some numbers (a power past the largest number, the square root of a negative) answers absent, so give it a fallback with `??`.
+
 ### map-and-filter
 
 Transform or filter a list
