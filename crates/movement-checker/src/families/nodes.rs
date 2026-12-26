@@ -1012,6 +1012,17 @@ use crate::types::declared::{MisfitOptions, describe_shape_node, run_built_landi
 use crate::types::field::{Ty, spell_type, field_type_equals};
 use crate::types::position::{LocalEdge, LocalNode, describe_position, position_ref_in, positions_match};
 
+/// A field a built node is given: its name, the type of what it holds,
+/// where, the spread that supplies it (`...source`), and the value as
+/// written where it is written inline.
+struct GraphField<'a> {
+    name: &'a str,
+    have: Option<&'a Ty>,
+    span: Span,
+    via: Option<&'a str>,
+    written: Option<(&'a movement_parser::ast::ExprSlot, ScopeId)>,
+}
+
 /// A run-local edge's promise: readable, and nothing else; sequenced when its
 /// author said in what order.
 pub fn local_edge_schema(name: &str, sequenced: Option<movement_parser::catalog::types::EdgeSequencing>) -> movement_parser::catalog::types::EdgeSchema {
@@ -1511,14 +1522,17 @@ impl Checker<'_> {
                     // A value holding a record somewhere inside is refused
                     // above; its field is not judged again.
                     let holds = holds_records(typed.ty.as_ref()) || holds_records(typed.may_hold.as_ref());
-                    let ty = self.node_value_entry_type(name, value, *span, typed.expr.as_ref(), typed.ty, scope);
-                    edges.shift_remove(name);
-                    reads.insert(name.clone(), ty.clone());
+                    let mut ty = self.node_value_entry_type(name, value, *span, typed.expr.as_ref(), typed.ty, scope);
                     if let Some(required) = required
                         && !holds
                     {
-                        self.check_graph_field(name, ty.as_ref(), required, *span, None);
+                        let given = GraphField { name, have: ty.as_ref(), span: *span, via: None, written: Some((value, scope)) };
+                        if let Some(met) = self.check_graph_field(required, given) {
+                            ty = Some(met);
+                        }
                     }
+                    edges.shift_remove(name);
+                    reads.insert(name.clone(), ty);
                 }
                 NodeEntry::Nodes { name, nodes, span } => {
                     let child = self.graph_child(name, required, *span);
@@ -1570,16 +1584,30 @@ impl Checker<'_> {
     }
 
     /// `checkGraphField`: a field written in a body that has to satisfy `required`.
-    fn check_graph_field(&mut self, name: &str, have: Option<&Ty>, required: &Required, span: Span, via: Option<&str>) {
-        if required.declared().is_none() {
-            return;
-        }
+    /// A field a built node is given, against the field the node declares.
+    /// The type the node holds it as where the declared type took what was
+    /// written in a way its kind alone does not say (a choice's own value).
+    fn check_graph_field(&mut self, required: &Required, given: GraphField<'_>) -> Option<Ty> {
+        let GraphField { name, have, span, via, written } = given;
+        required.declared()?;
         let Some(want) = required.field(name) else {
             self.report_graph_unknown(name, required, span, false);
-            return;
+            return None;
         };
         let shape = describe_shape_node(&required.position);
-        let Some(have) = have else { return };
+        let have = have?;
+        // A value written inline meets the field as it meets a write's field.
+        if !field_assignable(have, &want)
+            && let Some(written) = written
+        {
+            use crate::families::plain_text::{Meeting, Met, Place, Taker};
+            let taker = Taker { takes: format!("{shape} declares `{name}` as"), after: String::new(), written: None, place: Place::Field { fill: false }, remedy: crate::binding_types::absence_remedy(None) };
+            match self.meet_declared(Meeting { written: Some(written.into()), found: Some(have), span }, &want, &taker) {
+                Some(Met::Fits) => return Some(want),
+                Some(Met::Typed { refused, typed }) if refused.is_empty() && field_assignable(&typed, &want) => return Some(typed),
+                Some(Met::Refused(_) | Met::Said | Met::Typed { .. }) | None => {}
+            }
+        }
         if !field_assignable(have, &want) {
             self.report(
                 codes::GRAPH_FIELD_TYPE,
@@ -1591,7 +1619,7 @@ impl Checker<'_> {
                 ),
                 span,
             );
-            return;
+            return None;
         }
         if is_maybe_absent(Some(have)) && !is_maybe_absent(Some(&want)) {
             let supplier = via.map_or_else(|| "this value".to_string(), |v| format!("'...{v}' supplies one that"));
@@ -1606,6 +1634,7 @@ impl Checker<'_> {
                 span,
             );
         }
+        None
     }
 
     /// `graphChild`: the nested node a child entry has to satisfy.
@@ -2119,7 +2148,7 @@ impl Checker<'_> {
             let ty = absent(ty.clone());
             if !written.contains(&name.as_str()) {
                 let held = if earlier.contains(&name.as_str()) { ty.as_ref().map(|t| strip_absent(t).clone()) } else { ty.clone() };
-                self.check_graph_field(name, held.as_ref(), required, spread.span, Some(&spread.source));
+                self.check_graph_field(required, GraphField { name, have: held.as_ref(), span: spread.span, via: Some(&spread.source), written: None });
             }
             reads.insert(name.clone(), ty);
             plan_fields.push(name.clone());
@@ -2183,7 +2212,7 @@ impl Checker<'_> {
                     && !written.contains(&key.as_str())
                 {
                     let held = if earlier.contains(&key.as_str()) { strip_absent(ty).clone() } else { ty.clone() };
-                    self.check_graph_field(key, Some(&held), required, spread.span, Some(&spread.source));
+                    self.check_graph_field(required, GraphField { name: key, have: Some(&held), span: spread.span, via: Some(&spread.source), written: None });
                 }
                 reads.insert(key.clone(), value_type.clone());
                 continue;
