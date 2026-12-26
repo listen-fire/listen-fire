@@ -129,6 +129,9 @@ fn the_method_message_names_the_function_it_means_and_the_form_checks_clean() {
     // A name two namespaces have takes the namespace of the value's type.
     let message = &one("t = monster.Flag.toText()")[0];
     assert!(message.contains(", here `Boolean.toText(monster.Flag)`"), "{message}");
+    // `reverse` is a member of `Text` and of `List`: a text is turned around by `Text.reverse`.
+    let message = &one("t = monster.Name.reverse()")[0];
+    assert!(message.contains(", here `Text.reverse(monster.Name)`"), "{message}");
 }
 
 /// No form where there is none to offer: a name no function has, a name two

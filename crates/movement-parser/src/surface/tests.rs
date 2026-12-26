@@ -558,6 +558,39 @@ fn a_wrong_spelling_of_a_list_built_in_is_answered_with_the_one_it_means() {
     assert_eq!(hint("List.replicate").as_deref(), Some("build a list of one value repeated with `List.repeat(value, times)`"));
 }
 
+/// The text built ins modelled on Gleam's `string`: each spelled as another
+/// language spells it is answered with the one it means, and a word another
+/// namespace's built in also answers is read in the namespace written.
+#[test]
+fn a_wrong_spelling_of_a_text_built_in_is_answered_with_the_one_it_means() {
+    use super::table::meant;
+    let hint = |written: &str| meant(written).map(|m| m.hint());
+    assert_eq!(hint("Text.starts_with").as_deref(), Some("did you mean `Text.startsWith`?"));
+    assert_eq!(hint("string.trim_start").as_deref(), Some("did you mean `Text.trimStart`?"));
+    assert_eq!(hint("Text.toCodepoints").as_deref(), Some("did you mean `Text.toCodePoints`?"));
+    assert_eq!(hint("Text.replace").as_deref(), Some("replace every match in a text, as written, with `Text.replaceAll(text, each, with)`"));
+    assert_eq!(hint("string.replace").as_deref(), Some("replace every match in a text, as written, with `Text.replaceAll(text, each, with)`"));
+    assert_eq!(hint("Text.fromCodepoints").as_deref(), Some("make a text from its code points with `Text.fromCodePoint(numbers)`"));
+    assert_eq!(hint("string.from_utf_codepoints").as_deref(), Some("make a text from its code points with `Text.fromCodePoint(numbers)`"));
+    assert_eq!(hint("string.to_utf_codepoints").as_deref(), Some("list the code points of a text with `Text.toCodePoints(text)`"));
+    assert_eq!(hint("Text.capitalize").as_deref(), Some("upper case the first character of a text and lower case the rest with `Text.capitalise(text)`"));
+    assert_eq!(hint("Text.charAt").as_deref(), Some("take the first character of a text with `Text.first(text)`, or the last with `Text.last(text)`, or a list's member at a place with `xs[i]`"));
+    assert_eq!(hint("Text.substring").as_deref(), Some("take the part of a text from a start up to, not including, an end with `Text.slice(text, start, end?)`"));
+    assert_eq!(hint("Text.padLeft").as_deref(), Some("pad the start of a text to a length with `Text.padStart(text, length, pad)`"));
+    assert_eq!(hint("Text.rjust").as_deref(), Some("pad the start of a text to a length with `Text.padStart(text, length, pad)`"));
+    assert_eq!(hint("Text.ljust").as_deref(), Some("pad the end of a text to a length with `Text.padEnd(text, length, pad)`"));
+    assert_eq!(hint("Text.lstrip").as_deref(), Some("remove the whitespace at the start of a text with `Text.trimStart(text)`"));
+    assert_eq!(hint("Text.trimRight").as_deref(), Some("remove the whitespace at the end of a text with `Text.trimEnd(text)`"));
+    assert_eq!(hint("Text.hasPrefix").as_deref(), Some("test whether a text starts with another with `Text.startsWith(text, prefix)`"));
+    assert_eq!(hint("Text.graphemes").as_deref(), Some("list the characters of a text with `Text.toGraphemes(text)`"));
+    // A word two namespaces answer is read in the one written.
+    assert_eq!(hint("Text.reversed").as_deref(), Some("turn a text around with `Text.reverse(text)`"));
+    assert_eq!(hint("List.reversed").as_deref(), Some("turn a list around with `List.reverse(list)`"));
+    // JavaScript's `substr` takes a length where `Text.slice` takes an end, so no edit renames it.
+    assert!(meant("Text.substring").is_some_and(|m| m.takes(3)));
+    assert!(meant("Text.substr").is_some_and(|m| !m.takes(3)));
+}
+
 fn program(source: &str) -> crate::ast::Program {
     crate::stmt::parse_program(source, false).unwrap_or_else(|e| panic!("{source}: {e:?}"))
 }

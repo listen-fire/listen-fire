@@ -63,6 +63,7 @@ mod nested;
 pub mod node;
 mod list_builtins;
 mod number;
+mod text_builtins;
 pub mod order_limit;
 pub mod park;
 pub mod plugin;
