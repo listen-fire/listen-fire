@@ -3,13 +3,15 @@
 
 use movement_parser::ast::{LinkExpression, LinkTarget, Span};
 
-use super::{RecordOf, record_of};
+use movement_parser::catalog::types::EdgeSchema;
+
+use super::{EdgeNamed, EdgeUse, RecordOf, edges_declared_by, record_of};
 use crate::checker::Checker;
 use crate::codes;
 use crate::families::names::spell_name;
 use crate::scope::{Resolution, ScopeId, SymbolKind};
 use crate::types::field::{Ty, spell_type, strip_absent, union_members};
-use crate::types::position::{InstanceRef, Position, describe_position, display_name_of, instance_of_ref, position_schema_of_ref};
+use crate::types::position::{InstanceRef, Position, describe_position, display_name_of, instance_of_ref, is_of, same_instance};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum LinkVerb {
@@ -43,7 +45,7 @@ impl Checker<'_> {
     /// a record the run read is refused, with what does the job instead.
     pub fn check_link_ends(&mut self, ends: LinkEnds<'_>, scope: ScopeId) {
         if !self.report_read_end(ends, scope) {
-            self.check_bare_link_edge(ends.from, ends.edge, ends.span, ends.verb, scope);
+            self.check_link_edge(ends, scope);
         }
     }
 
@@ -119,28 +121,64 @@ impl Checker<'_> {
         );
     }
 
-    /// `checkBareLinkEdge`: an edge its system only creates along cannot be
-    /// linked or unlinked between two records that already exist.
-    fn check_bare_link_edge(&mut self, from: &str, edge: &str, span: Span, verb: LinkVerb, scope: ScopeId) {
+    /// `checkBareLinkEdge`: the edge a link or unlink joins along. An edge
+    /// its system only creates along cannot join two records that already
+    /// exist; otherwise the edge is held to the rule a write through it is
+    /// (`edge_it_names`), and the to side to the type it lands on, by the
+    /// test the engine stops the run by (`is_of`).
+    fn check_link_edge(&mut self, ends: LinkEnds<'_>, scope: ScopeId) {
+        let LinkEnds { verb, from, edge, span, .. } = ends;
         let Some(from_type) = self.symbol_position(from, scope) else { return };
         let Some(instance) = instance_of_ref(Some(&from_type)).cloned() else { return };
         if matches!(from_type, Position::MaybeEmpty(_)) {
             return;
         }
-        let linkable = position_schema_of_ref(&from_type).and_then(|s| s.edges.get(edge).map(|e| e.linkable));
-        if linkable != Some(Some(false)) {
+        let Some(schema) = edges_declared_by(&from_type) else { return };
+        if schema.edges.get(edge).is_some_and(|e| e.linkable == Some(false)) {
+            return self.report_link_unsupported(ends, &instance, &from_type);
+        }
+        let named = EdgeNamed { parent: &from_type, schema: &schema, instance: &instance, edge, named: EdgeUse::Along(verb), span };
+        let Some(declared) = self.edge_it_names(named) else { return };
+        self.check_link_lands(ends, &instance, &declared, scope);
+    }
+
+    /// The to side of `ends` is of the type `declared` lands on, when both
+    /// ends are records of `instance` whose types are known.
+    fn check_link_lands(&mut self, ends: LinkEnds<'_>, instance: &InstanceRef, declared: &EdgeSchema, scope: ScopeId) {
+        let LinkEnds { from, edge, to, span, .. } = ends;
+        let Some(to) = to else { return };
+        if declared.polymorphic == Some(true) {
             return;
         }
-        let verb = match verb {
-            LinkVerb::Link => "link",
-            LinkVerb::Unlink => "unlink",
+        let Some(to_type) = self.symbol_position(to, scope) else { return };
+        let key = match &to_type {
+            Position::Position(p) if same_instance(&p.instance, instance) => p.position.as_str(),
+            Position::Handle(h) if same_instance(&h.instance, instance) => h.position.as_deref().unwrap_or(&h.written_type),
+            _ => return,
         };
+        if is_of(&instance.schema, &declared.target, key) {
+            return;
+        }
+        self.report(
+            codes::LINKED_TYPE_MISMATCH,
+            format!(
+                "'-[:{edge}]->' off '{from}' lands on {}, but '{to}' is {}",
+                spell_name(&display_name_of(instance, &declared.target)),
+                describe_position(&to_type)
+            ),
+            span,
+        );
+    }
+
+    fn report_link_unsupported(&mut self, ends: LinkEnds<'_>, instance: &InstanceRef, from_type: &Position) {
+        let LinkEnds { verb, from, edge, span, .. } = ends;
+        let verb = verb.word();
         self.report(
             codes::LINK_UNSUPPORTED_EDGE,
             format!(
                 "'{}' makes '-[:{edge}]->' on {} by WRITING along it — 'write {from}-[:{edge}]-> {{ … }}' creates the record and the relationship together — so there is nothing to {verb} two records that already exist with",
                 instance.name,
-                describe_position(&from_type)
+                describe_position(from_type)
             ),
             span,
         );

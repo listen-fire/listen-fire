@@ -1,6 +1,10 @@
-//! A `link` (and an `unlink`) joins two records the run wrote or matched.
-//! The engine stops every run that names a record it only read, so the
-//! checker refuses the program first (MOV_LINK_READ_RECORD).
+//! A `link` (and an `unlink`) joins two records the run wrote or matched,
+//! along an edge the from side's type declares, to a record of the type the
+//! edge lands on. The engine stops every run that breaks one of these, so
+//! the checker refuses the program first: a record the run only read
+//! (MOV_LINK_READ_RECORD), and an edge judged by the rule a write through
+//! it is judged by (MOV_LINKED_UNKNOWN_EDGE, MOV_WRITE_READ_ONLY_EDGE), its
+//! to side by the type the edge lands on (MOV_LINKED_TYPE_MISMATCH).
 
 use movement_checker::{CheckOptions, Diagnostic, check_source};
 use movement_parser::catalog::types::CatalogSnapshot;
@@ -115,4 +119,41 @@ fn a_helper_no_listen_fires_may_link_the_record_it_is_given() {
 #[test]
 fn the_write_the_refusal_names_checks_clean() {
     assert_eq!(codes(&errors_listened("  n = write deal-[:Peers]-> { Name: \"p\" }")), Vec::<&str>::new());
+}
+
+// 2. An edge judged as a write through it is judged.
+
+#[test]
+fn a_link_over_an_edge_the_type_does_not_declare_is_refused_as_a_write_is() {
+    let written = errors_of("  write a-[:Nope]-> { Name: \"x\" }");
+    assert_eq!(codes(&written), ["MOV_LINKED_UNKNOWN_EDGE"], "{written:#?}");
+    let message = only(&errors_of("  link a -[:Nope]-> b"), "MOV_LINKED_UNKNOWN_EDGE");
+    assert!(message.contains("Peers"), "{message}");
+    only(&errors_of("  unlink a -[:Nope]-> b"), "MOV_LINKED_UNKNOWN_EDGE");
+}
+
+#[test]
+fn a_link_to_a_record_of_another_type_than_the_edge_lands_on_is_refused() {
+    let message = only(&errors_of("  link a -[:Notes]-> b"), "MOV_LINKED_TYPE_MISMATCH");
+    assert!(message.contains("'b'"), "{message}");
+    only(&errors_of("  unlink a -[:Notes]-> b"), "MOV_LINKED_TYPE_MISMATCH");
+}
+
+#[test]
+fn a_link_to_a_member_of_the_union_the_edge_lands_on_checks_clean() {
+    assert_eq!(codes(&errors_of("  link a -[:Parties]-> b\n  link a -[:Parties]-> n")), Vec::<&str>::new());
+}
+
+#[test]
+fn a_link_over_an_edge_declared_not_writable_is_refused_as_a_write_is() {
+    let written = errors_of("  write a-[:Rivals]-> { Name: \"x\" }");
+    assert_eq!(codes(&written), ["MOV_WRITE_READ_ONLY_EDGE"], "{written:#?}");
+    only(&errors_of("  link a -[:Rivals]-> b"), "MOV_WRITE_READ_ONLY_EDGE");
+    only(&errors_of("  unlink a -[:Rivals]-> b"), "MOV_WRITE_READ_ONLY_EDGE");
+}
+
+#[test]
+fn an_edge_written_only_is_refused_with_the_advice_to_write_through_it() {
+    let message = only(&errors_of("  link a -[:Owners]-> b"), "MOV_LINK_UNSUPPORTED_EDGE");
+    assert!(message.contains("write a-[:Owners]-> {"), "{message}");
 }

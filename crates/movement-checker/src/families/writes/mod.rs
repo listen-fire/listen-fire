@@ -62,6 +62,44 @@ impl Purpose {
     }
 }
 
+/// What names an edge off a record's type: a write or a match through it,
+/// or a link or an unlink along it. Each is held to the one rule
+/// `edge_it_names` gives, as the engine refuses each the same way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EdgeUse {
+    Through(Purpose),
+    Along(LinkVerb),
+}
+
+impl EdgeUse {
+    fn word(self) -> &'static str {
+        match self {
+            EdgeUse::Through(purpose) => purpose.word(),
+            EdgeUse::Along(verb) => verb.word(),
+        }
+    }
+}
+
+/// An edge `named` names off `parent`, a record of `instance` whose type
+/// declares `schema`'s edges.
+pub(crate) struct EdgeNamed<'a> {
+    pub parent: &'a Position,
+    pub schema: &'a PositionSchema,
+    pub instance: &'a InstanceRef,
+    pub edge: &'a str,
+    pub named: EdgeUse,
+    pub span: Span,
+}
+
+/// The edges a record's type declares: its position's, or those a written
+/// record's handle carries.
+pub(crate) fn edges_declared_by(parent: &Position) -> Option<PositionSchema> {
+    position_schema_of_ref(parent).map(|s| s.into_owned()).or_else(|| match parent {
+        Position::Handle(HandlePosition { edges: Some(edges), .. }) => Some(PositionSchema { edges: edges.clone(), ..empty_position_schema() }),
+        _ => None,
+    })
+}
+
 /// One parent a target path hangs the record off (required-edge satisfaction).
 pub struct Parent {
     pub type_: Option<String>,
@@ -551,6 +589,52 @@ impl Checker<'_> {
 
     // ── targets ──
 
+    /// The edge a write, a match, a link or an unlink names off a record:
+    /// refused when the record's type does not declare it, and, for all but
+    /// a match, when it does not declare it writable. `None` when it is
+    /// refused, or when the type's edges are not all known.
+    pub(crate) fn edge_it_names(&mut self, named: EdgeNamed<'_>) -> Option<EdgeSchema> {
+        let EdgeNamed { parent, schema, instance, edge: edge_name, named, span } = named;
+        let Some(edge) = schema.edges.get(edge_name).cloned() else {
+            if surface_not_enumerated(schema) || edge_name.starts_with('#') {
+                return None;
+            }
+            let available: Vec<&str> = schema.edges.keys().map(String::as_str).collect();
+            let why = match named {
+                EdgeUse::Through(Purpose::Write) => "a linked write creates the record AND the edge, so the parent's type must declare it".to_string(),
+                EdgeUse::Through(Purpose::Match) => "a match looks along an edge the parent's type declares".to_string(),
+                EdgeUse::Along(verb) => format!("a {} joins two records along an edge the from side's type declares", verb.word()),
+            };
+            let declares = if available.is_empty() { String::new() } else { format!("; it declares: {}", available.join(", ")) };
+            self.report(codes::LINKED_UNKNOWN_EDGE, format!("{} has no edge '{edge_name}' — {why}{declares}", describe_position(parent)), span);
+            return None;
+        };
+        if named != EdgeUse::Through(Purpose::Match) && edge.writable != Some(true) {
+            let available: Vec<String> = writable_edges_of(instance).into_iter().map(|(parent, edge)| format!("{parent}-[:{edge}]->")).collect();
+            let target_schema = instance.schema.positions.get(&edge.target);
+            let cause = if target_schema.is_none_or(|s| s.undescribed == Some(true)) {
+                format!("nothing has described '{}' yet, so its writable fields aren't known here", display_name_of(instance, &edge.target))
+            } else if target_schema.is_some_and(|s| s.properties.is_empty()) {
+                format!("'{}' has no fields to write", display_name_of(instance, &edge.target))
+            } else {
+                format!("'{}' fills it itself", instance.name)
+            };
+            let writes_along =
+                if available.is_empty() { String::new() } else { format!("; '{}' writes along: {}", instance.name, available.join(", ")) };
+            self.report(
+                codes::WRITE_READ_ONLY_EDGE,
+                format!(
+                    "'-[:{edge_name}]->' is read-only on {} — {cause}, so a {} can't create or attach along it{writes_along}",
+                    describe_position(parent),
+                    named.word()
+                ),
+                span,
+            );
+            return None;
+        }
+        Some(edge)
+    }
+
     /// `checkLinkedPath`: a path's destination, for a write or a match.
     #[allow(clippy::too_many_arguments)]
     pub fn linked_target(
@@ -645,10 +729,7 @@ impl Checker<'_> {
             return self.local_write_target(local, &edge_name, span, subject);
         }
 
-        let parent_schema: Option<PositionSchema> = position_schema_of_ref(&parent).map(|s| s.into_owned()).or_else(|| match &parent {
-            Position::Handle(HandlePosition { edges: Some(edges), .. }) => Some(PositionSchema { edges: edges.clone(), ..empty_position_schema() }),
-            _ => None,
-        });
+        let parent_schema = edges_declared_by(&parent);
         let instance = match &parent {
             Position::Meta { instance } => {
                 if let Some(root) = root_name
@@ -673,48 +754,8 @@ impl Checker<'_> {
             _ => return Landing::default(),
         };
         let Some(parent_schema) = parent_schema else { return Landing::default() };
-
-        let Some(edge) = parent_schema.edges.get(&edge_name).cloned() else {
-            if surface_not_enumerated(&parent_schema) {
-                return Landing::default();
-            }
-            if edge_name.starts_with('#') {
-                return Landing::default();
-            }
-            let available: Vec<&str> = parent_schema.edges.keys().map(String::as_str).collect();
-            let why = if purpose == Purpose::Write {
-                "a linked write creates the record AND the edge, so the parent's type must declare it"
-            } else {
-                "a match looks along an edge the parent's type declares"
-            };
-            let declares = if available.is_empty() { String::new() } else { format!("; it declares: {}", available.join(", ")) };
-            self.report(codes::LINKED_UNKNOWN_EDGE, format!("{} has no edge '{edge_name}' — {why}{declares}", describe_position(&parent)), span);
-            return Landing::default();
-        };
-
-        if purpose == Purpose::Write && edge.writable != Some(true) {
-            let available: Vec<String> = writable_edges_of(&instance).into_iter().map(|(parent, edge)| format!("{parent}-[:{edge}]->")).collect();
-            let target_schema = instance.schema.positions.get(&edge.target);
-            let cause = if target_schema.is_none_or(|s| s.undescribed == Some(true)) {
-                format!("nothing has described '{}' yet, so its writable fields aren't known here", display_name_of(&instance, &edge.target))
-            } else if target_schema.is_some_and(|s| s.properties.is_empty()) {
-                format!("'{}' has no fields to write", display_name_of(&instance, &edge.target))
-            } else {
-                format!("'{}' fills it itself", instance.name)
-            };
-            let writes_along =
-                if available.is_empty() { String::new() } else { format!("; '{}' writes along: {}", instance.name, available.join(", ")) };
-            self.report(
-                codes::WRITE_READ_ONLY_EDGE,
-                format!(
-                    "'-[:{edge_name}]->' is read-only on {} — {cause}, so a {} can't create or attach along it{writes_along}",
-                    describe_position(&parent),
-                    purpose.word()
-                ),
-                span,
-            );
-            return Landing::default();
-        }
+        let named = EdgeNamed { parent: &parent, schema: &parent_schema, instance: &instance, edge: &edge_name, named: EdgeUse::Through(purpose), span };
+        let Some(edge) = self.edge_it_names(named) else { return Landing::default() };
 
         if edge.ephemeral == Some(true) && purpose == Purpose::Write && is_bound {
             self.report(
