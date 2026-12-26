@@ -132,6 +132,39 @@ test('every list built in that takes a function checks clean, runs, and answers 
   assert.deepEqual(run.returned.value, ANSWERS);
 });
 
+const PARKS = `${HEADER}function lists(run: <manual-[:Invocations]->>) {
+  names = crm-[d:Deals ORDER BY d.Amount DESC]-> {
+    return d.Name
+  }
+  return List.indexMap(names, (x, i) => {
+    if (i == 1) {
+      await sleep(1h)
+    }
+    return "\${i}:\${x}"
+  })
+}
+
+listen to manual-[:Invocations]-> fire lists
+`;
+
+test('a run that parks inside List.indexMap resumes to the same answer', () => {
+  const dir = dealsProject(PARKS);
+  const checked = lf(dir, 'check');
+  assert.equal(checked.code, 0, checked.out);
+  const ran = lf(dir, 'run', 'lists');
+  assert.equal(ran.code, 0, ran.out);
+  assert.match(ran.out, /lists parked/);
+  const id = runId(ran.out);
+  const resumed = lf(dir, 'resume', id);
+  assert.equal(resumed.code, 0, resumed.out);
+  assert.match(resumed.out, /lists completed/);
+  const shown = lf(dir, 'runs', 'show', id, '--json');
+  assert.equal(shown.code, 0, shown.out);
+  const run = (JSON.parse(shown.out) as { run: { status: string; returned: { value: unknown } } }).run;
+  assert.equal(run.status, 'completed', shown.out);
+  assert.deepEqual(run.returned.value, ANSWERS.indexMap);
+});
+
 const WRONG = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {
   xs = [1, 2, 3]
   a = map(xs, (x, i?) => i)
