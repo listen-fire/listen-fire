@@ -188,16 +188,18 @@ Each path is a handle plus one edge its type declares, and the written type must
 
 ### link
 
-\`link\` connects two records **without creating or modifying either one**.
+\`link\` joins two records that already exist, **without changing either one**: records the run wrote, found or read.
 
 \`\`\`
 link champion -[:led]-> part
+
+crm-[p:People WHERE p.Email == deal.OwnerEmail]-> { link deal -[:Owner]-> p }
 
 to = match p-[:Company]-> { unique by (FUZZY Name), Name: "Acme" }
 if (to != null) { link p -[:Company]-> to }
 \`\`\`
 
-The first form joins two handles in the same graph, over an edge the from-side declares. To link a record you look up, \`match\` it first, test it, then link. \`Name\` selects Acme, it doesn't rename anything. A \`link\` or \`unlink\` whose end may be absent (a \`match\` handle or a \`first(…)\` result) needs the guard too.
+The edge is one the from record's type declares, and both records belong to one connection. To link a record you find by identity, \`match\` it first, test it, then link. \`Name\` selects Acme, it doesn't rename anything. A \`link\` or \`unlink\` whose end may be absent (a \`match\` handle or a \`first(…)\` result) needs the guard too.
 
 ### looking-up-existing-records
 
@@ -281,7 +283,7 @@ listen to manual-[:Invocations]-> fire \`Close\`
 `,
     },
     {
-      construct: 'bare-handle link statements between written handles',
+      construct: 'bare-handle link statements',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/resend\` using mail
@@ -292,6 +294,23 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
   b = write crm-[:People]-> { Name: m.From }
   link b -[:Company]-> a
 }
+`,
+    },
+    {
+      construct: 'a link between records the run read: the person that arrived and the company a walk found',
+      status: 'runs',
+      probe: `
+crm = connect \`@lf/attio\` using acme
+
+function \`Joined\`(c: <crm-[:PersonChange]->>) {
+  c-[p:Person]-> {
+    crm-[co:Companies WHERE co.Name == "Acme"]-> {
+      link p -[:Company]-> co
+    }
+  }
+}
+
+listen to crm-[:People]->-[c:Changes WHERE c.Kind == "created"]-> fire \`Joined\`
 `,
     },
     {
@@ -448,7 +467,7 @@ listen to manual-[:Invocations]-> fire \`Enrich\`
 `,
     },
     {
-      construct: 'unlink statements between written handles',
+      construct: 'unlink statements',
       status: 'runs',
       probe: `
 inbox = connect \`@lf/resend\` using mail

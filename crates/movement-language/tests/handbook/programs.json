@@ -141,8 +141,13 @@
   },
   {
     "chapter": "writes",
-    "construct": "bare-handle link statements between written handles",
+    "construct": "bare-handle link statements",
     "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  a = write crm-[:Companies]-> { Name: m.Subject }\n  b = write crm-[:People]-> { Name: m.From }\n  link b -[:Company]-> a\n}\n"
+  },
+  {
+    "chapter": "writes",
+    "construct": "a link between records the run read: the person that arrived and the company a walk found",
+    "source": "\ncrm = connect `@lf/attio` using acme\n\nfunction `Joined`(c: <crm-[:PersonChange]->>) {\n  c-[p:Person]-> {\n    crm-[co:Companies WHERE co.Name == \"Acme\"]-> {\n      link p -[:Company]-> co\n    }\n  }\n}\n\nlisten to crm-[:People]->-[c:Changes WHERE c.Kind == \"created\"]-> fire `Joined`\n"
   },
   {
     "chapter": "writes",
@@ -186,7 +191,7 @@
   },
   {
     "chapter": "writes",
-    "construct": "unlink statements between written handles",
+    "construct": "unlink statements",
     "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  a = write crm-[:Companies]-> { Name: m.Subject }\n  b = write crm-[:People]-> { Name: m.From }\n  unlink b -[:Company]-> a\n}\n"
   },
   {
