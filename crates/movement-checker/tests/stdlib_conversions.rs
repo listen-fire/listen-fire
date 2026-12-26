@@ -173,7 +173,7 @@ fn a_wrong_letter_case_is_named_with_its_fix() {
     // A member the namespace lacks is a guess, never safe.
     let found: Vec<Diagnostic> = check_whole(&source("  v = Number.totext(n)")).into_iter().filter(|d| d.code.starts_with("MOV_V5_")).collect();
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].message, "`Number` has no member `totext` — did you mean `Number.toText`?");
+    assert!(found[0].message.starts_with("`Number` has no member `totext` — did you mean `Number.toText`? (its members: "), "{}", found[0].message);
 }
 
 /// Inside a walk's brackets each new function is a pure scalar function, as
