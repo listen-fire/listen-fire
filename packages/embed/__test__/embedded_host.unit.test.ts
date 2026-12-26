@@ -225,6 +225,27 @@ listen to book-[:Note]-> fire powered
     expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '1024 FF -1' }]);
   });
 
+  it("runs the list built ins modelled on Gleam's, absent where Gleam answers an error", async () => {
+    const { host, notes, written } = setup();
+    await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+    const source = `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function listed(note: <book-[:Note]->>) {
+  xs = ["a", "b", "c", "d"]
+  write book-[:Note]-> { Title: "\${Text.join(List.take(List.reverse(xs), 2), ",")} \${count(List.permutations(xs))} \${count(List.rest(List.take(xs, 0)) ?? ["none"])} \${List.keyFind([["a", 1]], "a") ?? 0}" }
+}
+
+listen to book-[:Note]-> fire listed
+`;
+    expect(await host.save('acme', { name: 'listed', source })).toEqual({ saved: true, listens: 1 });
+    const [fired] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] })).runs;
+    expect(fired?.outcome).toMatchObject({ ok: true });
+    expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: 'd,c 24 1 1' }]);
+  });
+
   it('parks a run that sleeps, and the tick past its wake steps it on to its write', async () => {
     let now = new Date('2026-10-27T09:00:00.000Z');
     const { host, notes, written } = setup({ now: () => now });

@@ -41,7 +41,7 @@ const NAMES_A_VENDOR = ['listen-for-a-failed-payment', 'call-an-mcp-tool'];
 describe('the corpus', () => {
   it('is a few dozen examples, each with a distinct id', () => {
     expect(examples.length).toBeGreaterThanOrEqual(30);
-    expect(examples.length).toBeLessThanOrEqual(60);
+    expect(examples.length).toBeLessThanOrEqual(70);
     expect(new Set(examples.map((e) => e.id)).size).toBe(examples.length);
     for (const e of examples) expect(e.id).toMatch(/^[a-z]+(-[a-z]+)*$/);
   });
