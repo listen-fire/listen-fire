@@ -55,6 +55,11 @@ pub enum TraceEntry {
     /// One `CHUNKS(…)`: how many pieces, each one's size, the mode, and in
     /// the entities mode each piece's estimate.
     Chunks(Members),
+    /// One call that draws at random (crate::random): the call, the run's
+    /// seed, how many numbers the run had drawn before it, how many it drew,
+    /// and its answer (a shuffle's or a sample's as the place in the list
+    /// each member came from, so no member's data is in it).
+    Random(Members),
     /// A recorded segment's opening (crate::recording): the level it records
     /// at and the files its places name, each by its text's hash, with the
     /// import path it is linked at (none for the root).
@@ -227,11 +232,12 @@ impl TraceEntry {
                 ("positions", Js::Number(*positions as f64)),
                 ("recorded", Js::Number(*recorded as f64)),
             ]),
-            TraceEntry::Extraction(members) | TraceEntry::Plugin(members) | TraceEntry::Read(members) | TraceEntry::Chunks(members) => {
+            TraceEntry::Extraction(members) | TraceEntry::Plugin(members) | TraceEntry::Read(members) | TraceEntry::Chunks(members) | TraceEntry::Random(members) => {
                 let name = match self {
                     TraceEntry::Extraction(_) => "extraction",
                     TraceEntry::Plugin(_) => "plugin",
                     TraceEntry::Chunks(_) => "chunks",
+                    TraceEntry::Random(_) => "random",
                     _ => "read",
                 };
                 let mut object = js::JsObject::new();
@@ -341,7 +347,10 @@ impl TraceEntry {
             | TraceEntry::Fired { .. }
             | TraceEntry::Failure { .. }
             | TraceEntry::Parked
-            | TraceEntry::ValuesLeftOut { .. } => false,
+            | TraceEntry::ValuesLeftOut { .. }
+            // New in the release that draws: it goes with the next hand-over,
+            // so a host is asked no more often than before.
+            | TraceEntry::Random(_) => false,
         }
     }
 
@@ -365,6 +374,7 @@ impl TraceEntry {
             | TraceEntry::Block { .. }
             | TraceEntry::Members { .. }
             | TraceEntry::Chunks(_)
+            | TraceEntry::Random(_)
             | TraceEntry::Recording { .. }
             | TraceEntry::Statement
             | TraceEntry::Assign { .. }

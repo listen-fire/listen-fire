@@ -63,6 +63,7 @@ mod nested;
 pub mod node;
 mod list_builtins;
 mod number;
+pub mod random;
 mod text_builtins;
 mod url_builtins;
 pub mod order_limit;

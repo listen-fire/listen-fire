@@ -155,6 +155,17 @@ fn a_stdlib_function_checks_in_a_listen_filter() {
     assert_eq!(codes(&found), ["MOV_LISTEN_IMPURE_WHERE"], "{found:#?}");
 }
 
+/// A random draw is an effect of the run as a clock read is: a listen's
+/// filter and a wait's WHERE, judged without the run, refuse one, naming it.
+#[test]
+fn a_random_draw_in_a_filter_is_refused_as_a_clock_read_is() {
+    for found in [listen("Number.random(2) == 0"), listen("count(List.shuffle([m.Name])) == 1"), wait("count(List.sample([x.Name], 1)) == 1")] {
+        assert_eq!(found.len(), 1, "{found:#?}");
+        assert!(matches!(found[0].code.as_str(), "MOV_LISTEN_IMPURE_WHERE" | "MOV_AWAIT_IMPURE_WHERE"), "{found:#?}");
+        assert!(found[0].message.contains("draws at random"), "{}", found[0].message);
+    }
+}
+
 #[test]
 fn a_pure_call_reads_only_what_the_filter_may() {
     // An argument of a pure call is judged as the filter is: a name the run

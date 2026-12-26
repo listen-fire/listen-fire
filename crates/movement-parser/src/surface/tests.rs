@@ -311,6 +311,9 @@ fn namespaces() {
         ("Url.queryToText(p)", "URL.QUERY_TO_TEXT(p)"),
         ("Url.percentEncode(t)", "URL.PERCENT_ENCODE(t)"),
         ("Url.percentDecode(t)", "URL.PERCENT_DECODE(t)"),
+        ("Number.random(n)", "NUMBER.RANDOM(n)"),
+        ("List.shuffle(xs)", "LIST.SHUFFLE(xs)"),
+        ("List.sample(xs, n)", "LIST.SAMPLE(xs, n)"),
         ("List.last(xs)", "LAST(xs)"),
         ("List.from(co-[t:Team]->)", "COLLECT(co-[t:Team]->)"),
         ("List.compact(a, b)", "MULTI(a, b)"),
@@ -624,6 +627,39 @@ fn a_wrong_spelling_of_a_url_built_in_is_answered_with_the_one_it_means() {
     // A word that two namespaces hold is read in the one written.
     assert_eq!(hint("Number.to_string").as_deref(), Some("did you mean `Number.toText`?"));
     assert_eq!(hint("bool.to_string").as_deref(), Some("did you mean `Boolean.toText`?"));
+}
+
+/// JavaScript's, Python's and Gleam's words for drawing at random each name
+/// the built in that does the job; one whose arguments mean something else
+/// (`randint(low, high)`) names it with no edit.
+#[test]
+fn a_wrong_spelling_of_a_random_built_in_is_answered_with_the_one_it_means() {
+    use super::table::meant;
+    let hint = |written: &str| meant(written).map(|m| m.hint());
+    let draw = "draw a whole number at random with `Number.random(max)`";
+    let pick = "pick members of a list at random with `List.sample(list, count)`";
+    assert_eq!(hint("Math.random").as_deref(), Some(draw));
+    assert_eq!(hint("random").as_deref(), Some(draw));
+    assert_eq!(hint("randint").as_deref(), Some(draw));
+    assert_eq!(hint("randrange").as_deref(), Some(draw));
+    assert_eq!(hint("Number.randomInt").as_deref(), Some(draw));
+    assert_eq!(hint("rand").as_deref(), Some(draw));
+    assert_eq!(hint("int.random").as_deref(), Some(draw));
+    assert_eq!(hint("float.random").as_deref(), Some(draw));
+    assert_eq!(hint("List.random").as_deref(), Some(pick));
+    assert_eq!(hint("random.choice").as_deref(), Some(pick));
+    assert_eq!(hint("choice").as_deref(), Some(pick));
+    assert_eq!(hint("shuffle").as_deref(), Some("did you mean `List.shuffle`?"));
+    assert_eq!(hint("random.shuffle").as_deref(), Some("did you mean `List.shuffle`?"));
+    assert_eq!(hint("list.sample").as_deref(), Some("did you mean `List.sample`?"));
+    assert_eq!(hint("random.sample").as_deref(), Some("did you mean `List.sample`?"));
+    assert!(meant("randint").is_some_and(|m| !m.takes(2)));
+    assert!(meant("choice").is_some_and(|m| !m.takes(1)));
+    assert!(meant("randrange").is_some_and(|m| m.takes(1)));
+    assert_eq!(
+        super::table::other_form("number.random", 0),
+        Some("it draws from 0 up to, not including, `max`, and a fraction is `Number.random(1000000) / 1000000`")
+    );
 }
 
 fn program(source: &str) -> crate::ast::Program {

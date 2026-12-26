@@ -239,8 +239,6 @@ const WRONG = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {
   d = List.random(xs)
   e = shuffle(xs)
   f = Number.randomInt(10)
-  g = random.choice(xs)
-  h = int.random(10)
   return a
 }
 
@@ -255,11 +253,9 @@ test('another language spelling of a random built in is refused with the built i
   said(5, 'a fraction is `Number.random(1000000) / 1000000`');
   said(6, "Unknown function 'random' — draw a whole number at random with `Number.random(max)`");
   said(7, "Unknown function 'randint' — draw a whole number at random with `Number.random(max)`");
-  said(8, '`List` has no member `random` — pick members at random with `List.sample(list, count)`');
+  said(8, '`List` has no member `random` — pick members of a list at random with `List.sample(list, count)`');
   said(9, "Unknown function 'shuffle' — did you mean `List.shuffle`?");
   said(10, '`Number` has no member `randomInt` — draw a whole number at random with `Number.random(max)`');
-  said(11, 'pick members at random with `List.sample(list, count)`');
-  said(12, 'did you mean `Number.random`?');
 });
 
 test('a run that calls Math.random fails naming Number.random', () => {
