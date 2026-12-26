@@ -52,10 +52,19 @@ impl Run<'_> {
             return Ok(false);
         }
         let (Some(subject), Some(graph)) = (scope.resolve(name), scope.resolve(&type_.graph)) else { return Ok(false) };
-        if let Binding::Shape(shape) = &graph
-            && type_.hops_raw.is_none()
-        {
-            return self.declared_node_test(name, &subject, shape, scope).await;
+        if let Binding::Shape(shape) = &graph {
+            // `<N-[:M]->>` names the node nested in `N` that its walk
+            // reaches; a lone plain hop is held as its name alone.
+            let walk = match &type_.hops_raw {
+                Some(hops) => walk_of(hops).ok_or_else(|| Failure::unsupported(&format!("the type test '<{}{}>'", type_.graph, hops.trim()), "its walk is not one a type is written as"))?,
+                None => Vec::new(),
+            };
+            let path: Vec<String> = match &type_.position {
+                Some(nested) if walk.is_empty() => vec![nested.clone()],
+                _ => walk.iter().map(|hop| hop.edge_type_id.clone()).collect(),
+            };
+            let tested = DeclaredTest { name, subject: &subject, declared: shape, path: &path, walk: &walk };
+            return self.declared_node_test(&tested, scope, span).await;
         }
         let graph_named = |instance: &str| matches!(&graph, Binding::Instance(i) if i.name == instance);
         let schema = match &graph {
@@ -145,9 +154,30 @@ impl Run<'_> {
     }
 
     /// `evaluateDeclaredNodeTest`: does the subject carry everything the
-    /// declaration declares? A subject that is no record is an ordinary
-    /// false.
-    async fn declared_node_test(&self, name: &str, subject: &Binding, declared: &ShapeBinding, scope: &Scope) -> Result<bool, Failure> {
+    /// declared node declares, and does the WHERE of the walk's last hop
+    /// hold on it, as a test of a system's walk decides it? A subject that
+    /// is no record is an ordinary false.
+    async fn declared_node_test(&self, tested: &DeclaredTest<'_>, scope: &Rc<Scope>, span: &Js) -> Result<bool, Failure> {
+        let DeclaredTest { name, subject, walk, .. } = *tested;
+        if !self.carries_declared(tested, scope).await? {
+            return Ok(false);
+        }
+        let Some((hop, earlier)) = walk.split_last() else { return Ok(true) };
+        let Some(filter) = hop.expression_filter.as_deref() else { return Ok(true) };
+        let earlier: Vec<&str> = earlier.iter().filter_map(|step| step.alias.as_deref()).collect();
+        for conjunct in crate::unique::and_conjuncts(filter) {
+            if let Some(alias) = earlier_hop_read(conjunct, &earlier) {
+                let reason = format!("this test's WHERE reads '{alias}', an earlier hop of its walk, which the record alone cannot say");
+                return Err(undiscriminated(name, &reason));
+            }
+        }
+        self.hop_keeps_binding(hop, subject, scope, span).await
+    }
+
+    /// Whether the subject carries everything the declared node the test
+    /// names declares.
+    async fn carries_declared(&self, tested: &DeclaredTest<'_>, scope: &Scope) -> Result<bool, Failure> {
+        let DeclaredTest { name, subject, declared, path, .. } = *tested;
         let supplied = match subject {
             Binding::Node(node) => Surface::Node(node.clone()),
             Binding::Extracted { emission, .. } => Surface::Emission(emission.clone()),
@@ -157,19 +187,23 @@ impl Run<'_> {
                 let source = self.source.borrow().clone();
                 let instance = self.source_instance.borrow().clone();
                 let Some(record_type) = source.as_ref().and_then(|s| s.position.record_type.clone()) else { return Err(undiscriminated(name, UNDISCRIMINATED_EVENT)) };
-                return self.typed_record_fits(name, instance.as_ref().and_then(|i| i.schema.as_ref()), &record_type, declared).await;
+                return self.typed_record_fits(name, instance.as_ref().and_then(|i| i.schema.as_ref()), &record_type, (declared, path)).await;
             }
-            Binding::Handle(handle) => return self.typed_record_fits(name, handle.graph.schema.as_ref(), &handle.target_type, declared).await,
+            Binding::Handle(handle) => return self.typed_record_fits(name, handle.graph.schema.as_ref(), &handle.target_type, (declared, path)).await,
             Binding::Landed(landed) => {
                 let Some(record_type) = crate::traverse::record_type(&landed.position()) else { return Err(undiscriminated(name, UNSTAMPED_LANDING)) };
                 // The graph the landing was yielded from (`graphSchemaOf`).
                 let schema = landed.read.graph.schema.clone();
-                return self.typed_record_fits(name, schema.as_ref(), &record_type, declared).await;
+                return self.typed_record_fits(name, schema.as_ref(), &record_type, (declared, path)).await;
             }
             _ => return Ok(false),
         };
         let required = self.required_shape(declared)?;
-        Ok(!self.misfits(&supplied, &required, declared, &[], scope).await?)
+        // The check refuses a walk to a node the declaration does not nest.
+        let Some(required) = required.at(path) else {
+            return Err(Failure::engine("MOVENG_RUNTIME", format!("'{}' nests no node at '{}'", declared.declared.declaration.name, path.join("-> "))));
+        };
+        Ok(!self.misfits(&supplied, &required, declared, path, scope).await?)
     }
 
     /// `surfaceMisfit` over a synthesised subject: a field the declaration
@@ -249,12 +283,13 @@ impl Run<'_> {
         Ok(self.ask(request).await?.unwrap_or(serde_json::Value::Null))
     }
 
-    /// `positionSurface` then `surfaceMisfit`, asked of the checker: a
-    /// schema that enumerates nothing at the record's type is "can't tell".
-    async fn typed_record_fits(&self, name: &str, schema: Option<&movement_parser::catalog::types::InstanceSchema>, record_type: &str, shape: &ShapeBinding) -> Result<bool, Failure> {
+    /// `positionSurface` then `surfaceMisfit`, asked of the checker, against
+    /// the declared node at `path` in `shape`: a schema that enumerates
+    /// nothing at the record's type is "can't tell".
+    async fn typed_record_fits(&self, name: &str, schema: Option<&movement_parser::catalog::types::InstanceSchema>, record_type: &str, (shape, path): (&ShapeBinding, &[String])) -> Result<bool, Failure> {
         let undescribed = || undiscriminated(name, &format!("nothing describes the structure of a '{record_type}'"));
         let Some(schema) = schema else { return Err(undescribed()) };
-        let answer = self.ask_compatible(schema, record_type, shape, &[]).await?;
+        let answer = self.ask_compatible(schema, record_type, shape, path).await?;
         if answer.get("undescribed").is_some() {
             return Err(undescribed());
         }
@@ -278,6 +313,19 @@ impl Run<'_> {
     }
 }
 
+/// A test of a declared node: the subject as named and as bound, the
+/// declaration, the nested nodes walked from its root to the node tested
+/// (none for the root), and that walk's hops where it was written with a
+/// WHERE or more than one hop.
+#[derive(Clone, Copy)]
+struct DeclaredTest<'t> {
+    name: &'t str,
+    subject: &'t Binding,
+    declared: &'t ShapeBinding,
+    path: &'t [String],
+    walk: &'t [EdgeStep],
+}
+
 /// What a declared node requires: its fields by name and its nodes.
 struct Required {
     fields: Vec<String>,
@@ -290,6 +338,14 @@ impl Required {
             fields: node.fields.iter().map(|f| f.name.clone()).collect(),
             children: node.children.iter().map(|c| (c.name.clone(), Required::of(c))).collect(),
         }
+    }
+
+    /// The node nested at `path` below this one; none where one of its
+    /// steps is no nested node.
+    fn at(self, path: &[String]) -> Option<Required> {
+        let Some((first, rest)) = path.split_first() else { return Some(self) };
+        let (_, child) = self.children.into_iter().find(|(name, _)| name == first)?;
+        child.at(rest)
     }
 
     fn extended_by(mut self, own: Required) -> Required {

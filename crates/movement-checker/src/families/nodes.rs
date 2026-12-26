@@ -975,16 +975,24 @@ impl Checker<'_> {
     }
 
     /// `conformsToDeclaredNode`: does `position` of `instance` structurally
-    /// satisfy the declaration? `None` when nobody could compare (an
-    /// undescribed position, a declaration whose schema did not resolve).
-    pub fn conforms_to_declared_node(&self, instance: &InstanceRef, position: &str, declaration: SymbolId) -> Option<bool> {
-        let declared = self.declared_node(declaration)?;
-        if crate::types::declared::surface_not_enumerated(declared.instance.schema.positions.get(&declared.instance.name)) {
+    /// satisfy the declared node at `declared` (a declaration's root, or a
+    /// node nested in it)? `None` when nobody could compare (an undescribed
+    /// position, a declaration whose schema did not resolve).
+    pub fn conforms_to_declared_node(&self, instance: &InstanceRef, position: &str, declared: &crate::types::position::RecordPosition) -> Option<bool> {
+        if crate::types::declared::surface_not_enumerated(declared.instance.schema.positions.get(&declared.position)) {
             return None;
         }
         let surface = crate::types::declared::schema_surface(instance, position)?;
         let options = crate::types::declared::MisfitOptions { absent_may_be_missing: false };
-        Some(crate::types::declared::surface_misfit(Some(&surface), &declared.instance, &declared.instance.name, options).is_none())
+        Some(crate::types::declared::surface_misfit(Some(&surface), &declared.instance, &declared.position, options).is_none())
+    }
+
+    /// The record position of the declared node a declaration's root is.
+    pub fn declared_root_record(&self, symbol: SymbolId) -> Option<crate::types::position::RecordPosition> {
+        match self.declared_root(symbol)? {
+            crate::types::Position::Position(root) => Some(root),
+            _ => None,
+        }
     }
 
     /// `declaredRootPosition` of the declaration `symbol` names.

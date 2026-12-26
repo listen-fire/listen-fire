@@ -2232,8 +2232,9 @@ impl crate::checker::Checker<'_> {
             let own_name = first_hop.as_deref() == Some(graph.as_str());
             let name = reference.position.as_deref().unwrap_or("name");
             let message = match used {
-                // A nested node is an edge of the node, so its record type is a walk off the node's own record.
-                WalkUse::Type | WalkUse::Borrow if !own_name => return Some(self.declared_node_address(address, id, scope, unsaid)),
+                // A nested node is an edge of the node, so its record type is
+                // a walk off the node's own record, tested as it is typed.
+                WalkUse::Type | WalkUse::Borrow | WalkUse::Test { .. } if !own_name => return Some(self.declared_node_address(address, id, scope, unsaid)),
                 WalkUse::Type | WalkUse::Borrow => self.own_name_hop(id, ""),
                 WalkUse::Test { subject } => format!(
                     "'{graph}' is a declared node — it IS the record it describes, so there is nothing to hop through: write '{}'. Its nested nodes are edges you traverse off the value instead ('{subject}-[x:{}]->')",
@@ -2857,13 +2858,21 @@ impl crate::checker::Checker<'_> {
             return;
         }
         if self.scopes.symbol(graph_id).kind == crate::scope::SymbolKind::Shape {
-            // A structural test: the arm keeps every member that conforms
-            // (or that nothing could compare).
+            // A structural test of the declared node the type names (the
+            // declaration's root, or a node nested in it, which its walk
+            // lands on): the arm keeps every member that conforms (or that
+            // nothing could compare).
+            let declared = match (&type_.position, &type_.hops_raw, found.landed) {
+                (None, None, _) => self.declared_root_record(graph_id),
+                (_, _, Some(Position::Position(nested))) => Some(nested),
+                _ => None,
+            };
             if let Some(into) = narrow_into
+                && let Some(declared) = declared
                 && let Some(union) = self.union_of(subject, scope)
             {
                 let conforming: Vec<String> =
-                    union.variants.iter().filter(|v| self.conforms_to_declared_node(&union.instance, v, graph_id) != Some(false)).cloned().collect();
+                    union.variants.iter().filter(|v| self.conforms_to_declared_node(&union.instance, v, &declared) != Some(false)).cloned().collect();
                 if conforming.len() != union.variants.len() {
                     self.declare_narrowed(subject, scope, into, Some(residual_union(&union, &conforming)));
                 }
@@ -3081,9 +3090,10 @@ impl crate::checker::Checker<'_> {
             if type_.position.is_some() || type_.hops_raw.is_some() {
                 return;
             }
+            let Some(declared) = self.declared_root_record(graph) else { return };
             // Only a member proved to conform is ruled out by the failure.
             let conforming: Vec<String> =
-                union.variants.iter().filter(|v| self.conforms_to_declared_node(&union.instance, v, graph) == Some(true)).cloned().collect();
+                union.variants.iter().filter(|v| self.conforms_to_declared_node(&union.instance, v, &declared) == Some(true)).cloned().collect();
             let eliminated = ruled_out.entry(subject.to_string()).or_default();
             for variant in conforming {
                 if !eliminated.contains(&variant) {
