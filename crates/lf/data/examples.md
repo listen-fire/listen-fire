@@ -627,6 +627,20 @@ rate   = List.keyFind([["EUR", 1.1], ["GBP", 1.3]], "GBP") ?? 1
 
 A list that comes back in no order, such as a walk, has no first members, so sort it before cutting it.
 
+### list-with-positions
+
+Each member with its position, a running total, or the members while a test passes
+search: each member with its position index enumerate number the lines running total cumulative take while until stop fold
+
+```body
+sizes    = Number.sort(m-[:Attachments]->.Size, { order: "desc" })
+numbered = List.indexMap(sizes, (size, i) => "${i + 1}. ${size}")
+running  = List.scan(sizes, (carried, size) => carried + size, 0)
+big      = List.takeWhile(sizes, (size) => size > 1000)
+```
+
+`map` hands its function the member only; `List.indexMap` hands it the member and its position, counted from 0.
+
 ### number-maths
 
 Raise a number to a power, or take the larger of two numbers

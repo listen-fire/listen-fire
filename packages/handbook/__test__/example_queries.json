@@ -65,6 +65,8 @@
     { "query": "sum a list of numbers", "top": "list-maths" },
     { "query": "take the first few of a list", "top": "cut-and-pair-lists" },
     { "query": "pair two lists", "top": "cut-and-pair-lists" },
+    { "query": "each member with its position", "top": "list-with-positions" },
+    { "query": "a running total of a list", "top": "list-with-positions" },
     { "query": "raise a number to a power", "top": "number-maths" },
     { "query": "the larger of two numbers", "top": "number-maths" },
     { "query": "join sorted names", "top": "sort-before-a-fold" },
