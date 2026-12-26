@@ -1566,6 +1566,11 @@ impl Checker<'_> {
         if !offering.is_empty() {
             return offered_elsewhere_message(name, &offering);
         }
+        // Another language's word for a built-in, or a built-in's member
+        // written bare, names the built-in rather than the nearest spelling.
+        if let Some(meant) = movement_parser::surface::table::meant(name) {
+            return format!("Unknown function '{name}' — {} — a call names a movement or function declared or imported here, or a built-in", meant.hint());
+        }
         let hint = match (self.closest_function_name(name, scope), corrected) {
             (None, _) => String::new(),
             (Some(closest), Some(corrected)) => format!(" — did you mean '{closest}'? Write '{corrected}'"),

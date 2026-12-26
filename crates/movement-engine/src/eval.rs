@@ -837,10 +837,13 @@ impl<'a> Evaluator<'a> {
             // time: one it does not offer then fails the run on that answer,
             // named, before its arguments are read.
             if !reader.field_function(id) {
+                // A dotted name no namespace holds (`Math.max`) checks clean,
+                // as a field may offer it: the run names the built-in meant.
+                let meant = movement_parser::surface::table::meant(id).map_or(String::new(), |meant| format!(" — {}", meant.hint()));
                 return Err(EvalError::engine(
                     "MOVENG_RUNTIME",
                     format!(
-                        "{}() is not a built-in function, and the field this value is written to does not offer it (an integration-provided function runs only on a field whose system advertises it)",
+                        "{}() is not a built-in function{meant}, and the field this value is written to does not offer it (an integration-provided function runs only on a field whose system advertises it)",
                         crate::js::to_upper_case(id)
                     ),
                 ));
