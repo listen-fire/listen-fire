@@ -126,6 +126,9 @@ fn the_method_message_names_the_function_it_means_and_the_form_checks_clean() {
     let message = &one("t = monster.Name.split(\",\")")[0];
     assert!(message.contains(", here `Text.split(monster.Name, \",\")`"), "{message}");
     assert_eq!(told("t = Text.split(monster.Name, \",\")"), vec![]);
+    // A name two namespaces have takes the namespace of the value's type.
+    let message = &one("t = monster.Flag.toText()")[0];
+    assert!(message.contains(", here `Boolean.toText(monster.Flag)`"), "{message}");
 }
 
 /// No form where there is none to offer: a name no function has, a name two
@@ -137,7 +140,6 @@ fn the_method_message_names_no_function_where_none_is_one() {
         "t = monster.Name.nosuch()",
         "t = monster.Name.sort()",
         "t = monster.Name.includes(\"a\")",
-        "t = monster.Flag.toText()",
         "t = monster.Name.lower(\"a\")",
         "t = monster.Name.split(\",\", 3, 4)",
         "t = monster-[:Lair]->.Title.lower()",
