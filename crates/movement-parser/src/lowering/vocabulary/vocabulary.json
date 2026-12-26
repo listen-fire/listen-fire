@@ -94,7 +94,18 @@
     },
     {
       "namespace": "URL",
-      "functions": [{ "name": "HOST", "params": ["text"] }]
+      "functions": [
+        { "name": "HOST", "params": ["text"] },
+        { "name": "PARSE", "params": ["text"] },
+        { "name": "TO_TEXT", "params": ["parts"] },
+        { "name": "ORIGIN", "params": ["text"] },
+        { "name": "MERGE", "params": ["base", "relative"] },
+        { "name": "PATH_SEGMENTS", "params": ["path"] },
+        { "name": "PARSE_QUERY", "params": ["query"] },
+        { "name": "QUERY_TO_TEXT", "params": ["pairs"] },
+        { "name": "PERCENT_ENCODE", "params": ["text"] },
+        { "name": "PERCENT_DECODE", "params": ["text"] }
+      ]
     },
     {
       "namespace": "NUMBER",

@@ -116,5 +116,5 @@ fn a_word_of_another_language_names_the_built_in() {
     let said = messages("  v = Url.percent_decode(t)");
     assert!(said[0].contains("`Url` has no member `percent_decode` — did you mean `Url.percentDecode`?"), "{said:?}");
     let said = messages("  v = Url.toString({ path: \"/\" })");
-    assert!(said[0].contains("`Url` has no member `toString` — write a URL's parts as text with `Url.toText(parts)`"), "{said:?}");
+    assert!(said[0].contains("`Url` has no member `toString` — did you mean `Url.toText`?"), "{said:?}");
 }

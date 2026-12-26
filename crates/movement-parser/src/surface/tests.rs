@@ -612,17 +612,18 @@ fn a_wrong_spelling_of_a_url_built_in_is_answered_with_the_one_it_means() {
     assert_eq!(hint("uri.percent_decode").as_deref(), Some("did you mean `Url.percentDecode`?"));
     assert_eq!(hint("uri.parse_query").as_deref(), Some("did you mean `Url.parseQuery`?"));
     assert_eq!(hint("uri.path_segments").as_deref(), Some("did you mean `Url.pathSegments`?"));
-    assert_eq!(hint("uri.query_to_string").as_deref(), Some("write key and value pairs as a query with `Url.queryToText(pairs)`"));
-    assert_eq!(hint("uri.to_string").as_deref(), Some("write a URL's parts as text with `Url.toText(parts)`"));
-    assert_eq!(hint("Url.toString").as_deref(), Some("write a URL's parts as text with `Url.toText(parts)`"));
+    // Gleam's `string` is this language's `text`, so `to_string` is the same name as `toText`.
+    assert_eq!(hint("uri.query_to_string").as_deref(), Some("did you mean `Url.queryToText`?"));
+    assert_eq!(hint("uri.to_string").as_deref(), Some("did you mean `Url.toText`?"));
+    assert_eq!(hint("Url.toString").as_deref(), Some("did you mean `Url.toText`?"));
     assert_eq!(hint("encodeURIComponent").as_deref(), Some("percent encode a text with `Url.percentEncode(text)`"));
     assert_eq!(hint("decodeURIComponent").as_deref(), Some("percent decode a text with `Url.percentDecode(text)`"));
     assert_eq!(hint("urlparse").as_deref(), Some("read a URL into its parts with `Url.parse(text)`"));
     assert_eq!(hint("urljoin").as_deref(), Some("resolve a relative URL against a base with `Url.merge(base, relative)`"));
     assert_eq!(hint("urlencode").as_deref(), Some("write key and value pairs as a query with `Url.queryToText(pairs)`"));
     // A word that two namespaces hold is read in the one written.
-    assert_eq!(hint("Number.to_string").as_deref(), Some("write a number as text with `Number.toText(number)`"));
-    assert_eq!(hint("Number.toString").as_deref(), Some("write a number as text with `Number.toText(number)`"));
+    assert_eq!(hint("Number.to_string").as_deref(), Some("did you mean `Number.toText`?"));
+    assert_eq!(hint("bool.to_string").as_deref(), Some("did you mean `Boolean.toText`?"));
 }
 
 fn program(source: &str) -> crate::ast::Program {

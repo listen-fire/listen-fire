@@ -125,6 +125,15 @@ pub static VOCABULARY: Vocabulary = Vocabulary {
             namespace: "URL",
             functions: &[
                 FamilyFunction { name: "HOST", id: "url.host", signature: "URL.HOST(text)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "PARSE", id: "url.parse", signature: "URL.PARSE(text)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "TO_TEXT", id: "url.to_text", signature: "URL.TO_TEXT(parts)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "ORIGIN", id: "url.origin", signature: "URL.ORIGIN(text)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "MERGE", id: "url.merge", signature: "URL.MERGE(base, relative)", arity: Arity { min: 2, max: 2 } },
+                FamilyFunction { name: "PATH_SEGMENTS", id: "url.path_segments", signature: "URL.PATH_SEGMENTS(path)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "PARSE_QUERY", id: "url.parse_query", signature: "URL.PARSE_QUERY(query)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "QUERY_TO_TEXT", id: "url.query_to_text", signature: "URL.QUERY_TO_TEXT(pairs)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "PERCENT_ENCODE", id: "url.percent_encode", signature: "URL.PERCENT_ENCODE(text)", arity: Arity { min: 1, max: 1 } },
+                FamilyFunction { name: "PERCENT_DECODE", id: "url.percent_decode", signature: "URL.PERCENT_DECODE(text)", arity: Arity { min: 1, max: 1 } },
             ],
         },
         Family {

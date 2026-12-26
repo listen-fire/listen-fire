@@ -843,6 +843,16 @@ pub const SPELLINGS: &[Spelling] = &[
     row("CURRENCY.GET_CODE_FROM_FIGURE", "Currency.codeFromFigure", Same),
     row("CURRENCY.FORMAT_FIGURE", "Currency.formatFigure", Same),
     row("URL.HOST", "Url.host", Same),
+    // Url, from Gleam's `uri`
+    row("URL.PARSE", "Url.parse", Same),
+    row("URL.TO_TEXT", "Url.toText", Same),
+    row("URL.ORIGIN", "Url.origin", Same),
+    row("URL.MERGE", "Url.merge", Same),
+    row("URL.PATH_SEGMENTS", "Url.pathSegments", Same),
+    row("URL.PARSE_QUERY", "Url.parseQuery", Same),
+    row("URL.QUERY_TO_TEXT", "Url.queryToText", Same),
+    row("URL.PERCENT_ENCODE", "Url.percentEncode", Same),
+    row("URL.PERCENT_DECODE", "Url.percentDecode", Same),
     // List
     retired("SUM", "List.sum", Same),
     retired("AVG", "List.avg", Same),
@@ -1029,6 +1039,15 @@ pub const OFFERED: &[Offered] = &[
     offered("Text.toGraphemes", "list the characters of a text"),
     offered("Text.toCodePoints", "list the code points of a text"),
     offered("Text.fromCodePoint", "make a text from its code points"),
+    offered("Url.parse", "read a URL into its parts"),
+    offered("Url.toText", "write a URL's parts as text"),
+    offered("Url.origin", "take the origin of a URL"),
+    offered("Url.merge", "resolve a relative URL against a base"),
+    offered("Url.pathSegments", "list the segments of a URL's path"),
+    offered("Url.parseQuery", "read a query into its keys and values"),
+    offered("Url.queryToText", "write key and value pairs as a query"),
+    offered("Url.percentEncode", "percent encode a text"),
+    offered("Url.percentDecode", "percent decode a text"),
 ];
 
 /// A word another language writes for a built-in, matched in any letter
@@ -1103,6 +1122,11 @@ pub const OTHER_WORDS: &[(&str, &str)] = &[
     ("fromCodepoints", "Text.fromCodePoint"),
     ("fromCodePoints", "Text.fromCodePoint"),
     ("from_utf_codepoints", "Text.fromCodePoint"),
+    ("encodeURIComponent", "Url.percentEncode"),
+    ("decodeURIComponent", "Url.percentDecode"),
+    ("urlparse", "Url.parse"),
+    ("urljoin", "Url.merge"),
+    ("urlencode", "Url.queryToText"),
 ];
 
 /// A word whose arguments mean something other than the built-in's it

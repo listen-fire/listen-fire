@@ -245,7 +245,7 @@ test('another language spelling of a URL built in is refused with the built in i
   said(5, 'MOV_V5_UNKNOWN_MEMBER', '`Url` has no member `percent_encode` — did you mean `Url.percentEncode`?');
   said(6, 'MOV_FUNCTION_UNKNOWN', "Unknown function 'encodeURIComponent' — percent encode a text with `Url.percentEncode(text)`");
   said(7, 'MOV_V5_UNKNOWN_MEMBER', '`Url` has no member `decodeURIComponent` — percent decode a text with `Url.percentDecode(text)`');
-  said(8, 'MOV_V5_UNKNOWN_MEMBER', "`Url` has no member `toString` — write a URL's parts as text with `Url.toText(parts)`");
+  said(8, 'MOV_V5_UNKNOWN_MEMBER', "`Url` has no member `toString` — did you mean `Url.toText`?");
   said(9, 'MOV_FUNCTION_UNKNOWN', "Unknown function 'urlparse' — read a URL into its parts with `Url.parse(text)`");
   said(10, 'MOV_V5_UNKNOWN_MEMBER', '`Url` has no member `encode`');
   said(11, 'MOV_V5_UNKNOWN_MEMBER', '`Url` has no member `parse_query` — did you mean `Url.parseQuery`?');
