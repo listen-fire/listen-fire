@@ -682,7 +682,8 @@ function shownPrograms(): Example[] {
   return [
     ...[...LISTENS_SECTION.matchAll(PROGRAM_FENCE)].map((m, i) => ({ where: `guide program ${i + 1}`, source: m[1] })),
     ...[...content.matchAll(PROGRAM_FENCE)].filter((m) => !m[1].includes('…')).map((m, i) => ({ where: `listeners chapter program ${i + 1}`, source: m[1].replace(/\bacme\b/g, 'crm_attio') })),
-    ...probes.map((probe, i) => ({ where: `listeners chapter probe ${i + 1}`, source: probe.replace(/\bacme\b/g, 'crm_attio') })),
+    // The handbook's two bases are a hand written catalog no module serves; here they are Airtable's, whose Ops base the project seeds a Deals table into.
+    ...probes.map((probe, i) => ({ where: `listeners chapter probe ${i + 1}`, source: probe.replace(/\bacme\b/g, 'crm_attio').replace('`@lf/bases` using workspace', '`@lf/airtable` using team_airtable') })),
   ];
 }
 
@@ -720,6 +721,11 @@ async function listensProject(fake: { url: string }, affinity: { url: string }):
               { id: 'fldStage', name: 'Stage', type: 'singleSelect', options: { choices: [{ id: 'selApplied', name: 'Applied' }, { id: 'selInterview', name: 'Interview' }] } },
             ],
           },
+        },
+        {
+          entity_type: 'table:appTEST002',
+          id: 'tblDEALS',
+          data: { id: 'tblDEALS', name: 'Deals', primaryFieldId: 'fldAmount', fields: [{ id: 'fldAmount', name: 'Amount', type: 'singleLineText' }] },
         },
       ],
     }),
