@@ -697,6 +697,112 @@ byId = List.keyBy(co-[p:People]->, (p) => { return p.Email })
 owners = Text.sort(List.distinct(map(open, (t) => t.Assignee ?? "Unassigned")))
 ```
 
+### List.take
+
+`List.take(list, count)` → a list, the first `count` members. 0 or below is `[]`; past the list is the whole list.
+
+These work on any member type and answer a list of what they are given. A list that comes back in no order, such as a walk with no `ORDER BY`, has no first members: `List.take`, `drop`, `rest`, `reverse`, `split`, `zip`, `strictZip`, `unzip`, `transpose`, `interleave`, `intersperse`, `window`, `windowBy2`, `sizedChunk`, `keyFind`, `keyPop` and `keySet` refuse it. Order the walk, or sort the list first. A count, a size or a place is a whole number.
+
+```
+top3 = List.take(Number.sort(amounts, { order: "desc" }), 3)
+```
+
+### List.drop
+
+`List.drop(list, count)` → a list without its first `count` members. 0 or below is the whole list; past the list is `[]`.
+
+### List.rest
+
+`List.rest(list)` → `list | absent`, the list without its first member; absent for `[]`.
+
+### List.reverse
+
+`List.reverse(list)` → a list, turned around.
+
+### List.split
+
+`List.split(list, at)` → `[list, list]`, cut after the first `at` members. 0 or below is `[[], list]`; past the list is `[list, []]`.
+
+### List.zip
+
+`List.zip(a, b)` → a list of pairs, `[a[0], b[0]]` and so on, stopping at the shorter list.
+
+```
+named = List.zip(owners, amounts)
+```
+
+### List.strictZip
+
+`List.strictZip(a, b)` → `list | absent`, the pairs of `List.zip`; absent when the lengths differ.
+
+### List.unzip
+
+`List.unzip(pairs)` → `[firsts, seconds]`, a list of pairs taken apart. `[]` is `[[], []]`.
+
+### List.transpose
+
+`List.transpose(lists)` → a list of columns: `List.transpose([[1, 2, 3], [4, 5, 6]])` is `[[1, 4], [2, 5], [3, 6]]`. A shorter row adds what it has.
+
+### List.interleave
+
+`List.interleave(lists)` → one list, a member from each list in turn: `List.interleave([[1, 2], [10, 20]])` is `[1, 10, 2, 20]`. A list that has run out is skipped.
+
+### List.intersperse
+
+`List.intersperse(list, between)` → a list with `between` put between the members: `List.intersperse([1, 2, 3], 0)` is `[1, 0, 2, 0, 3]`.
+
+### List.window
+
+`List.window(list, size)` → every run of `size` neighbouring members: `List.window([1, 2, 3, 4], 2)` is `[[1, 2], [2, 3], [3, 4]]`. A size past the list is `[]`; a size below 1 fails the run.
+
+### List.windowBy2
+
+`List.windowBy2(list)` → a list of pairs, each member with the next: `List.windowBy2([1, 2, 3])` is `[[1, 2], [2, 3]]`. Fewer than 2 members is `[]`.
+
+### List.sizedChunk
+
+`List.sizedChunk(list, size)` → pieces of `size` members; the last may be shorter. A size below 1 fails the run.
+
+### List.repeat
+
+`List.repeat(value, times)` → a list of `value` repeated; 0 or fewer times is `[]`.
+
+### List.combinations
+
+`List.combinations(list, size)` → every way to choose `size` members, in the list's order: `List.combinations([1, 2, 3], 2)` is `[[1, 2], [1, 3], [2, 3]]`. Size 0 is `[[]]`; past the list is `[]`.
+
+### List.combinationPairs
+
+`List.combinationPairs(list)` → every pair of two members, in the list's order: `List.combinationPairs([1, 2, 3])` is `[[1, 2], [1, 3], [2, 3]]`. Fewer than 2 members is `[]`.
+
+### List.permutations
+
+`List.permutations(list)` → every order the members can come in; `[]` is `[[]]`. `List.permutations`, `List.combinations` and `List.repeat` fail the run, before building, when the answer would hold more members than one list may (`maxCollectionItems`, 1,000,000 unless the host sets it).
+
+### List.flatten
+
+`List.flatten(lists)` → one list, one level deep; an absent member is skipped.
+
+### List.keyFind
+
+`List.keyFind(pairs, key)` → the value of the first pair whose first member is `key` (equal as `==` compares), or absent.
+
+```
+rate = List.keyFind([["EUR", 1.1], ["GBP", 1.3]], "GBP") ?? 1
+```
+
+### List.keyFilter
+
+`List.keyFilter(pairs, key)` → the values of every pair whose first member is `key`; none is `[]`. It reads any order.
+
+### List.keyPop
+
+`List.keyPop(pairs, key)` → `[value, pairs left] | absent`, the first match's value and the pairs without it; absent when none matches.
+
+### List.keySet
+
+`List.keySet(pairs, key, value)` → the pairs with the first match's value set, or the pair added at the end.
+
 ## Dict
 
 ### Dict.keys

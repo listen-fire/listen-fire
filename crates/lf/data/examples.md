@@ -609,6 +609,20 @@ total = Number.sum(sizes)
 most  = Number.largest(sizes)
 ```
 
+### cut-and-pair-lists
+
+Take the first few of a list, or pair two lists member by member
+search: first few top three take drop skip rest reverse pair two lists zip match up windows chunk pieces batch look up key value pairs
+
+```body
+sizes  = m-[:Attachments]->.Size
+top    = List.take(Number.sort(sizes, { order: "desc" }), 3)
+paired = List.zip(top, List.rest(top) ?? [])
+rate   = List.keyFind([["EUR", 1.1], ["GBP", 1.3]], "GBP") ?? 1
+```
+
+A list that comes back in no order, such as a walk, has no first members, so sort it before cutting it.
+
 ### number-maths
 
 Raise a number to a power, or take the larger of two numbers

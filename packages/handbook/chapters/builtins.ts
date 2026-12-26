@@ -233,5 +233,36 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 }
 `,
     },
+    {
+      construct: 'the list functions from Gleam that never look inside a member: List.take/drop/rest/reverse/split/zip/strictZip/unzip/transpose/interleave/intersperse/window/windowBy2/sizedChunk/repeat/combinations/combinationPairs/permutations/flatten/keyFind/keyFilter/keyPop/keySet',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/resend\` using mail
+crm   = connect \`@lf/attio\` using acme
+
+function \`Intake\`(m: <inbox-[:Emails]->>) {
+  words  = Text.split(m.Subject, " ")
+  paired = List.zip(List.take(words, 3), List.reverse(List.drop(words, 1)))
+  firsts = List.unzip(paired)[0]
+  rows   = List.transpose(List.sizedChunk(words, 2))
+  runs   = List.window(words, 2)
+  pairs  = List.windowBy2(words)
+  halves = List.split(List.intersperse(words, "-"), 2)
+  picks  = List.combinations(List.take(words, 4), 2)
+  orders = List.permutations(List.take(words, 3))
+  tags   = List.keySet([["a", 1]], "b", 2)
+  found  = List.keyFind(tags, "b") ?? 0
+  weight = count(List.keyFilter(tags, "a"))
+  popped = List.keyPop(tags, "a") ?? [0, []]
+  left   = count(popped[1])
+  pieces = List.flatten([List.interleave([words, firsts]), List.repeat("x", 2), List.rest(words) ?? [], List.combinationPairs(words)[0] ?? []])
+  write crm-[:Companies]-> {
+    unique by (\`Name\`)
+    Name:        "\${Text.join(pieces, ",")} \${found}"
+    \`Team Size\`: count(rows) + count(runs) + count(pairs) + count(halves[0]) +count(picks) + count(orders) + weight + left + count(List.strictZip(words, firsts) ?? [])
+  }
+}
+`,
+    },
   ],
 };
