@@ -364,6 +364,86 @@ ranked = Number.sort(rows, (r) => r.score, { order: "desc" })
 top_amount = first(Number.sort(co-[o:Orders]->.Amount, { order: "desc" })) ?? 0
 ```
 
+### Number.max
+
+`Number.max(a, b)` → `number`, the larger of two numbers. The largest of a list is `Number.largest(list)`.
+
+```
+fee = Number.max(amount * 0.02, 5)
+```
+
+### Number.min
+
+`Number.min(a, b)` → `number`, the smaller of two numbers. The smallest of a list is `Number.smallest(list)`.
+
+### Number.power
+
+`Number.power(base, exponent)` → `number | absent`, the base raised to the exponent. Absent for a negative base with a fractional exponent, for 0 to a negative exponent, and for an answer past the largest number.
+
+```
+grown = (Number.power(1.05, years) ?? 0) * amount
+```
+
+### Number.squareRoot
+
+`Number.squareRoot(x)` → `number | absent`; absent below 0.
+
+### Number.exponential
+
+`Number.exponential(x)` → `number | absent`, e raised to `x`; absent past the largest number.
+
+### Number.logarithm
+
+`Number.logarithm(x)` → `number | absent`, the natural logarithm; absent for 0 or below.
+
+### Number.modulo
+
+`Number.modulo(a, b)` → `number | absent`, the remainder with the sign of `b`: `Number.modulo(-3, 2)` is 1, where `-3 % 2` is -1. Absent when `b` is 0.
+
+### Number.truncate
+
+`Number.truncate(x)` → `number`, the fraction dropped towards 0: `Number.truncate(-1.5)` is -1.
+
+### Number.product
+
+`Number.product(list of number)` → `number`, reads any order — the members multiplied together. An absent member is skipped, and an empty list is 1.
+
+### Number.looselyEquals
+
+`Number.looselyEquals(a, b, tolerance)` → `boolean`, whether `a` and `b` differ by at most `tolerance`. A negative tolerance is never met.
+
+### Number.toBaseText
+
+`Number.toBaseText(n, base)` → `text | absent`, a whole number in a base from 2 to 36, in upper case digits: `Number.toBaseText(255, 16)` is `"FF"`, `Number.toBaseText(-10, 2)` is `"-1010"`. Absent for another base, a fraction, or a number past 2^53 - 1.
+
+### Number.baseParse
+
+`Number.baseParse(text, base)` → `number | absent`, the whole number `text` writes in a base from 2 to 36, digits in either letter case after an optional `-`: `Number.baseParse("ff", 16)` is 255. Absent for another base, a character that is no digit of the base, or a number past 2^53 - 1.
+
+### Number.bitwiseAnd
+
+`Number.bitwiseAnd(a, b)` → `number | absent`, the bits two whole numbers share, read as two's complement: `Number.bitwiseAnd(12, 10)` is 8. Absent for a fraction or a number past 2^53 - 1, as every bitwise function is.
+
+### Number.bitwiseOr
+
+`Number.bitwiseOr(a, b)` → `number | absent`, the bits either number has.
+
+### Number.bitwiseExclusiveOr
+
+`Number.bitwiseExclusiveOr(a, b)` → `number | absent`, the bits only one of the numbers has.
+
+### Number.bitwiseNot
+
+`Number.bitwiseNot(n)` → `number | absent`, every bit flipped: `Number.bitwiseNot(5)` is -6.
+
+### Number.bitwiseShiftLeft
+
+`Number.bitwiseShiftLeft(n, by)` → `number | absent`, the bits moved left; absent when the answer passes 2^53 - 1.
+
+### Number.bitwiseShiftRight
+
+`Number.bitwiseShiftRight(n, by)` → `number | absent`, the bits moved right, keeping the sign: `Number.bitwiseShiftRight(-16, 2)` is -4.
+
 ## Date
 
 ### Date.parse

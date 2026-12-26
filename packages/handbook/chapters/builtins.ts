@@ -210,5 +210,28 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 }
 `,
     },
+    {
+      construct: 'the number functions from Gleam: Number.power/max/min/modulo/truncate/squareRoot/exponential/logarithm/product/looselyEquals/toBaseText/baseParse and the bitwise functions',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/resend\` using mail
+crm   = connect \`@lf/attio\` using acme
+
+function \`Intake\`(m: <inbox-[:Emails]->>) {
+  n     = Number.truncate(Number.parse(m.Subject) ?? 0)
+  size  = Number.max(Number.min(n, 1000), 1)
+  bits  = Number.bitwiseOr(Number.bitwiseAnd(size, 255) ?? 0, Number.bitwiseShiftLeft(1, 8) ?? 0) ?? 0
+  code  = Number.toBaseText(Number.bitwiseExclusiveOr(bits, Number.bitwiseNot(0) ?? 0) ?? 0, 16) ?? ""
+  back  = Number.baseParse(code, 16) ?? Number.bitwiseShiftRight(bits, 1) ?? 0
+  grown = (Number.power(1.05, size) ?? 0) * Number.product([size, 2]) + (Number.modulo(back, 7) ?? 0)
+  curve = (Number.squareRoot(grown) ?? 0) + (Number.logarithm(grown) ?? 0) + (Number.exponential(1) ?? 0)
+  write crm-[:Companies]-> {
+    unique by (\`Name\`)
+    Name:        Number.looselyEquals(curve, grown, 0.5) ? "even \${code}" : "curved \${code}"
+    \`Team Size\`: size
+  }
+}
+`,
+    },
   ],
 };
