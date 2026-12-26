@@ -568,5 +568,10 @@
     "chapter": "builtins",
     "construct": "the URL functions from Gleam: Url.parse/toText/origin/merge/pathSegments/parseQuery/queryToText/percentEncode/percentDecode",
     "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  parts  = Url.parse(m.Subject) ?? { path: \"\" }\n  query  = Url.parseQuery(parts.query ?? \"\") ?? []\n  page   = Url.merge(\"https://acme.com/a/b\", parts.path) ?? \"\"\n  site   = Url.origin(page) ?? \"\"\n  target = Url.toText({ scheme: \"https\", host: \"acme.com\", path: \"/q\", query: Url.queryToText(query) })\n  encoded = Url.percentEncode(m.Subject)\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name:        \"${site} ${target} ${Url.percentDecode(encoded) ?? \"\"}\"\n    `Team Size`: count(Url.pathSegments(parts.path)) + count(query) + (parts.port ?? 0)\n  }\n}\n"
+  },
+  {
+    "chapter": "builtins",
+    "construct": "choosing at random from the run seed: Number.random/List.shuffle/List.sample",
+    "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  roll    = Number.random(6) ?? 0\n  order   = List.shuffle([\"a\", \"b\", \"c\"])\n  picked  = List.sample([m.Subject, m.From], 1)\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name:        \"${order[0] ?? \"\"} ${m.Subject}\"\n    `Team Size`: roll + count(picked)\n  }\n}\n"
   }
 ]

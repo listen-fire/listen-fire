@@ -71,6 +71,8 @@
     { "query": "the larger of two numbers", "top": "number-maths" },
     { "query": "read the parts of a URL", "top": "read-a-url" },
     { "query": "percent encode a text for a link", "top": "read-a-url" },
+    { "query": "pick a random member of a list", "top": "a-random-pick" },
+    { "query": "shuffle a list", "top": "a-random-pick" },
     { "query": "join sorted names", "top": "sort-before-a-fold" },
     { "query": "string interpolation", "top": "text-template" },
     { "query": "text starts with", "top": "text-helpers" },

@@ -668,6 +668,19 @@ found = Url.toText({ scheme: "https", host: "acme.com", path: "/search", query: 
 
 A text that is no URL answers absent, so give it a fallback with `??`; `Url.percentEncode` and `Url.percentDecode` write and read one value of a link.
 
+### a-random-pick
+
+Choose at random: a number, an order, or a few members of a list
+search: random randomly pick choose choice shuffle sample dice roll lottery draw raffle assign round robin math random randint seed
+
+```body
+roll   = Number.random(6) ?? 0
+order  = List.shuffle([m.Subject, m.From])
+picked = List.sample([m.Subject, m.From], 1)
+```
+
+Each run draws from its own seed, which `listen-fire runs show` shows and `listen-fire run --seed <n>` repeats, and the numbers are not for secrets or anything an attacker must not guess.
+
 ### map-and-filter
 
 Transform or filter a list

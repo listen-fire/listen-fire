@@ -562,6 +562,12 @@ grown = (Number.pow(1.05, years) ?? 0) * amount
 
 `Number.bitwiseShiftRight(n, by)` → `number | absent`, the bits moved right, keeping the sign: `Number.bitwiseShiftRight(-16, 2)` is -4.
 
+### Number.random
+
+`Number.random(max)` → `number | absent`, a whole number chosen at random from 0 up to, not including, `max`. Absent for a `max` of 0 or below, a fraction, or past 2^53 - 1. A fraction is `Number.random(1000000) / 1000000`.
+
+Each run has a seed, which its host makes fresh and keeps with the run. A run draws from its seed and how many it has drawn, so a run that waits draws as one that never waited, and `listen-fire run --seed <n>` repeats a run. `listen-fire runs show` shows the seed and each draw. These numbers are for choosing at random; they are not for secrets, tokens or anything an attacker must not guess. A listen's filter or an await's `WHERE` cannot draw, as it cannot read the clock.
+
 ### Number.range
 
 `Number.range(from, to, f, start)` → what `f` last returned, `f` being `(carried, n) => …` for each whole `n` from `from` up to, not including, `to`. It counts down when `from` is larger; equal ends run nothing and answer `start`.
@@ -1039,6 +1045,14 @@ numbered = List.indexMap(names, (name, i) => "${i + 1}. ${name}")
 ### List.keySet
 
 `List.keySet(pairs, key, value)` → the pairs with the first match's value set, or the pair added at the end.
+
+### List.shuffle
+
+`List.shuffle(list)` → the same members in an order chosen at random from the run's seed: `List.shuffle([1, 2, 3])` may be `[3, 1, 2]`. `[]` is `[]`.
+
+### List.sample
+
+`List.sample(list, count)` → up to `count` members chosen at random from the run's seed, in no order, so `first` refuses it. A count past the list is the whole list; 0 or below is `[]`.
 
 ## Dict
 

@@ -342,5 +342,24 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 }
 `,
     },
+    {
+      construct: 'choosing at random from the run seed: Number.random/List.shuffle/List.sample',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/resend\` using mail
+crm   = connect \`@lf/attio\` using acme
+
+function \`Intake\`(m: <inbox-[:Emails]->>) {
+  roll    = Number.random(6) ?? 0
+  order   = List.shuffle(["a", "b", "c"])
+  picked  = List.sample([m.Subject, m.From], 1)
+  write crm-[:Companies]-> {
+    unique by (\`Name\`)
+    Name:        "\${order[0] ?? ""} \${m.Subject}"
+    \`Team Size\`: roll + count(picked)
+  }
+}
+`,
+    },
   ],
 };
