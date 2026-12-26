@@ -526,12 +526,16 @@ line = "From ${m.From}: ${m.Subject} (${count(m-[:Attachments]->)} files)"
 ### text-helpers
 
 Change, split or search text
-search: lowercase uppercase trim split includes contains substring replace length text string
+search: lowercase uppercase trim split includes contains substring slice replace replace all starts with ends with prefix suffix pad length characters text string
 
 ```body
 words = Text.split(Text.lower(Text.trim(m.Subject)), " ")
 asks  = Text.includes(m.Body, "?")
+reply = Text.startsWith(m.Subject, "Re:")
+topic = Text.replaceAll(Text.removePrefix(m.Subject, "Re: "), "_", " ")
 ```
+
+A text function counts what a person sees as one character, so a flag or an accented letter is never cut in two.
 
 ### pull-a-pattern
 
