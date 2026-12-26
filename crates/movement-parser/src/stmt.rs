@@ -757,6 +757,14 @@ impl Parser {
         }
         if self.is('.') {
             let root_raw = self.text(root_start, self.pos);
+            if options.allow_field_tail
+                && let Some(field) = self.one_field_after(&root)?
+            {
+                let text = format!("{root}.{field}");
+                let nullable = self.read_null_suffix(&format!("{root}.{field}"), options.allow_null)?;
+                self.expect(">", &format!("to close the type '<{text}'"))?;
+                return Ok(Marker { text, hops_raw: None, position: None, nullable, span: self.span_from(start), union_rest: Vec::new() });
+            }
             return Err(self.retired_dotted_type(&root, root_raw, start, options));
         }
         self.skip_inline_ws();
@@ -925,8 +933,12 @@ impl Parser {
         let wrote = format!("<{}>", raw_segments.join("."));
         let backticked_tail = |raw: &str| if raw.starts_with('`') { raw.to_string() } else { format!("`{raw}`") };
         let message = if raw_segments.len() == 2 {
-            let address = format!("<{root}-[:{}]->>", raw_segments[1]);
-            format!("'.' reads a property — a type names an EDGE, and an edge is an address. Write '{address}' instead of '{wrote}'.")
+            // Here a declared node and a connection read alike, so both readings are offered.
+            let field = &raw_segments[1];
+            format!(
+                "'.' reads a field: '{wrote}' is the type of a field, which is written as a typed variable's or a `type`'s type (`type {name} = {wrote}`). A record type behind an edge is written '<{root}-[:{field}]->>'.",
+                name = field.trim_matches('`')
+            )
         } else if options.allow_field_tail {
             let tail: String = raw_segments[2..].iter().map(|raw| format!(".{}", backticked_tail(raw))).collect();
             let borrowed = format!("<{root}-[:{}]->{tail}>", raw_segments[1]);
@@ -962,6 +974,21 @@ impl Parser {
         let (hops_raw, _) = self.head_hops(hops_start);
         let position = if hops == 1 { unpinned_hop_name(&hops_raw) } else { None };
         Ok((hops_raw, position))
+    }
+
+    /// At `.field>` after a type's first name: a field read off the record
+    /// type the name is (`<Ops.Name>`), its name consumed. `None`, consuming
+    /// nothing, where a second `.` follows, which the retired dotted
+    /// spelling's refusal answers.
+    fn one_field_after(&mut self, root: &str) -> SResult<Option<String>> {
+        let save = self.pos;
+        self.pos += 1;
+        let field = self.read_name(&format!("the field name after '<{root}.'"))?;
+        if self.is('.') {
+            self.pos = save;
+            return Ok(None);
+        }
+        Ok(Some(field))
     }
 
     /// The `.field` after a borrowed type's address.
@@ -4413,27 +4440,35 @@ impl Parser {
         self.skip_inline_ws();
         let record_start = self.pos;
         let graph = self.read_name("a type name inside '<…>'")?;
-        self.skip_inline_ws();
-        let (hops_raw, position) = self.read_type_address_hops(&graph, context, true)?;
-        let record = self.span_from(record_start);
-        let field = self.read_borrowed_field(&graph, &hops_raw, context)?;
-        let written = format!("{graph}{hops_raw}.{field}");
+        let (hops_raw, position, record, field) = if self.is('.') {
+            let root_raw = self.text(record_start, self.pos);
+            let record = self.span_from(record_start);
+            let Some(field) = self.one_field_after(&graph)? else { return Err(self.retired_dotted_type(&graph, root_raw, start, FIELD_TAIL)) };
+            (None, None, record, field)
+        } else {
+            self.skip_inline_ws();
+            let (hops_raw, position) = self.read_type_address_hops(&graph, context, true)?;
+            let record = self.span_from(record_start);
+            let field = self.read_borrowed_field(&graph, &hops_raw, context)?;
+            (Some(hops_raw), position, record, field)
+        };
+        let written = format!("{graph}{}.{field}", hops_raw.as_deref().unwrap_or_default());
         self.skip_inline_ws();
         let nullable = self.read_null_suffix(&written, true)?;
         self.expect(">", &format!("to close the type '<{written}'"))?;
         Ok(ParamTypeRef::Name(TypeRef {
             graph,
             position,
-            hops_raw: Some(hops_raw),
+            hops_raw,
             field: Some(BorrowedField { name: field, record }),
             nullable: nullable.then_some(true),
             span: self.span_from(start),
         }))
     }
 
-    /// At `<root-[:Edge]->.field>`, or a field after a longer walk: a type
-    /// borrowed from a field, which a record type (`<root-[:Edge]->>`) is
-    /// not. Peeks only.
+    /// At `<root-[:Edge]->.field>`, a field after a longer walk, or a field
+    /// of a record type a name is (`<Ops.Name>`): a type borrowed from a
+    /// field, which a record type (`<root-[:Edge]->>`) is not. Peeks only.
     fn at_borrowed_field_type(&mut self) -> bool {
         let save = self.pos;
         let borrowed = self.reads_borrowed_field_type();
@@ -4444,6 +4479,9 @@ impl Parser {
     fn reads_borrowed_field_type(&mut self) -> bool {
         let Some((_, after_name)) = scan_name(self.src.units(), self.pos + 1) else { return false };
         self.pos = after_name;
+        if self.is('.') {
+            return true;
+        }
         self.skip_inline_ws();
         if !self.starts_hop() {
             return false;
@@ -5812,7 +5850,7 @@ mod tests {
         let message = |source: &str| error(source)["message"].as_str().unwrap().to_string();
         assert_eq!(program("function f(n: <crm-[:Memo]-> | crm-[:Remark]-> | null>) {\n}\n")["statements"][0]["params"][0]["type"]["nullable"], json!(true));
         assert!(message("function f(n: <crm-[:Memo]-> | >) {\n}\n").contains("Expected a type after '|'"));
-        assert!(message("function f(n: <crm-[:Memo]-> | crm.Remark>) {\n}\n").contains("Write '<crm-[:Remark]->>'"));
+        assert!(message("function f(n: <crm-[:Memo]-> | crm.Remark>) {\n}\n").contains("A record type behind an edge is written '<crm-[:Remark]->>'"));
         // Elsewhere a type is still one type.
         assert!(message("listen to hooks-[:Requests]-><Payment | Refund> fire f\n").contains("Only '| null' may follow a type"));
     }

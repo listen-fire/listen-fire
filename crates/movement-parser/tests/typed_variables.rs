@@ -53,6 +53,23 @@ fn a_borrowed_field_type_takes_a_walk() {
     assert_eq!((pinned["type"]["hopsRaw"].as_str(), pinned["type"]["field"].as_str()), (Some("-[d:Deals WHERE d.Stage == \"Won\"]->"), Some("Amount")), "{pinned}");
 }
 
+/// A field of a record type a name is, with no hop (`<Ops.Name>`): the tree
+/// keeps the name and the field, and the checker decides from what the name
+/// is. A node's field keeps it as its text, as it keeps a hop's.
+#[test]
+fn a_borrowed_field_type_may_be_read_off_a_name_with_no_hop() {
+    let variable = first("s: <Ops.Name> = \"x\"");
+    let alias = first("type Name = <Ops.Name | null>");
+    for type_ in [&variable["type"], &alias["type"]] {
+        assert_eq!((type_["graph"].as_str(), type_["field"].as_str()), (Some("Ops"), Some("Name")), "{type_}");
+        assert!(type_.get("hopsRaw").is_none() && type_.get("position").is_none(), "{type_}");
+    }
+    let node = first("node F {\n  Got: <Ops.Name>\n}");
+    assert_eq!(node["root"]["fields"][0]["type"], "Ops.Name", "{node}");
+    let refused = movement_parser::stmt::parse_program("s: <N.M.Name> = \"x\"", false).expect_err("a field of a field");
+    assert!(refused.message.contains("<N-[:M]->.`Name`>"), "{}", refused.message);
+}
+
 /// A borrowed type names one field, written right after its address: no
 /// name after the dot, a space on either side of the dot and a field of a
 /// field are each refused.

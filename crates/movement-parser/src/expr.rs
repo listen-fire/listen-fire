@@ -464,7 +464,8 @@ impl<'a> ExpressionParser<'a> {
         if let Some((object, edge)) = dotted_type(rhs) {
             return fail(
                 format!(
-                    "'.' reads a property — a type names an EDGE, and an edge is an address. Write '<{object}-[:{edge}]->>' instead of '<{object}.{edge}>'."
+                    "'.' reads a field: '<{object}.{edge}>' is the type of a field, which is written as a typed variable's or a `type`'s type (`type {name} = <{object}.{edge}>`). A record type behind an edge is written '<{object}-[:{edge}]->>'.",
+                    name = edge.trim_matches('`')
                 ),
                 at,
             );
@@ -1829,7 +1830,7 @@ mod tests {
         assert_eq!(
             error("x IS crm.company"),
             (
-                "'.' reads a property — a type names an EDGE, and an edge is an address. Write '<crm-[:company]->>' instead of '<crm.company>'."
+                "'.' reads a field: '<crm.company>' is the type of a field, which is written as a typed variable's or a `type`'s type (`type company = <crm.company>`). A record type behind an edge is written '<crm-[:company]->>'."
                     .into(),
                 5
             )
