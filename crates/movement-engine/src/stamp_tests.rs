@@ -384,6 +384,23 @@ fn a_field_type_borrowed_by_path_is_found_by_the_name_its_type_shows() {
     assert_eq!(ran.sent("createRecord")[0]["fields"]["Text"], json!("Seed, Series A"), "{}", ran.done);
 }
 
+/// A field's type borrowed off a declared node (`<Ops.Kind>`) is the type the
+/// node's field resolved to where the node is written: here itself borrowed
+/// off the connection, so the run lists the connection's members, not text.
+#[test]
+fn a_field_type_borrowed_off_a_declared_node_is_the_type_its_field_resolved_to() {
+    let (key, mut position) = deals("tblA", Some("Deals"));
+    position["properties"]["Stage"] = json!({ "kind": "enum", "options": ["Seed", "Series A"] });
+    let catalog = catalog(&[(key, position)], "tblA");
+    let prelude = "node Ops {\n  Kind: <crm0-[:Deals]->.Stage>\n}\n\n";
+    let body = "  stages = members(<Ops.Kind>)\n  write c-[:Notes]-> { Text: Text.join(stages, \", \") }\n";
+    let source = program_source(prelude, body);
+    let stamps = checked_stamps(&catalog, &source);
+    let ran = run_given(&catalog, "tblA", body, Given { stamps, prelude, ..Given::default() });
+    assert!(ran.completed(), "{}", ran.done);
+    assert_eq!(ran.sent("createRecord")[0]["fields"]["Text"], json!("Seed, Series A"), "{}", ran.done);
+}
+
 /// A root write's explicit type is read as the checker reads it, among the
 /// types the collection lands on, and the module is handed the key: the
 /// notes type is keyed `note` and shows `Note`.
