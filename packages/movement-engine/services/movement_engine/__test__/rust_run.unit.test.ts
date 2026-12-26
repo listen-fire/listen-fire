@@ -540,23 +540,23 @@ describe('IS <Decl> of a record a system describes', () => {
 });
 
 describe('the file scope, as interpretFileStatement reads it', () => {
-  // A file-level value holds a value only: a file-level
-  // extraction, write or call ends the run at the check (MOV_FILE_VALUE_RUNS),
-  // before a segment opens; a value binds; a file-level statement runs
-  // nothing.
+  // A file-level value holds a value only: a file-level extraction, write or
+  // call bound to a name ends the run at the check (MOV_FILE_VALUE_RUNS), and
+  // a file-level statement, which would never run, ends it there too
+  // (MOV_FILE_STATEMENT_NEVER_RUNS); each before a segment opens.
   const movement = (body: string) => `function m(msg: <inbox-[:message]->>) {\n${body}\n}`;
   it('ends at the check, or runs nothing', async () => {
-    // Where the run ends: in the engine (`segment`), or at the check, before
-    // a segment opens (`check`).
-    for (const [source, ends] of [
-      [`node N: "n" {\n  a: <text> "a"\n}\nr = extract(["a"], N)\n${movement('  x = 1')}`, 'check'],
-      [`import { fetchUrl } from plugins\npage = fetchUrl("x")\n${movement('  x = 1')}`, 'check'],
-      [`w = write crm-[:companies]-> { name: "a" }\n${movement('  x = 1')}`, 'check'],
-      [`write crm-[:companies]-> { name: "a" }\n${movement('  x = msg.\`subject\`')}`, 'segment'],
-      [`n = node { title: "t" }\n${movement('  x = n.\`title\`')}`, 'check'],
+    // Each case with the code its check refuses it by.
+    for (const [source, code] of [
+      [`node N: "n" {\n  a: <text> "a"\n}\nr = extract(["a"], N)\n${movement('  x = 1')}`, 'MOV_FILE_VALUE_RUNS'],
+      [`import { fetchUrl } from plugins\npage = fetchUrl("x")\n${movement('  x = 1')}`, 'MOV_FILE_VALUE_RUNS'],
+      [`w = write crm-[:companies]-> { name: "a" }\n${movement('  x = 1')}`, 'MOV_FILE_VALUE_RUNS'],
+      [`write crm-[:companies]-> { name: "a" }\n${movement('  x = msg.\`subject\`')}`, 'MOV_FILE_STATEMENT_NEVER_RUNS'],
+      [`n = node { title: "t" }\n${movement('  x = n.\`title\`')}`, 'MOV_FILE_VALUE_RUNS'],
     ] as const) {
-      await run({ source, event: webhook({ subject: 'Acme' }), ...(ends === 'check' ? { endsAtCheck: true as const } : {}) });
-      expect(rustRunStats).toMatchObject(ends === 'segment' ? { segments: 1 } : { segments: 0, endedAtCheck: 1 });
+      const { rust } = await run({ source, event: webhook({ subject: 'Acme' }), endsAtCheck: true });
+      expect(String(rust.error)).toContain(code);
+      expect(rustRunStats).toMatchObject({ segments: 0, endedAtCheck: 1 });
     }
   });
 });

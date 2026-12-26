@@ -2637,39 +2637,12 @@ exports[`the file scope, as interpretFileStatement reads it ends at the check, o
 exports[`the file scope, as interpretFileStatement reads it ends at the check, or runs nothing 4`] = `
 {
   "appends": [],
-  "calls": [
-    {
-      "input": {
-        "fieldId": "subject",
-        "position": {
-          "adapterType": "email",
-          "identity": {
-            "data": {
-              "subject": "Acme",
-            },
-            "kind": "unstable",
-          },
-          "recordType": "message",
-        },
-      },
-      "method": "getFieldValue",
-    },
-  ],
-  "resolved": [
-    {
-      "adapterType": "email",
-      "credentialsId": "cred-dealflow_inbox",
-      "role": "source",
-      "segmentId": "test-segment-1",
-      "teamId": "00000000-0000-0000-0000-0000000000a1",
-    },
-  ],
-  "result": {
-    "extractionSites": {},
-    "movementName": "m",
-    "trace": [],
-    "writes": [],
-  },
+  "calls": [],
+  "causeClass": "MovementEngineError",
+  "error": "MovementEngineError: MOVENG_CHECK: the movement program failed checking:
+  MOV_FILE_STATEMENT_NEVER_RUNS (line 5): A write is written at the top of the file, where it never runs: listen-fire never runs any code unless an export is explicitly run, a fire statement is executed in another function, or a listen receives an event. To run it, put it inside a function and run that function's export, fire that function from another function, or put it in a listen",
+  "errorClass": "MovementEngineError",
+  "resolved": [],
   "trace": [],
 }
 `;
