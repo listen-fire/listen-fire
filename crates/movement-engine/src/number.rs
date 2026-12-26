@@ -2,6 +2,206 @@
 //! (plans/next-release-2026-12-26/BUILTINS-PLAN.md, batch 1). Where Gleam
 //! answers an error the built in answers absent, and a number with no
 //! finite answer is absent too: a program is never handed an infinity.
+//!
+//! An argument is read as `+` reads an operand (only a module that hands
+//! back other than it declared makes one of another type); an absent one,
+//! or one that reads as no number, answers absent.
+
+use crate::js::Js;
+
+/// The bitwise functions and bases work on whole numbers this far from 0,
+/// the most a number holds exactly (`Number.MAX_SAFE_INTEGER`).
+const LARGEST_WHOLE: i64 = (1 << 53) - 1;
+
+fn number(value: &Js) -> Option<f64> {
+    if value.is_nullish() {
+        return None;
+    }
+    Some(value.to_number()).filter(|x| !x.is_nan())
+}
+
+fn finite(x: f64) -> Js {
+    if x.is_finite() { Js::Number(x) } else { Js::Null }
+}
+
+/// A whole number within `LARGEST_WHOLE` of 0.
+fn whole(value: &Js) -> Option<i64> {
+    let x = number(value)?;
+    (x.fract() == 0.0 && x.abs() <= LARGEST_WHOLE as f64).then_some(x as i64)
+}
+
+fn within(n: i128) -> Js {
+    if n.unsigned_abs() <= LARGEST_WHOLE as u128 { Js::Number(n as f64) } else { Js::Null }
+}
+
+fn both(a: &Js, b: &Js, f: impl FnOnce(f64, f64) -> Js) -> Js {
+    match (number(a), number(b)) {
+        (Some(a), Some(b)) => f(a, b),
+        _ => Js::Null,
+    }
+}
+
+fn one(x: &Js, f: impl FnOnce(f64) -> Js) -> Js {
+    number(x).map_or(Js::Null, f)
+}
+
+/// `Number.power(base, exponent)`: a negative base to a fractional exponent
+/// has no real answer, 0 to a negative one and a power past the largest
+/// number no finite one.
+pub fn power(base: &Js, exponent: &Js) -> Js {
+    both(base, exponent, |base, exponent| finite(base.powf(exponent)))
+}
+
+pub fn max(a: &Js, b: &Js) -> Js {
+    both(a, b, |a, b| Js::Number(if b > a { b } else { a }))
+}
+
+pub fn min(a: &Js, b: &Js) -> Js {
+    both(a, b, |a, b| Js::Number(if b < a { b } else { a }))
+}
+
+/// Gleam's `modulo`: the remainder takes the divisor's sign, where `%`'s
+/// takes the dividend's (`-3 % 2` is -1, `Number.modulo(-3, 2)` is 1).
+pub fn modulo(a: &Js, b: &Js) -> Js {
+    both(a, b, |a, b| {
+        if b == 0.0 {
+            return Js::Null;
+        }
+        let remainder = a % b;
+        finite(if remainder != 0.0 && (remainder < 0.0) != (b < 0.0) { remainder + b } else { remainder })
+    })
+}
+
+pub fn truncate(x: &Js) -> Js {
+    one(x, |x| finite(x.trunc()))
+}
+
+pub fn square_root(x: &Js) -> Js {
+    one(x, |x| if x < 0.0 { Js::Null } else { finite(x.sqrt()) })
+}
+
+pub fn exponential(x: &Js) -> Js {
+    one(x, |x| finite(x.exp()))
+}
+
+pub fn logarithm(x: &Js) -> Js {
+    one(x, |x| if x <= 0.0 { Js::Null } else { finite(x.ln()) })
+}
+
+/// `Number.product`, as `Number.sum` adds: an absent member is skipped, and
+/// one that reads as no number makes the answer absent.
+pub fn product(members: &[Js]) -> Js {
+    let answer = members.iter().filter(|m| !m.is_nullish()).map(Js::to_number).fold(1.0, |acc, n| acc * n);
+    if answer.is_nan() { Js::Null } else { Js::Number(answer) }
+}
+
+/// A negative tolerance is never met, as Gleam's is not.
+pub fn loosely_equals(a: &Js, b: &Js, tolerance: &Js) -> Js {
+    match (number(a), number(b), number(tolerance)) {
+        (Some(a), Some(b), Some(tolerance)) => Js::Bool((a - b).abs() <= tolerance),
+        _ => Js::Bool(false),
+    }
+}
+
+fn base_of(base: &Js) -> Option<u32> {
+    whole(base).filter(|b| (2..=36).contains(b)).map(|b| b as u32)
+}
+
+/// Upper case digits, and `-` before a negative number, as Gleam writes them.
+pub fn to_base_text(n: &Js, base: &Js) -> Js {
+    let (Some(n), Some(base)) = (whole(n), base_of(base)) else { return Js::Null };
+    let mut rest = n.unsigned_abs();
+    let mut digits = Vec::new();
+    loop {
+        digits.push(char::from_digit((rest % u64::from(base)) as u32, base).map_or('?', |d| d.to_ascii_uppercase()));
+        rest /= u64::from(base);
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        digits.push('-');
+    }
+    Js::str(digits.iter().rev().collect::<String>())
+}
+
+/// Digits of the base in either letter case, after an optional `-`, and
+/// nothing else: no space and no `+`.
+pub fn base_parse(text: &Js, base: &Js) -> Js {
+    let Some(base) = base_of(base) else { return Js::Null };
+    if text.is_nullish() {
+        return Js::Null;
+    }
+    let text = text.to_js_string();
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(digits) => (true, digits),
+        None => (false, text.as_str()),
+    };
+    if digits.is_empty() {
+        return Js::Null;
+    }
+    let mut value: i128 = 0;
+    for c in digits.chars() {
+        let Some(digit) = c.to_digit(base) else { return Js::Null };
+        value = value * i128::from(base) + i128::from(digit);
+        if value > i128::from(LARGEST_WHOLE) {
+            return Js::Null;
+        }
+    }
+    // -0 is 0.
+    within(if negative && value != 0 { -value } else { value })
+}
+
+#[derive(Clone, Copy)]
+pub enum Bits {
+    And,
+    Or,
+    ExclusiveOr,
+}
+
+/// As two's complement of any width, as Gleam's on Erlang: a negative
+/// number has every bit above its own set.
+pub fn bitwise(bits: Bits, a: &Js, b: &Js) -> Js {
+    let (Some(a), Some(b)) = (whole(a), whole(b)) else { return Js::Null };
+    within(i128::from(match bits {
+        Bits::And => a & b,
+        Bits::Or => a | b,
+        Bits::ExclusiveOr => a ^ b,
+    }))
+}
+
+pub fn bitwise_not(n: &Js) -> Js {
+    whole(n).map_or(Js::Null, |n| within(i128::from(!n)))
+}
+
+#[derive(Clone, Copy)]
+pub enum Shift {
+    Left,
+    Right,
+}
+
+/// A shift by a negative count shifts the other way, as Erlang's `bsl` and
+/// `bsr` do; to the right it keeps the sign.
+pub fn shift(direction: Shift, n: &Js, by: &Js) -> Js {
+    let (Some(n), Some(by)) = (whole(n), whole(by)) else { return Js::Null };
+    let left = match direction {
+        Shift::Left => by,
+        Shift::Right => -by,
+    };
+    let n = i128::from(n);
+    if left >= 0 {
+        // Any bit moved 64 places is past the largest whole number.
+        if n == 0 {
+            return Js::Number(0.0);
+        }
+        if left >= 64 {
+            return Js::Null;
+        }
+        within(n << (left as u32))
+    } else {
+        within(n >> ((-left).min(127) as u32))
+    }
+}
 
 #[cfg(test)]
 mod tests {

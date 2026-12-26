@@ -11,6 +11,7 @@ use crate::eval::EvalError;
 use crate::js::{self, Js, JsObject};
 use crate::js_date;
 use crate::js_regex::{Regex, RegexError};
+use crate::number;
 use movement_parser::lowering::expression::{FilterOperator, OrderDirection, SortCompare};
 
 /// The 17 flat built-ins `applyMovementFunction` runs (`coalesce` is the
@@ -165,6 +166,24 @@ pub fn apply_namespaced(id: &str, args: &[Js], around: Surroundings<'_>) -> Resu
         "number.smallest" => Ok(number_fold(NumberFold::Smallest, &a)),
         "number.largest" => Ok(number_fold(NumberFold::Largest, &a)),
         "number.to_precision" => Ok(to_precision(&a, &b)),
+        "number.power" => Ok(number::power(&a, &b)),
+        "number.max" => Ok(number::max(&a, &b)),
+        "number.min" => Ok(number::min(&a, &b)),
+        "number.modulo" => Ok(number::modulo(&a, &b)),
+        "number.truncate" => Ok(number::truncate(&a)),
+        "number.square_root" => Ok(number::square_root(&a)),
+        "number.exponential" => Ok(number::exponential(&a)),
+        "number.logarithm" => Ok(number::logarithm(&a)),
+        "number.product" => Ok(number::product(&members_of(&a))),
+        "number.loosely_equals" => Ok(number::loosely_equals(&a, &b, &arg(args, 2))),
+        "number.to_base_text" => Ok(number::to_base_text(&a, &b)),
+        "number.base_parse" => Ok(number::base_parse(&a, &b)),
+        "number.bitwise_and" => Ok(number::bitwise(number::Bits::And, &a, &b)),
+        "number.bitwise_or" => Ok(number::bitwise(number::Bits::Or, &a, &b)),
+        "number.bitwise_exclusive_or" => Ok(number::bitwise(number::Bits::ExclusiveOr, &a, &b)),
+        "number.bitwise_not" => Ok(number::bitwise_not(&a)),
+        "number.bitwise_shift_left" => Ok(number::shift(number::Shift::Left, &a, &b)),
+        "number.bitwise_shift_right" => Ok(number::shift(number::Shift::Right, &a, &b)),
         "number.sort" => Ok(typed_sort(SortCompare::Number, &a, &b)),
         "text.sort" => Ok(typed_sort(SortCompare::Text, &a, &b)),
         "date.sort" => Ok(typed_sort(SortCompare::Date, &a, &b)),
@@ -288,7 +307,7 @@ fn math_max(numbers: impl Iterator<Item = f64>) -> f64 {
 
 /// What a function of a list reads as its members: nothing is none, and
 /// anything not a list is one.
-fn members_of(list: &Js) -> Vec<Js> {
+pub(crate) fn members_of(list: &Js) -> Vec<Js> {
     match list {
         Js::Undefined | Js::Null => Vec::new(),
         Js::Array(members) => members.items().clone(),
