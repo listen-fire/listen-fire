@@ -298,11 +298,6 @@ export interface EmbeddedHostOptions {
   limits?: EmbeddedRunLimits;
   /** The clock runs read and timers are due by. Default: the wall clock. */
   now?: () => Date;
-  /** The seed of each run it starts, which the run draws at random from
-   *  (`Number.random`, `List.shuffle`, `List.sample`): a whole number from 0
-   *  to 2^53 - 1, kept with the run and shown in its facts. Give one to
-   *  repeat a run. Default: a fresh one for each run. */
-  seed?: () => number;
   /** What a loaded module's context holds beyond its tenant and credential.
    *  Default: a log that keeps only warnings and errors, no files, state in
    *  memory per connection, answers validated outside production. */
@@ -478,8 +473,11 @@ export interface EmbeddedHost {
    *  (`returned`, or `returnedUnwritable` saying why it has none), as
    *  `runMovement` answers it; absent, nothing is asked. What the host keeps
    *  of a run never carries it, and a run that waits and finishes later, on
-   *  a `tick`, hands back none. */
-  run(tenant: string, request: { program: string; text?: string; readsReturned?: boolean }): Promise<EmbeddedRunOutcome[]>;
+   *  a `tick`, hands back none. `seed`: what the runs it starts draw at
+   *  random from (`Number.random`, `List.shuffle`, `List.sample`), a whole
+   *  number from 0 to 2^53 - 1, to repeat a run; absent, each run gets a
+   *  fresh one. Either way the run's facts keep it. */
+  run(tenant: string, request: { program: string; text?: string; readsReturned?: boolean; seed?: number }): Promise<EmbeddedRunOutcome[]>;
   /** Start every run a delivery queued that its `dispatch` did not (once a
    *  run lease has passed since it), and step on every run whose timer is
    *  due by `now`, every run woken by an arrival, and every run that owes a
@@ -561,11 +559,6 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   assertMaxReturnedDepthConfigured();
   if (options.fileLimits !== undefined) checkFileLimits(options.fileLimits);
   const now = options.now ?? (() => new Date());
-  const seedOfARun = (): number => {
-    const seed = options.seed !== undefined ? options.seed() : freshSeed();
-    if (!Number.isSafeInteger(seed) || seed < 0) throw new Error(`the host's seed ${seed} is not a whole number from 0 to ${Number.MAX_SAFE_INTEGER}: the run starts with none`);
-    return seed;
-  };
   const log = options.log ?? WARNINGS_ONLY;
   const store = options.store ?? memoryEmbeddedHostStore({ now: () => now().getTime() });
   const vault = options.secrets ?? createMemoryVault();
@@ -1085,7 +1078,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  was never kept (its process died between the two writes): any other
    *  is in hand already. Throws, its row left for a later `tick`, when a
    *  write fails. */
-  const startQueued = async (fire: FireRow, asked: { readsReturned: boolean }): Promise<EmbeddedRunOutcome | null> => {
+  const startQueued = async (fire: FireRow, asked: { readsReturned: boolean; seed?: number }): Promise<EmbeddedRunOutcome | null> => {
     const { tenant, runId, arrival } = fire;
     const found = await queuedListen(fire);
     if (found === null) {
@@ -1099,7 +1092,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const connections = await store.connections.list(tenant);
     const firedAt = now();
     const firedAtIso = firedAt.toISOString();
-    const seed = seedOfARun();
+    const seed = asked.seed ?? freshSeed();
     const triggerEvent = arrivalTriggerOf({ pipelineInputId: listen.pipeline, adapterType: listen.plan.adapter, arrival, now: firedAt });
     const { costCapMicrodollars, maxSegmentSeconds, ...segmentLimits } = limits;
     const run: EmbeddedRun = {
@@ -1194,11 +1187,12 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     inCallOrigin({ kind: 'arrival' }, () => delivering(tenant, input));
 
   /** `readsReturned`: the runs the delivery starts hand back what their
-   *  functions returned; never the runs it wakes. */
-  type Delivering = { programs: readonly SavedProgram[]; delivery: Delivery; source: DeliverySource; readsReturned: boolean };
+   *  functions returned; never the runs it wakes. `seed`: the one each run
+   *  it starts draws from; a run a later `tick` starts gets a fresh one. */
+  type Delivering = { programs: readonly SavedProgram[]; delivery: Delivery; source: DeliverySource; readsReturned: boolean; seed?: number };
 
   const delivering = (tenant: string, input: Delivering): Promise<DispatchOutcome> => {
-    const { programs, delivery, source, readsReturned } = input;
+    const { programs, delivery, source, readsReturned, seed } = input;
     return marks.holding(store.runHost, async () => {
       const at = now();
       const lines: string[] = [];
@@ -1321,7 +1315,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       for (const fire of fires) {
         const key = fireKeyOf(fire.runId);
         try {
-          const outcome = await startQueued({ ...fire, arrivalMark: kept.arrivalMark }, { readsReturned });
+          const outcome = await startQueued({ ...fire, arrivalMark: kept.arrivalMark }, { readsReturned, ...(seed !== undefined ? { seed } : {}) });
           if (outcome !== null) outcomes.push(outcome);
         } catch (error) {
           failures.push(`${fire.program}, the arrival ${fire.arrival.identity} on ${fire.arrival.edge}: ${messageOf(error)}`);
@@ -1704,12 +1698,13 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       return deliver(tenant, { programs: await store.programs.list(tenant), delivery, source: 'emit', readsReturned: false });
     },
 
-    async run(tenant, { program: name, text, readsReturned }) {
+    async run(tenant, { program: name, text, readsReturned, seed }) {
       refuseUnreadableReadsReturned(readsReturned);
+      if (seed !== undefined && !(Number.isSafeInteger(seed) && seed >= 0)) throw new Error(`seed ${seed}: a whole number from 0 to ${Number.MAX_SAFE_INTEGER}`);
       const program = (await store.programs.list(tenant)).find((p) => p.name === name);
       if (program === undefined) return [];
       const delivery = { adapterType: MANUAL, arrivals: [invocationOf({ firedAt: now(), ...(text !== undefined ? { text } : {}) })] };
-      return (await deliver(tenant, { programs: [program], delivery, source: 'cli', readsReturned: readsReturned === true })).runs;
+      return (await deliver(tenant, { programs: [program], delivery, source: 'cli', readsReturned: readsReturned === true, ...(seed !== undefined ? { seed } : {}) })).runs;
     },
 
     async tick(at = now()) {

@@ -129,7 +129,7 @@ function firstDraw(seed: number, max: number): number {
   return Math.min(Math.floor((Number(z >> 11n) / 2 ** 53) * max), max - 1);
 }
 
-function setup(options: { now?: () => Date; seed?: () => number } = {}) {
+function setup(options: { now?: () => Date } = {}) {
   const written: Written[] = [];
   const updated: Array<{ externalId: string; Title: string }> = [];
   const schemas = new Map<string, string[]>();
@@ -166,15 +166,27 @@ describe('the embedded host', () => {
     await expect(host.dispatch('acme', { adapterType: 'crm', arrivals: [noteArrived('x')] })).rejects.toThrow('no module for adapter type "crm": add it to the host\'s modules');
   });
 
-  it('a run draws at random from the seed its host gives it, as every host draws', async () => {
+  it('a run draws at random from the seed its run entry gives it, as every host draws, and keeps it in its facts', async () => {
+    const store = memoryEmbeddedHostStore();
+    const host = createEmbeddedHost({ modules: [], store, moduleHost: () => ({ validateResults: true }) });
+    const source = `function roll(run: <manual-[:Invocations]->>) {
+  return Number.random(1000000)
+}
+
+listen to manual-[:Invocations]-> fire roll
+`;
+    expect(await host.save('acme', { name: 'roll', source })).toEqual({ saved: true, listens: 1 });
     for (const seed of [42, 7]) {
-      const { host, notes, written } = setup({ seed: () => seed });
-      await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
-      const source = copier('north', 'N').replace('{ Title: "N ${note.Title}" }', '{ Title: "N ${Number.random(1000000) ?? 0}" }');
-      expect(await host.save('acme', { name: 'n', source })).toEqual({ saved: true, listens: 1 });
-      await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] });
-      expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: `N ${firstDraw(seed, 1000000)}` }]);
+      const [ran] = await host.run('acme', { program: 'roll', readsReturned: true, seed });
+      expect(ran?.outcome).toMatchObject({ ok: true, returned: firstDraw(seed, 1000000) });
+      expect((await store.runs.get(ran?.runId ?? ''))?.input.seed).toBe(seed);
     }
+    // Given none, each run gets a fresh one, kept as given.
+    const [fresh] = await host.run('acme', { program: 'roll', readsReturned: true });
+    const kept = (await store.runs.get(fresh?.runId ?? ''))?.input.seed;
+    expect(Number.isSafeInteger(kept)).toBe(true);
+    expect(fresh?.outcome).toMatchObject({ ok: true, returned: firstDraw(Number(kept), 1000000) });
+    await expect(host.run('acme', { program: 'roll', seed: 1.5 })).rejects.toThrow('seed 1.5: a whole number from 0 to 9007199254740991');
   });
 
   it('a write to the fired parameter updates the record that arrived, through updateRecord', async () => {
