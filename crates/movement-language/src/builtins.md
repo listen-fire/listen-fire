@@ -48,7 +48,7 @@ newest = first(crm-[c:Companies ORDER BY c.`Created At` DESC]->.Name)
 
 ### map
 
-`map(list, f)` or `map(list, f, settings)` → a list of what `f` returned, member by member, in the order given — always present (each slot may itself be absent when `f`'s value is). `f` is a function `(member) => { … }` or `(member) => expression` and takes its parameter's type from the collection; it may `await` (each member waits on its own). `map` alone among the five may skip `return` — each slot is then absent and the closure's writes still run — and a bare `map(...)` with no binding is a legal statement on its own.
+`map(list, f)` or `map(list, f, settings)` → a list of what `f` returned, member by member, in the order given — always present (each slot may itself be absent when `f`'s value is). `f` is a function `(member) => { … }` or `(member) => expression` and takes its parameter's type from the collection; it is handed no position, so a function written in place with a second parameter is refused (each member with its position is `List.indexMap`). It may `await` (each member waits on its own). `map` alone among the five may skip `return` — each slot is then absent and the closure's writes still run — and a bare `map(...)` with no binding is a legal statement on its own.
 
 ```
 bulleted = map(lines, (t) => { return "• ${t}" })
@@ -68,7 +68,7 @@ kept = filter(lines, (t) => { return Text.length(t) > 0 })
 
 ### reduce
 
-`reduce(list, f, start)` → whatever `f` last returned, always present when `start` is. Needs an ordered list: a walk answers a set, in no order, so sort it by its type (`Number.sort`, `Text.sort`) or put an `ORDER BY` on the hop. `f` is `(carried, member) => { … }` and must `return` the next carried value.
+`reduce(list, f, start)` → whatever `f` last returned, always present when `start` is. With no start, `reduce(list, f)` starts from the first member, and `[]` is absent. Needs an ordered list: a walk answers a set, in no order, so sort it by its type (`Number.sort`, `Text.sort`) or put an `ORDER BY` on the hop. `f` is `(carried, member) => { … }` and must `return` the next carried value.
 
 ```
 total = reduce(lines, (carried, t) => { return carried + Text.length(t) }, 0)
@@ -562,6 +562,14 @@ grown = (Number.power(1.05, years) ?? 0) * amount
 
 `Number.bitwiseShiftRight(n, by)` → `number | absent`, the bits moved right, keeping the sign: `Number.bitwiseShiftRight(-16, 2)` is -4.
 
+### Number.range
+
+`Number.range(from, to, f, start)` → what `f` last returned, `f` being `(carried, n) => …` for each whole `n` from `from` up to, not including, `to`. It counts down when `from` is larger; equal ends run nothing and answer `start`.
+
+```
+total = Number.range(0, 4, (carried, n) => carried + n, 0)   # 6
+```
+
 ## Date
 
 ### Date.parse
@@ -917,6 +925,61 @@ rate = List.keyFind([["EUR", 1.1], ["GBP", 1.3]], "GBP") ?? 1
 ### List.keyPop
 
 `List.keyPop(pairs, key)` → `[value, pairs left] | absent`, the first match's value and the pairs without it; absent when none matches.
+
+### List.indexMap
+
+`List.indexMap(list, f)` or `List.indexMap(list, f, settings)` → a list of what `(member, i) => …` returned, `i` counting from 0. `map` hands its function the member only, so a position comes from this one. `settings` are `map`'s.
+
+These hand their function exactly the arguments shown, and need an ordered list, as `reduce` does (`List.flatMap` takes any list). A function may `await`, as one handed to `map` may. The ones that carry a value or stop at a member run one member at a time and take no settings.
+
+```
+names    = crm-[d:Deals ORDER BY d.Amount DESC]-> { return d.Name }
+numbered = List.indexMap(names, (name, i) => "${i + 1}. ${name}")
+```
+
+### List.indexFold
+
+`List.indexFold(list, f, start)` → what `(carried, member, i) => …` last returned, `i` counting from 0; `[]` is `start`.
+
+### List.map2
+
+`List.map2(a, b, f)` or `List.map2(a, b, f, settings)` → a list of what `(x, y) => …` returned for each pair, stopping at the shorter list.
+
+### List.mapFold
+
+`List.mapFold(list, f, start)` → `[carried, ys]`: `f` is `(carried, member) => [next carried, y]`, and `ys` lists every `y`. `[]` is `[start, []]`.
+
+### List.reduceRight
+
+`List.reduceRight(list, f, start)` → what `(carried, member) => …` last returned, from the last member to the first; `[]` is `start`. Its function is handed no position or list.
+
+### List.foldUntil
+
+`List.foldUntil(list, f, start)` → the `value` of the first `{ value, done: true }` that `(carried, member) => { value, done }` returns, or of the last one; `[]` is `start`. It calls `f` on no member after the one that is done.
+
+### List.scan
+
+`List.scan(list, f, start)` → a list of each value `(carried, member) => …` carries, in order; the start is not in it, and `[]` is `[]`.
+
+### List.takeWhile
+
+`List.takeWhile(list, test)` → the first members while `test` answers `true`. It tests no member after the first that fails.
+
+### List.dropWhile
+
+`List.dropWhile(list, test)` → the members from the first one `test` does not answer `true` for. It tests no member after that one.
+
+### List.splitWhile
+
+`List.splitWhile(list, test)` → `[taken, rest]`, cut at the first member `test` does not answer `true` for.
+
+### List.chunk
+
+`List.chunk(list, key)` → a list of runs of members side by side whose keys are `==`: `List.chunk([1, 1, 2, 3, 3], (x) => x % 2)` is `[[1, 1], [2], [3, 3]]`. The key is a plain value; `[]` is `[]`.
+
+### List.flatMap
+
+`List.flatMap(list, f)` or `List.flatMap(list, f, settings)` → the lists `(member) => list` returned, joined one level; an absent answer adds nothing.
 
 ### List.keySet
 

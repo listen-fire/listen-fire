@@ -287,5 +287,38 @@ function \`Intake\`(m: <inbox-[:Emails]->>) {
 }
 `,
     },
+    {
+      construct: 'the list functions from Gleam that take a function: List.indexMap/indexFold/map2/mapFold/reduceRight/foldUntil/scan/takeWhile/dropWhile/splitWhile/chunk/flatMap, reduce with no start, and Number.range',
+      status: 'runs',
+      probe: `
+inbox = connect \`@lf/resend\` using mail
+crm   = connect \`@lf/attio\` using acme
+
+function \`Intake\`(m: <inbox-[:Emails]->>) {
+  words    = Text.split(m.Subject, " ")
+  numbered = List.indexMap(words, (word, i) => "\${i}:\${word}")
+  weighted = List.indexFold(words, (carried, word, i) => carried + i, 0)
+  paired   = List.map2(words, numbered, (word, label) => "\${word}=\${label}")
+  lengths  = List.mapFold(words, (total, word) => [total + Text.length(word), total], 0)
+  backward = List.reduceRight(words, (text, word) => "\${text}\${word}", "")
+  counted  = List.foldUntil(words, (total, word) => {
+    return { value: total + 1, done: word == "!" }
+  }, 0)
+  running  = List.scan(words, (total, word) => total + Text.length(word), 0)
+  long     = List.takeWhile(words, (word) => Text.length(word) > 2)
+  rest     = List.dropWhile(words, (word) => Text.length(word) > 2)
+  halves   = List.splitWhile(words, (word) => word != "-")
+  runs     = List.chunk(words, (word) => Text.length(word))
+  letters  = List.flatMap(words, (word) => Text.toGraphemes(word))
+  longest  = reduce(words, (best, word) => Text.length(word) > Text.length(best) ? word : best) ?? ""
+  steps    = Number.range(0, 3, (total, n) => total + n, 0)
+  write crm-[:Companies]-> {
+    unique by (\`Name\`)
+    Name:        "\${Text.join(paired, ",")} \${backward} \${longest}"
+    \`Team Size\`: weighted + lengths[0] + counted + count(running) + count(long) + count(rest) + count(halves[0]) + count(runs) + count(letters) + steps
+  }
+}
+`,
+    },
   ],
 };
