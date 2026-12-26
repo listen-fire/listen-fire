@@ -437,6 +437,10 @@ reads every declaration from it, the listen declarations included.
   names its type, and it reaches the catalog as
   `{ "kind": "record", "position": { "kind": "position", "position": "<that type's displayName>" } }`.
   A field of kind `record` that names no type is refused, naming the field.
+  `json` is for a field whose content the system itself does not define. A
+  program that reads it gets a value with no type, and is asked to convert
+  it where a plain value is needed (`MOV_JSON_OPAQUE`), so describe the
+  record as a `record` field wherever the system defines it.
   `"mayBeAbsent": true` says a record may lack the field (a change's row
   before, on a created row): it reaches the catalog as
   `{ "kind": "maybeAbsent", "of": … }`, and a read of it may be absent.

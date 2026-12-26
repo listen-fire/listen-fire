@@ -192,6 +192,10 @@ enum MissingRecordType<'s> {
 const LIST_THE_TYPE: &str =
     "its author lists the type among the module's entry points (marked not readable where no program reads it), so it is described; a catalog built by hand describes it among its types";
 
+/// What the field is declared as where nothing could describe the record:
+/// said after describing it, which is what to do wherever it can be.
+const OR_ANY_VALUE: &str = "where the system itself does not define what the record holds, the field is declared as any value instead (`json`), and a program reads it untyped";
+
 impl MissingRecordType<'_> {
     /// A missing type has no name it shows, as nothing describes it: it is
     /// named by its key. A union is shown by the name the catalog gives it.
@@ -199,13 +203,13 @@ impl MissingRecordType<'_> {
         let union_shown = |union: &str| schema.union_display_names.as_ref().and_then(|names| names.get(union)).map_or_else(|| union.to_string(), Clone::clone);
         match self {
             MissingRecordType::Type(missing) => {
-                format!("{at}, whose field {field} holds a record of type {missing}, which the catalog does not describe: {LIST_THE_TYPE}")
+                format!("{at}, whose field {field} holds a record of type {missing}, which the catalog does not describe: {LIST_THE_TYPE}; {OR_ANY_VALUE}")
             }
             MissingRecordType::Union(missing) => {
-                format!("{at}, whose field {field} holds a record of the union {}, which the catalog does not describe: describe the union", union_shown(missing))
+                format!("{at}, whose field {field} holds a record of the union {}, which the catalog does not describe: describe the union; {OR_ANY_VALUE}", union_shown(missing))
             }
             MissingRecordType::UnionMember { union, member } => format!(
-                "{at}, whose field {field} holds a record of the union {}, whose member {member} the catalog does not describe: {LIST_THE_TYPE}",
+                "{at}, whose field {field} holds a record of the union {}, whose member {member} the catalog does not describe: {LIST_THE_TYPE}; {OR_ANY_VALUE}",
                 union_shown(union)
             ),
         }
