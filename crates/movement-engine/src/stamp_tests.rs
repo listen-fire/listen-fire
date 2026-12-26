@@ -51,6 +51,8 @@ pub(super) struct Ran {
     parked: Option<Json>,
     /// What each `trace.append` was asked to append.
     traced: Vec<Json>,
+    /// The name of each lock the run asked for, in order.
+    pub(super) locks: Vec<String>,
 }
 
 impl Ran {
@@ -62,8 +64,22 @@ impl Ran {
         self.done.get("failed").is_none() && self.done.get("result").is_some()
     }
 
-    fn sent(&self, method: &str) -> Vec<&Json> {
+    pub(super) fn sent(&self, method: &str) -> Vec<&Json> {
         self.calls.iter().filter(|(called, _)| called == method).map(|(_, args)| args).collect()
+    }
+
+    /// The rows the run's result holds, one per write, link and delete.
+    pub(super) fn writes(&self) -> Vec<Json> {
+        let result = self.done.get("result").or_else(|| self.done.get("failed").and_then(|failed| failed.get("result")));
+        let Some(writes) = result.and_then(|result| result.get("writes")) else { return Vec::new() };
+        match crate::env::json_of_js(&crate::env::decode(writes).unwrap()) {
+            Json::Array(rows) => rows,
+            other => panic!("the writes are a list: {other}"),
+        }
+    }
+
+    pub(super) fn parked(&self) -> Option<&Json> {
+        self.parked.as_ref()
     }
 
     /// The `Name` each update set: what an `IS` branch wrote.
@@ -93,6 +109,11 @@ pub(super) struct Given<'a> {
     pub(super) recording: Option<&'a str>,
     /// The arrival's `Name`, where it is not "Osprey".
     pub(super) named: Option<&'a str>,
+    /// What a walk over each edge (by the field id it is asked for) finds:
+    /// the records' positions, each `{adapterType, recordType, identity}`.
+    pub(super) related: &'a [(&'a str, Json)],
+    /// A rehearsal: every write is captured by the host and none is made.
+    pub(super) dry_run: bool,
 }
 
 /// The program `run_given` runs, so a test can put the same text to the
@@ -124,17 +145,35 @@ pub(super) fn run_given(catalog: &Json, stamp: &str, body: &str, given: Given) -
     if let Some(level) = given.recording {
         input["recording"] = json!({ "level": level });
     }
-    let methods = json!(["describe", "resolveEntity", "createRecord", "updateRecord", "linkRecords", "getFieldValue"]);
+    if given.dry_run {
+        input["dryRun"] = json!(true);
+    }
+    let mut methods = json!(["describe", "resolveEntity", "createRecord", "updateRecord", "linkRecords", "unlinkRecords", "getFieldValue"]);
+    if !given.related.is_empty() {
+        methods.as_array_mut().unwrap().push(json!("getRelated"));
+    }
     let calls: RefCell<Vec<(String, Json)>> = RefCell::default();
     let parked: RefCell<Option<Json>> = RefCell::default();
     let traced: RefCell<Vec<Json>> = RefCell::default();
+    let locks: RefCell<Vec<String>> = RefCell::default();
     let serve = |request: &PendingRequest| match (request.family, request.method.as_str()) {
         ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": given.stamps } }),
         // The checker's own answer, as the JavaScript host forwards it.
         ("check", "compatible") => json!({ "value": movement_checker::compatible::compatible_json(&request.args.to_string()) }),
         ("adapters", "resolve") => json!({ "value": { "instance": "i1", "adapterType": "crm", "methods": methods } }),
         ("control.cancel", _) => json!({ "value": false }),
-        ("locks", "acquire") => json!({ "value": { "token": "k1" } }),
+        ("locks", "acquire") => {
+            fn texts(of: &Json, into: &mut Vec<String>) {
+                match of {
+                    Json::String(text) => into.push(text.clone()),
+                    Json::Array(items) => items.iter().for_each(|item| texts(item, into)),
+                    Json::Object(entries) => entries.values().for_each(|value| texts(value, into)),
+                    _ => {}
+                }
+            }
+            texts(&request.args, &mut locks.borrow_mut());
+            json!({ "value": { "token": "k1" } })
+        }
         ("locks", "release") => json!({}),
         ("trace", "append") => {
             traced.borrow_mut().push(request.args.clone());
@@ -160,6 +199,13 @@ pub(super) fn run_given(catalog: &Json, stamp: &str, body: &str, given: Given) -
                 "createRecord" => json!({ "adapterType": "crm", "externalId": "made-1", "recordType": args["recordType"], "data": {} }),
                 "updateRecord" => json!({ "adapterType": "crm", "externalId": args["externalId"], "recordType": args["recordType"], "data": {} }),
                 "linkRecords" => json!({ "created": true }),
+                "unlinkRecords" => json!({ "removed": true }),
+                "getRelated" => {
+                    let field = args["fieldId"].as_str().unwrap_or_default();
+                    let found = given.related.iter().find(|(edge, _)| *edge == field).map(|(_, positions)| positions.clone());
+                    let found = found.unwrap_or_else(|| panic!("a walk over '{field}', which the test does not answer: {args}"));
+                    Json::Array(found.as_array().unwrap().iter().map(|position| json!({ "position": position })).collect())
+                }
                 // The arrival's own cells; any other the module leaves out,
                 // as Airtable leaves out an empty one.
                 "getFieldValue" => match args["fieldId"].as_str() {
@@ -187,7 +233,7 @@ pub(super) fn run_given(catalog: &Json, stamp: &str, body: &str, given: Given) -
             }
         }
     };
-    Ran { done, calls: calls.into_inner(), parked: parked.into_inner(), traced: traced.into_inner() }
+    Ran { done, calls: calls.into_inner(), parked: parked.into_inner(), traced: traced.into_inner(), locks: locks.into_inner() }
 }
 
 /// A note written off the arrival: the type it creates is read off the
