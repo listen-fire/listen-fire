@@ -2529,6 +2529,26 @@ mod paging_parity {
         }
     }
 
+    /// A call in a walk's WHERE builds its answer under the host's collection
+    /// limit, not the default: 24 orders of four members pass a limit of 30
+    /// and fail one of 10, which the default would never reach.
+    #[test]
+    fn a_call_in_a_walks_where_is_held_to_the_hosts_collection_limit() {
+        let walk = "src-[c:Items WHERE c.N >= count(List.permutations([1, 2, 3, 4])) && c.N < 26]->";
+        for (limit, fails) in [(30, false), (10, true)] {
+            let mut input = json!({});
+            input["maxCollectionItems"] = json!(limit);
+            let driven = drive_with_limits(walk, false, input);
+            if fails {
+                let error = &driven.done["failed"]["error"];
+                assert_eq!(error["code"], json!("MOVENG_LIMIT_COLLECTION_SIZE"), "limit {limit}: {}", driven.done);
+                assert!(error["message"].as_str().unwrap().contains("List.permutations"), "limit {limit}: {}", driven.done);
+            } else {
+                assert_eq!(driven.done["result"]["returned"], json!(["l", ["i24", "i25"]]), "limit {limit}: {}", driven.done);
+            }
+        }
+    }
+
     /// One count for the walk: the three groups it holds for its next hop
     /// and the members it keeps off each, across the groups. The sixth
     /// record held is the second member of the second group.
