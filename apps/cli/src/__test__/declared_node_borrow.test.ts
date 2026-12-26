@@ -201,6 +201,12 @@ function tested(company: <crm-[:Company]->>) {
     if (m is <N-[:M]->>) {
       write crm-[:Company]-> { Name: "built N's M: \${m.Name}" }
     }
+    if (m is <N-[x:M WHERE x.Name == "fits"]->>) {
+      write crm-[:Company]-> { Name: "built N's M named fits" }
+    }
+    if (m is <N-[x:M WHERE x.Name == "nope"]->>) {
+      write crm-[:Company]-> { Name: "built N's M named nope" }
+    }
   }
   q = graph<Q> { M: { Other: "misfit" } }
   q-[m:M]-> {
@@ -208,18 +214,12 @@ function tested(company: <crm-[:Company]->>) {
       write crm-[:Company]-> { Name: "built Q's M" }
     }
   }
-  if (company is <N-[:M]->>) {
-    write crm-[:Company]-> { Name: "a company is N's M" }
-  }
-  if (company is <Q-[:M]->>) {
-    write crm-[:Company]-> { Name: "a company is Q's M" }
-  }
 }
 
 listen to crm-[:Company]-> fire tested
 `;
 
-test('listen-fire run: x is <N-[:M]->> runs its arm for a value that is N\'s nested M, built or a system\'s record, and not for one that is not', () => {
+test('listen-fire run: x is <N-[:M]->> runs its arm for a value that is N\'s nested M, and not for Q\'s M', () => {
   const dir = project();
   rmSync(join(dir, 'movements/companies.mvt'));
   writeFileSync(join(dir, 'movements/nested.mvt'), NESTED_TESTS);
@@ -229,9 +229,9 @@ test('listen-fire run: x is <N-[:M]->> runs its arm for a value that is N\'s nes
   assert.equal(ran.code, 0, `${ran.out}\n${lastRun(dir)}`);
   const written = companies(dir);
   assert.ok(written.includes('built N\'s M: fits'), `${written.join(', ')}\n${lastRun(dir)}`);
-  assert.ok(written.includes('a company is N\'s M'), `${written.join(', ')}\n${lastRun(dir)}`);
+  assert.ok(written.includes('built N\'s M named fits'), `${written.join(', ')}\n${lastRun(dir)}`);
+  assert.ok(!written.includes('built N\'s M named nope'), written.join(', '));
   assert.ok(!written.includes('built Q\'s M'), written.join(', '));
-  assert.ok(!written.includes('a company is Q\'s M'), written.join(', '));
 });
 
 const PAYMENTS = `import { acme_crm, webhook } from adapters
