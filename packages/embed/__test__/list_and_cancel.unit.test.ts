@@ -268,7 +268,7 @@ describe('the embedded host lists and cancels runs', () => {
     expect(stopped.written).toEqual([]);
 
     const refused = await asksWith({ cancelCheckEvery: 0 });
-    expect(refused.outcome).toMatchObject({ ok: false, error: expect.stringContaining('cancelCheckEvery') });
+    expect(refused.outcome).toMatchObject({ ok: false, error: expect.stringContaining('cancel_check_every_zero') });
   });
 
   describe('a cancel and a wake of one waiting run, started together', () => {

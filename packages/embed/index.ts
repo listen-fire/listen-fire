@@ -14,7 +14,7 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 
-import { WireArrival, listenPlanSchema, memberPlans, tenantIdOf, type Arrival, type AwaitHead, type AwaitLanding, type ListenPlan, type RunInput, type SegmentLimits } from 'engine-contracts';
+import { WireArrival, listenPlanSchema, memberPlans, tenantIdOf, type Arrival, type AwaitHead, type AwaitLanding, type ListenPlan, type ParkReason, type RunInput, type SegmentLimits } from 'engine-contracts';
 import {
   STATE_ID_FIELD,
   adapterInProcess,
@@ -42,7 +42,7 @@ import {
 import { assertMaxReturnedDepthConfigured, refuseUnreadableReadsReturned } from 'movement-engine/public/boot-checks';
 import { buildCatalogSnapshot, type CatalogAdapterInput } from 'movement-engine/public/catalog';
 import { MovementEngineError, inProcessHost, introspectAdapter, pricedModels, type InProcessHostOptions } from 'movement-engine/public/embed';
-import type { EngineHost } from 'movement-engine/public/host';
+import { NEVER_CANCELLED, type EngineHost } from 'movement-engine/public/host';
 import { reportRunCost, reportRunCostLine } from 'movement-engine/public/models';
 import {
   arrivalAsRead,
@@ -79,6 +79,7 @@ import {
   type MovementWriteRecord,
 } from 'movement-engine/public/movement-engine';
 import {
+  CANCELLED_BY_OPERATOR,
   DEFAULT_RESEND_WINDOW_MS,
   FIRE_EVENT_WORK_KIND,
   RESUME_TIMER_WORK_KIND,
@@ -92,6 +93,7 @@ import {
   drainDueTimers,
   heldMarks,
   drainOwedRaces,
+  failRun,
   memoryRunHostStore,
   newArrivalsOf,
   nextTimerWake,
@@ -246,6 +248,15 @@ export interface EmbeddedHostStore {
   runs: {
     put(run: EmbeddedRun): Promise<void>;
     get(runId: string): Promise<EmbeddedRun | null>;
+    /** Every run kept of the tenant's program, finished or not. Needed by
+     *  `unfinishedRuns` alone, which fails naming it when it is absent. */
+    list?(input: { tenant: string; program: string }): Promise<EmbeddedRun[]>;
+    /** Stamp the run as one to cancel. A stamp is never taken back. Needed,
+     *  with `cancelRequested`, by `cancel` alone. */
+    requestCancel?(input: { runId: string }): Promise<void>;
+    /** Whether the run is stamped. Read when a run's step asks whether it
+     *  was cancelled; absent, no run is cancelled, as before. */
+    cancelRequested?(input: { runId: string }): Promise<boolean>;
   };
   /** Parked leaves, joins, timers, waits and the arrivals they read, run
    *  leases, queued work, pinned texts, and each run's row: a park marks its
@@ -270,6 +281,10 @@ export interface ConnectableSecrets extends SecretsBackend {
 export interface EmbeddedRunLimits extends SegmentLimits {
   costCapMicrodollars?: number;
   maxSegmentSeconds?: number;
+  /** The most statements a run's step makes between two asks of whether it
+   *  was cancelled, a whole number from 1 (docs/contracts/host-families.md,
+   *  `control.cancel`). Default: 256. */
+  cancelCheckEvery?: number;
 }
 
 /**
@@ -375,6 +390,29 @@ export interface EmbeddedRunOutcome {
       }
     | { ok: false; error: string };
 }
+
+/** A run that has not finished, as `unfinishedRuns` lists it: read from the
+ *  store alone. `sourceHash` names the text it runs (`sha256:` and the hex of
+ *  its UTF-8 bytes), so a run of a program's old text tells from one of its
+ *  new. `startedAt` is when it fired. `waitsFor` is each place it is parked
+ *  at: a timer with the time it wakes, an `await` of a record that arrives,
+ *  a pause at a limit. */
+export interface UnfinishedRun {
+  runId: string;
+  program: string;
+  movement: string;
+  state: 'waiting' | 'running';
+  languageVersion: EmbeddedRun['input']['languageVersion'];
+  sourceHash: string;
+  startedAt: string;
+  waitsFor: Array<{ reason: ParkReason; wakeAt?: string }>;
+}
+
+/** What a `cancel` did: `cancelled`, a waiting run, now ended; `cancelRequested`,
+ *  a run in a step, stamped, which stops at its step's next ask whether it was
+ *  cancelled; or nothing, for a run that had finished or that the tenant has
+ *  not. */
+export type CancelAnswer = 'cancelled' | 'cancelRequested' | 'alreadyFinished' | 'noSuchRun';
 
 /** An arrival a listen could not judge (its filter reads a field the module
  *  could not read, or a record the arrival does not carry): it ran nothing
@@ -493,6 +531,18 @@ export interface EmbeddedHost {
    *  could still read (`sweepArrivals`), and the identities whose module's
    *  re-send window has passed. */
   tick(now?: Date): Promise<EmbeddedRunOutcome[]>;
+  /** The runs of the tenant's program `program` that have not finished:
+   *  waiting, or in a step now. Reads the store only: it parses no program
+   *  and starts no run. `save` touches no run, so a program saved again
+   *  lists the runs of its old text beside those of its new. */
+  unfinishedRuns(tenant: string, program: string): Promise<UnfinishedRun[]>;
+  /** Cancel the tenant's run `runId`. A waiting run is ended in the store, as
+   *  `listen-fire cancel` ends one (failed, "Cancelled by an operator"), and
+   *  nothing it waited for wakes it again; its text is never read, so a run
+   *  of any release is cancelled. A run in a step is stamped, and stops
+   *  before its next request, within `limits.cancelCheckEvery` statements,
+   *  leaving the same record. A run it fired is its own, and runs on. */
+  cancel(tenant: string, runId: string): Promise<CancelAnswer>;
 }
 
 /** Where each engine part a role fills comes from: the role module given, else the product's own object, never both. */
@@ -614,7 +664,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       module.credentials,
       tokenSettings,
     );
-  const limits = options.limits ?? {};
+  const { cancelCheckEvery, ...limits } = options.limits ?? {};
+  // Every segment's, not kept on the run: a host started with another asks by its own.
+  const askedEvery = cancelCheckEvery !== undefined ? { cancelCheckEvery } : {};
   // The run host's `manual` unit, unless a module of that type replaces it.
   const manualUnit = modules.has(MANUAL) ? undefined : manualAdapter();
   // The same for `system`: the host's own events, which the embedder hands in (`systemEvents`).
@@ -660,10 +712,60 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  which only the caller of the call that ran it is handed. */
   const settled = (status: 'completed' | 'failed', outcome: EmbeddedRunOutcome['outcome']): RunSettle => ({ status, outcome: keptOf(outcome), at: now().toISOString() });
 
+  // The runs this process stamped: its own steps learn of the stamp from
+  // memory at every ask; a stamp another process made is read from the store.
+  const stampedHere = new Set<string>();
+  const stampedInStore = async (runId: string): Promise<boolean> => {
+    const read = store.runs.cancelRequested;
+    if (read === undefined) return false;
+    try {
+      return await read({ runId });
+    } catch {
+      // A read fault never stops a healthy run.
+      return false;
+    }
+  };
+  const stamped = async (runId: string): Promise<boolean> => stampedHere.has(runId) || (await stampedInStore(runId));
+
+  /** What one segment of a run answers when the engine asks whether it was
+   *  cancelled: from memory each time, from the store at most once per
+   *  `STAMP_READ_EVERY_MS` (a stamp made in another process is seen that
+   *  late), and once true, true. A store that keeps no stamps cancels no
+   *  run, and its runs are not asked. */
+  const cancelGateOf = (runId: string): EngineHost['control']['cancel'] => {
+    if (store.runs.cancelRequested === undefined) return NEVER_CANCELLED;
+    let cancelled = false;
+    let readAt = -Infinity;
+    return {
+      cancelled: async () => {
+        if (cancelled || stampedHere.has(runId)) return (cancelled = true);
+        const at = Date.now();
+        if (at - readAt < STAMP_READ_EVERY_MS) return false;
+        readAt = at;
+        return (cancelled = await stampedInStore(runId));
+      },
+      cancelledNow: async () => (cancelled = cancelled || (await stamped(runId))),
+    };
+  };
+
+  /** The run's gate, asked before the one the embedder gave, if it gave one. */
+  const controlFor = (runId: string): EngineHost['control'] => {
+    const own = cancelGateOf(runId);
+    const given = options.engine?.control?.cancel;
+    if (given === undefined) return { cancel: own };
+    if (own === NEVER_CANCELLED) return { cancel: given };
+    return {
+      cancel: {
+        cancelled: async (input) => (await own.cancelled(input)) || (await given.cancelled(input)),
+        cancelledNow: async (input) => (await own.cancelledNow(input)) || (await given.cancelledNow(input)),
+      },
+    };
+  };
+
   const runHost: RunHost = {
     store: store.runHost,
     runs: {
-      cancelRequest: async () => null,
+      cancelRequest: async ({ runId }) => ((await stamped(runId)) ? { reason: null } : null),
       markFailed: async ({ runId, message }) => {
         const run = await store.runs.get(runId);
         if (run !== null) await settleRun(run, settled('failed', { ok: false, error: message }));
@@ -914,6 +1016,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         belongsTo: async ({ credentialsId }) => (await store.connections.list(run.tenant)).some((c) => c.credentialRef === credentialsId),
       },
       clock: { now: async () => ({ nowIso: now().toISOString() }) },
+      control: controlFor(run.runId),
       park: {
         sink: parks.sink,
         waits: parks.waits,
@@ -940,6 +1043,12 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         ...(result.returnedUnwritable !== undefined ? { returnedUnwritable: result.returnedUnwritable } : {}),
       },
     };
+  };
+
+  /** A segment its run's cancel stopped: failed as `listen-fire cancel` leaves a run, with what it spent. */
+  const cancelledOf = (run: EmbeddedRun, result: MovementRunResult): EmbeddedRunOutcome => {
+    run.spentMicrodollars = spentBy(run, result);
+    return { ...namesOf(run), outcome: { ok: false, error: CANCELLED_BY_OPERATOR } };
   };
 
   /** A segment that failed: the run keeps what it spent before it failed, as listen-fire's run row keeps it. */
@@ -1153,10 +1262,10 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     try {
       // Asked on this call only, never kept on the run's record: a later step reads that record.
       const result = await marks.holding(store.runHost, () =>
-        runMovement({ ...run.input, runId: run.runId, host: hostFor(run), keptChecks, ...(asked.readsReturned ? { readsReturned: true } : {}) }),
+        runMovement({ ...run.input, runId: run.runId, host: hostFor(run), keptChecks, ...askedEvery, ...(asked.readsReturned ? { readsReturned: true } : {}) }),
       );
       parked = result.parked === true;
-      outcome = outcomeOf(run, result);
+      outcome = result.cancelled === true ? cancelledOf(run, result) : outcomeOf(run, result);
     } catch (error) {
       outcome = failureOf(run, error);
     }
@@ -1392,13 +1501,19 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const stepperFor = (run: EmbeddedRun, fence: string, stepped: EmbeddedRunOutcome[]): StepLeaf => {
     return async (request, settle) => {
       const host = hostFor(run, { fence, ...(request.kind === 'leaf' ? { leaf: request.address } : {}) });
-      const input = { ...run.input, runId: run.runId, priorSpentMicrodollars: run.spentMicrodollars, state: request.state, host };
+      const input = { ...run.input, runId: run.runId, priorSpentMicrodollars: run.spentMicrodollars, state: request.state, host, ...askedEvery };
       try {
         const result = await marks.holding(store.runHost, () =>
           request.kind === 'leaf'
             ? resumeMovement({ ...input, ...(request.reenter ? { reenter: true } : {}), deferRaceSettlement: request.deferRaceSettlement })
             : settleRaceFrame({ ...input, frameAddress: request.frameAddress }),
         );
+        if (result.cancelled === true) {
+          stepped.push(cancelledOf(run, result));
+          await store.runs.put(run);
+          // The drain ends the run, as a cancel of a waiting run ends it.
+          return { kind: 'cancelled' };
+        }
         const outcome = outcomeOf(run, result);
         stepped.push(outcome);
         await store.runs.put(run);
@@ -1719,7 +1834,72 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       await sweepArrivals(store.runHost, marks);
       return stepWork({ dueBy: at.toISOString() });
     },
+
+    async unfinishedRuns(tenant, program) {
+      const { runs } = store;
+      if (runs.list === undefined) throw new Error(missingMethods('unfinishedRuns', ['runs.list']));
+      const listed = await Promise.all(
+        (await runs.list({ tenant, program })).map(async (run): Promise<UnfinishedRun[]> => {
+          const status = await statusOf(run.runId);
+          if (status !== 'parked' && status !== 'running') return [];
+          const leaves = await store.runHost.parks.leaves({ runId: run.runId, parkedOnly: true });
+          return [
+            {
+              runId: run.runId,
+              program: run.program,
+              movement: run.movement,
+              state: status === 'parked' ? 'waiting' : 'running',
+              languageVersion: run.input.languageVersion,
+              sourceHash: textHashOf(run.input.source),
+              startedAt: run.input.firedAt ?? fail(`run ${run.runId} was kept without the instant it fired`),
+              waitsFor: leaves.map(({ reason, wakeAt }) => ({ reason, ...(wakeAt !== null ? { wakeAt } : {}) })),
+            },
+          ];
+        }),
+      );
+      return listed.flat();
+    },
+
+    async cancel(tenant, runId) {
+      const { runs } = store;
+      if (runs.requestCancel === undefined || runs.cancelRequested === undefined) {
+        throw new Error(missingMethods('cancel', [...(runs.requestCancel === undefined ? ['runs.requestCancel'] : []), ...(runs.cancelRequested === undefined ? ['runs.cancelRequested'] : [])]));
+      }
+      const run = await runs.get(runId);
+      const status = run === null || run.tenant !== tenant ? null : await statusOf(runId);
+      if (status === null) return 'noSuchRun';
+      if (status === 'completed' || status === 'failed') return 'alreadyFinished';
+      stampedHere.add(runId);
+      await runs.requestCancel({ runId });
+      // The lease is the one change in the store a wake makes before it
+      // steps: whoever takes it first wins. A wake that won finds the stamp
+      // as it starts or at its next ask; a run in its first step holds no
+      // lease and is not parked, so it is left to its stamp too.
+      const ended = await withRunLease(store.runHost.leases, runId, async (lease) => {
+        if ((await statusOf(runId)) !== 'parked') return false;
+        await failRun(runHost, { runId, message: CANCELLED_BY_OPERATOR, fence: lease.token });
+        return true;
+      });
+      if (ended.kind === 'busy' || !ended.value) return 'cancelRequested';
+      stampedHere.delete(runId);
+      return 'cancelled';
+    },
   };
+}
+
+/** How often a run's step reads its stamp from the store: once per three
+ *  seconds, as the contract's production host debounces it. */
+const STAMP_READ_EVERY_MS = 3_000;
+
+/** A text by its content: `sha256:` and the hex of its UTF-8 bytes, as a
+ *  park names the library texts it pins. */
+function textHashOf(source: string): string {
+  return `sha256:${createHash('sha256').update(source, 'utf8').digest('hex')}`;
+}
+
+/** Why `entry` fails over an embedder's store that lacks `methods`; every other entry works without them. */
+function missingMethods(entry: string, methods: readonly string[]): string {
+  return `${entry} needs the store's ${methods.join(' and ')}, which this store does not have: add ${methods.length === 1 ? 'it' : 'them'} (docs/embedding.md)`;
 }
 
 /** A fresh seed for a run: 53 bits from the platform's source of randomness,
@@ -2005,6 +2185,7 @@ export function memoryEmbeddedHostStore(options: { now?: () => number } = {}): E
   const connections = new Map<string, Map<string, StoredConnection>>();
   const programs = new Map<string, Map<string, SavedProgram>>();
   const runs = new Map<string, EmbeddedRun>();
+  const stamps = new Set<string>();
   const tenantMap = <T>(maps: Map<string, Map<string, T>>, tenant: string): Map<string, T> => {
     const known = maps.get(tenant);
     if (known !== undefined) return known;
@@ -2028,6 +2209,9 @@ export function memoryEmbeddedHostStore(options: { now?: () => number } = {}): E
         const run = runs.get(runId);
         return run === undefined ? null : { ...run };
       },
+      list: async ({ tenant, program }) => [...runs.values()].filter((run) => run.tenant === tenant && run.program === program).map((run) => ({ ...run })),
+      requestCancel: async ({ runId }) => void stamps.add(runId),
+      cancelRequested: async ({ runId }) => stamps.has(runId),
     },
     runHost: memoryRunHostStore(options.now !== undefined ? { now: options.now } : {}),
   };
