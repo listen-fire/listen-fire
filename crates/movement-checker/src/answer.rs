@@ -369,15 +369,16 @@ impl<'c> Ran<'c> {
                 library_trees.insert(path.as_str(), serde_json::to_value(&file.program).expect("an AST is always JSON"));
             }
         }
+        let tree_of = |file: &Option<String>| match file {
+            None => Some(&root),
+            Some(path) => library_trees.get(path.as_str()),
+        };
+        let places = place_all(&checker.stamps.recorded, tree_of);
         let mut stamps = Vec::new();
         let mut unplaced = Vec::new();
-        for recorded in &checker.stamps.recorded {
+        for (recorded, place) in checker.stamps.recorded.iter().zip(places) {
             let site = &recorded.site;
-            let tree = match &site.file {
-                None => Some(&root),
-                Some(path) => library_trees.get(path.as_str()),
-            };
-            match tree.and_then(|tree| place(tree, &site.nested, &site.span, &recorded.kind)) {
+            match place {
                 Some(path) => stamps.push(stamp_json(recorded, path)),
                 None => unplaced.push(format!("{:?} at {:?} in {:?} (nested {:?})", recorded.kind, site.span, site.file, site.nested)),
             }
@@ -465,6 +466,146 @@ fn stamp_json(recorded: &Recorded, path: String) -> Json {
     stamp
 }
 
+/// Where each of `recorded` lands: the path of the first node, depth first,
+/// in its file's tree (`tree_of`) that its kind accepts at its span. All
+/// those written in a file's own text are placed in one walk of its tree;
+/// one inside a nested call's text, in that call's tree (`place`).
+fn place_all<'t>(recorded: &[Recorded], tree_of: impl Fn(&Option<String>) -> Option<&'t Json>) -> Vec<Option<String>> {
+    let mut places = vec![None; recorded.len()];
+    let mut by_file: std::collections::BTreeMap<&Option<String>, Vec<Wanted<'_>>> = std::collections::BTreeMap::new();
+    for (index, stamp) in recorded.iter().enumerate() {
+        let site = &stamp.site;
+        let Some(tree) = tree_of(&site.file) else { continue };
+        if site.nested.is_empty() {
+            let span = serde_json::to_value(site.span).expect("a span is JSON");
+            by_file.entry(&site.file).or_default().push(Wanted { index, span, kind: &stamp.kind });
+        } else {
+            places[index] = place(tree, &site.nested, &site.span, &stamp.kind);
+        }
+    }
+    for (file, wanted) in by_file {
+        let tree = tree_of(file).expect("a file with a stamp to place has a tree");
+        OneWalk::new(wanted, &mut places).visit(tree);
+    }
+    places
+}
+
+/// A stamp to place in one walk: its index among those recorded.
+struct Wanted<'r> {
+    index: usize,
+    span: Json,
+    kind: &'r StampKind,
+}
+
+/// A span's numbers, which find the stamps a node may be the place of
+/// before its span is compared whole.
+type SpanKey = [u64; 4];
+
+fn span_key(span: &Json) -> Option<SpanKey> {
+    let at = |end: &str, part: &str| span.get(end)?.get(part)?.as_u64();
+    Some([at("start", "line")?, at("start", "col")?, at("end", "line")?, at("end", "col")?])
+}
+
+/// One depth first walk of a tree, building the path of the node it is at
+/// in place, that gives each stamp the first node it fits.
+struct OneWalk<'r, 'p> {
+    wanted: Vec<Wanted<'r>>,
+    /// The stamps a node's `span` may place, and those its written type's
+    /// (`written_type_span`), by span.
+    by_span: std::collections::HashMap<SpanKey, Vec<usize>>,
+    by_type_span: std::collections::HashMap<SpanKey, Vec<usize>>,
+    left: usize,
+    path: String,
+    places: &'p mut [Option<String>],
+}
+
+impl<'r, 'p> OneWalk<'r, 'p> {
+    fn new(wanted: Vec<Wanted<'r>>, places: &'p mut [Option<String>]) -> OneWalk<'r, 'p> {
+        let (mut by_span, mut by_type_span) = (std::collections::HashMap::new(), std::collections::HashMap::new());
+        let mut left = 0;
+        for (at, stamp) in wanted.iter().enumerate() {
+            // A span with no numbers fits no node, as the search it replaces found none.
+            let Some(key) = span_key(&stamp.span) else { continue };
+            let table: &mut std::collections::HashMap<SpanKey, Vec<usize>> = match stamp.kind {
+                StampKind::ResolvedType(..) => &mut by_type_span,
+                _ => &mut by_span,
+            };
+            table.entry(key).or_default().push(at);
+            left += 1;
+        }
+        OneWalk { wanted, by_span, by_type_span, left, path: String::new(), places }
+    }
+
+    fn visit(&mut self, node: &Json) {
+        self.place_at(node);
+        match node {
+            Json::Object(object) => {
+                for (key, child) in object {
+                    if self.left == 0 {
+                        return;
+                    }
+                    let end = self.path.len();
+                    self.path.push('/');
+                    for c in key.chars() {
+                        match c {
+                            '~' => self.path.push_str("~0"),
+                            '/' => self.path.push_str("~1"),
+                            c => self.path.push(c),
+                        }
+                    }
+                    self.visit(child);
+                    self.path.truncate(end);
+                }
+            }
+            Json::Array(items) => {
+                for (index, child) in items.iter().enumerate() {
+                    if self.left == 0 {
+                        return;
+                    }
+                    let end = self.path.len();
+                    {
+                        use std::fmt::Write;
+                        write!(self.path, "/{index}").expect("a String takes any write");
+                    }
+                    self.visit(child);
+                    self.path.truncate(end);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Every stamp not placed yet that `node`, at the walk's path, fits.
+    fn place_at(&mut self, node: &Json) {
+        for (table, at) in [(&self.by_span, node.get("span")), (&self.by_type_span, written_type_span(node))] {
+            let Some(candidates) = at.and_then(span_key).and_then(|key| table.get(&key)) else { continue };
+            for &candidate in candidates {
+                let stamp = &self.wanted[candidate];
+                if self.places[stamp.index].is_none() && at == Some(&stamp.span) && fits_kind(stamp.kind, node, &self.path) {
+                    self.places[stamp.index] = Some(self.path.clone());
+                    self.left -= 1;
+                }
+            }
+        }
+    }
+}
+
+/// Whether `node`, at `path`, is a node a stamp of `kind` may sit on.
+fn fits_kind(kind: &StampKind, node: &Json, path: &str) -> bool {
+    match kind {
+        StampKind::SpreadFields(_) => is_write_spread(node, path),
+        StampKind::Copy(_) => is_map_spread(node),
+        StampKind::Reference => is_value_entry(node),
+        StampKind::WrittenType(_) => is_linked_target(node),
+        StampKind::OpensWaits(_) => is_record_entry(node, path),
+        StampKind::CarriedAwaits(_) => is_parameter(node, path),
+        StampKind::ListsFirst => is_awaited_traversal(node, path),
+        StampKind::NodeSchema(_) => is_write_field_value(node, path),
+        StampKind::IsKeys(_) => is_condition(node, path),
+        StampKind::ResolvedType(..) => is_written_type(node, path),
+    }
+}
+
 /// The path of the node `kind` stamps at `span`, inside the nested calls
 /// `nested` reads, in `tree`.
 fn place(tree: &Json, nested: &[(Span, At)], span: &Span, kind: &StampKind) -> Option<String> {
@@ -483,19 +624,7 @@ fn place(tree: &Json, nested: &[(Span, At)], span: &Span, kind: &StampKind) -> O
             StampKind::ResolvedType(..) => written_type_span(node),
             _ => node.get("span"),
         };
-        at == Some(&span)
-            && match kind {
-                StampKind::SpreadFields(_) => is_write_spread(node, path),
-                StampKind::Copy(_) => is_map_spread(node),
-                StampKind::Reference => is_value_entry(node),
-                StampKind::WrittenType(_) => is_linked_target(node),
-                StampKind::OpensWaits(_) => is_record_entry(node, path),
-                StampKind::CarriedAwaits(_) => is_parameter(node, path),
-                StampKind::ListsFirst => is_awaited_traversal(node, path),
-                StampKind::NodeSchema(_) => is_write_field_value(node, path),
-                StampKind::IsKeys(_) => is_condition(node, path),
-                StampKind::ResolvedType(..) => is_written_type(node, path),
-            }
+        at == Some(&span) && fits_kind(kind, node, path)
     };
     let (path, _) = find(&read, "", &fits)?;
     Some(format!("{prefix}{path}"))

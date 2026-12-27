@@ -91,3 +91,18 @@ fn nodes_two_files_declare_at_the_same_position_both_carry_their_field_stamps() 
     files.sort();
     assert_eq!(files, [None, Some("lib".to_string())], "{:#?}", answer.stamps);
 }
+
+/// Many stamps of one program, placed together: each lands on its own
+/// function's parameter, in the order the check stamped them.
+#[test]
+fn every_parameter_of_many_functions_carries_its_own_stamp() {
+    let source: String = (0..30).map(|i| format!("function f{i}(a{i}: <text>, b{i}: <number>) {{\n  return a{i}\n}}\n")).collect();
+    let program = movement_parser::stmt::parse_program(&form_of_text(&source), false).unwrap();
+    let options = CheckOptions { upgrading_from: None, limiting_function: None, zones: &movement_checker::host::native::NativeZones };
+    let answer = check_answer(&program, &catalog(), options);
+    assert_eq!(answer.unplaced, Vec::<String>::new());
+    let placed: Vec<(String, Json)> = answer.stamps.iter().map(|s| (s["path"].as_str().unwrap().to_string(), s["resolvedType"].clone())).collect();
+    let expected: Vec<(String, Json)> =
+        (0..30).flat_map(|i| [(format!("/statements/{i}/params/0"), json!("text")), (format!("/statements/{i}/params/1"), json!("number"))]).collect();
+    assert_eq!(placed, expected);
+}
