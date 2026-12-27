@@ -39,3 +39,18 @@ listen to manual-[:Invocations]-> fire stage
   assert.match(checked.out, /MOV_WRITE_FIELD_TYPE 'Stage' on .* is text, but this expression produces number — write the text it should be: `Number\.toText\(…\)`/);
   assert.match(checked.out, / 1 error\(s\)/);
 });
+
+test('a call on a name nothing defines is refused at check, in a branch no run reaches too', () => {
+  const dir = dealsProject(`${HEADER}function go(run: <manual-[:Invocations]->>) {
+  if (false) {
+    x = Math.max(1, 2)
+  }
+}
+
+listen to manual-[:Invocations]-> fire go
+`);
+  const checked = lf(dir, 'check');
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.match(checked.out, /MOV_FUNCTION_UNKNOWN Unknown function 'Math\.max' — .*`Number\.max\(a, b\)`/);
+  assert.match(checked.out, / 1 error\(s\)/);
+});

@@ -1830,8 +1830,10 @@ impl Checker<'_> {
             self.resolve_name(object, span, scope);
             return;
         }
-        if !matches!(self.scopes.resolve(scope, object), Resolution::Found(_)) {
-            return;
+        match self.scopes.resolve(scope, object) {
+            Resolution::Found(_) => {}
+            Resolution::Unknown => return self.refuse_unbound_dotted_call((object, key), scope, span),
+            Resolution::Pending | Resolution::Escaped { .. } => return,
         }
         let function = match self.method_as_function(object_tree, (key, args), at_, scope) {
             Some(MethodForm::Written(form)) => format!("Call a function by name ('{form}')"),
@@ -1843,6 +1845,30 @@ impl Checker<'_> {
             format!("'{object}.{key}(…)' runs '{key}' in '{object}', and '{key}' is no built-in — there is nothing to run there. There are no methods: a dot on a record or map reads a field, and a closure is never held under a key. {function}, or a closure kept in a variable ('g = …', then 'g()')"),
             span,
         );
+    }
+
+    /// `Math.max(1, 2)`, where nothing binds `Math`: no run can call it, so it
+    /// is refused where it is written, naming the built in meant where the
+    /// wrong spellings name one. A field that offers the function runs it at
+    /// run, so it is left to the run, as the engine leaves it.
+    fn refuse_unbound_dotted_call(&mut self, dotted: (&str, &str), scope: ScopeId, span: Span) {
+        let (object, key) = dotted;
+        let written = format!("{object}.{key}");
+        // A built-in namespace's member, in any letter case, is the typing's
+        // and the spelling's to judge.
+        if movement_parser::surface::table::NAMESPACES.iter().any(|n| n.eq_ignore_ascii_case(object)) || !self.fields_offering(&written).is_empty() {
+            return;
+        }
+        let known = movement_parser::surface::table::meant(&written).is_some() || movement_parser::surface::table::holding(&written).len() > 1;
+        let message = if known {
+            self.unknown_function_message(&written, scope, None)
+        } else {
+            format!(
+                "Unknown function '{written}' — nothing is called '{object}' here: no variable, parameter, connection, import or plugin, and no built-in namespace. The namespaces are {}",
+                movement_parser::surface::table::NAMESPACES.join(", ")
+            )
+        };
+        self.report(codes::FUNCTION_UNKNOWN, message, span);
     }
 
     /// A method shaped call (`n.Title.lower("a")`) written as the function

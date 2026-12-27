@@ -181,13 +181,13 @@ const MATH = `${HEADER}function wrong(run: <manual-[:Invocations]->>) {
 listen to manual-[:Invocations]-> fire wrong
 `;
 
-// `Math.max(…)` checks clean on 0.18.2 (a dotted name a field may offer), so only its run's failure names the built in.
-test('a run that calls Math.max fails naming Number.max and Number.largest', () => {
+// Nothing binds `Math`, so the check refuses the call; the run's own failure stays as the last line of defence (the engine's tests).
+test('a call of Math.max is refused at check naming Number.max and Number.largest', () => {
   const dir = dealsProject(MATH);
-  const ran = lf(dir, 'run', 'wrong');
-  assert.equal(ran.code, 1, ran.out);
+  const checked = lf(dir, 'check');
+  assert.equal(checked.code, 1, checked.out);
   assert.ok(
-    ran.out.includes('MATH.MAX() is not a built-in function — take the larger of two numbers with `Number.max(a, b)`, or the largest of a list with `Number.largest(list)`'),
-    ran.out,
+    checked.out.includes("MOV_FUNCTION_UNKNOWN Unknown function 'Math.max' — take the larger of two numbers with `Number.max(a, b)`, or the largest of a list with `Number.largest(list)`"),
+    checked.out,
   );
 });
