@@ -1,11 +1,12 @@
 name: movement-wasm
-# A prod-safety check, not a lint gate: the repo ships two artifacts so the
+# A prod-safety check, not a lint gate: the repo ships three artifacts so the
 # pnpm dev loop needs no Rust, and the shipped bytes must be the crates':
-# movement.wasm (the parser and the engine, built from crates/movement-engine;
-# the API's) and movement_parser.wasm (crates/movement-parser alone; the
-# browser's).
+# movement.wasm (the parser and the engine, built from crates/movement-engine
+# for speed; the API's default), movement.small.wasm (the same engine built
+# for size; an embedder's choice) and movement_parser.wasm
+# (crates/movement-parser alone; the browser's).
 #
-#  - rebuild-matches-committed rebuilds both artifacts and fails if either
+#  - rebuild-matches-committed rebuilds all three artifacts and fails if any
 #    differs.
 #  - parser-tests runs both crates' tests (including the strict programs
 #    harness), the movement-lang loader, environment-services and expression
@@ -49,9 +50,30 @@ on:
 permissions:
   contents: read
 
+# Each file's download size in view, in gzipped bytes (`gzip -9`). A file over
+# its warning line draws a warning in the job; over its fail line, the job
+# fails. All are ours to raise, with a line in the CHANGELOG saying why.
+# The engine files are fetched by the API only, never by a browser, except
+# the size build, which an embedder picks to keep a download small.
+env:
+  # The parser: ships to every browser that checks a program.
+  PARSER_WARN: "409600"
+  PARSER_FAIL: "614400"
+  # The size build of the engine (level "z"). The warning line was raised
+  # 2026-12-27 from 2,097,152 (2 MiB) to 2,202,009 (2.1 MiB): the source at
+  # that point built it at about 2,100,670 bytes.
+  ENGINE_SMALL_WARN: "2202009"
+  ENGINE_SMALL_FAIL: "2359296"
+  # The engine built for speed (level 3), the default file: about 60% larger
+  # gzipped than the size build, for runs about 1.4 times faster.
+  ENGINE_SPEED_WARN: "3670016"
+  ENGINE_SPEED_FAIL: "4194304"
+
 jobs:
   rebuild-matches-committed:
-    timeout-minutes: 20
+    # Two builds of the engine and one of the parser, each with its own
+    # profile's dependencies.
+    timeout-minutes: 30
     runs-on: ubuntu-latest
 
     steps:
@@ -69,14 +91,14 @@ jobs:
           key: cargo-registry-${{ hashFiles('Cargo.lock') }}
       - name: Rebuild and compare
         run: |
-          artifacts="packages/movement-lang/wasm/movement.wasm packages/movement-lang/wasm/movement_parser.wasm"
+          artifacts="packages/movement-lang/wasm/movement.wasm packages/movement-lang/wasm/movement.small.wasm packages/movement-lang/wasm/movement_parser.wasm"
           committed=$(sha256sum $artifacts)
           ./scripts/build-movement-wasm.sh
           rebuilt=$(sha256sum $artifacts)
           echo "committed:"; echo "$committed"
           echo "rebuilt:"; echo "$rebuilt"
           if [ "$committed" != "$rebuilt" ]; then
-            echo "::error::a movement artifact differs from what the crates build. Run scripts/build-movement-wasm.sh and commit both rebuilt files in packages/movement-lang/wasm/. If it differs only on Linux, the build is not reproducible across platforms: see the reproducibility notes in crates/movement-parser/README.md."
+            echo "::error::a movement artifact differs from what the crates build. Run scripts/build-movement-wasm.sh and commit all three rebuilt files in packages/movement-lang/wasm/. If it differs only on Linux, the build is not reproducible across platforms: see the reproducibility notes in crates/movement-parser/README.md."
             exit 1
           fi
 
@@ -131,13 +153,12 @@ jobs:
             echo "::error::crates/movement-engine/tests/env is stale: regenerate it (see generate.ts) and commit it, then make the crate tests pass."
             exit 1
           }
-      # Each artifact's download size in view: the parser's ships to every
-      # browser, the engine's to the API only. The engine's warning line sits
-      # about 256 KiB under its fail line, so the warning means the budget is
-      # close (raised 2026-11-13 at 1,574,175 bytes; it grew about 65 KB in the
-      # fortnight before). Raised again 2026-12-26 at 2,085,237 bytes: the
-      # release adds 90 built ins and the Unicode tables text needs, and only
-      # the API fetches this file, never a browser.
+      # Each artifact's download size in view; the lines are the `env` values
+      # at the top of this file. The size build's warning line sits about
+      # 150 KiB under its fail line, so the warning means the budget is close
+      # (that file's lines were raised 2026-11-13 at 1,574,175 bytes, then
+      # 2026-12-26 at 2,085,237 bytes for 90 built ins and the Unicode tables
+      # text needs).
       - name: Size budgets
         run: |
           budget() {
@@ -153,5 +174,6 @@ jobs:
               echo "::warning::$1 is $gz bytes gzipped, over its $2-byte warning line (fails at $3)."
             fi
           }
-          budget movement_parser.wasm 409600 614400
-          budget movement.wasm 2097152 2359296
+          budget movement_parser.wasm "$PARSER_WARN" "$PARSER_FAIL"
+          budget movement.small.wasm "$ENGINE_SMALL_WARN" "$ENGINE_SMALL_FAIL"
+          budget movement.wasm "$ENGINE_SPEED_WARN" "$ENGINE_SPEED_FAIL"

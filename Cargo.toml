@@ -22,9 +22,11 @@ debug = "line-tables-only"
 [profile.test]
 debug = "line-tables-only"
 
-# The committed WASM artifact is built with this profile; the CI check
-# rebuilds it and compares bytes, so changing it means rebuilding and
-# committing the artifact in the same change.
+# Two committed WASM artifacts are built with this profile (the parser's
+# `movement_parser.wasm` and the engine's size build `movement.small.wasm`),
+# and the engine's default `movement.wasm` with `wasm-speed` below; the CI
+# check rebuilds them and compares bytes, so changing either profile means
+# rebuilding and committing the artifacts in the same change.
 [profile.release]
 # "z" over "s": 9% smaller (442,538 vs 486,896 bytes; gzipped 144,698 vs
 # 154,904), parity and the shadow-stack band at the depth limit unchanged
@@ -34,3 +36,11 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# The engine file the API loads by default: the settings of `release` with
+# level 3 (measured 2026-12-27: a program runs about 1.4 times faster and a
+# call about 1.7 times faster, for a file about 60% larger gzipped). Native
+# builds keep `release` as it is.
+[profile.wasm-speed]
+inherits = "release"
+opt-level = 3

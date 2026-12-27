@@ -1,16 +1,28 @@
 #!/usr/bin/env bash
-# Rebuilds the two committed movement artifacts and prints each one's sha256
+# Rebuilds the three committed movement artifacts and prints each one's sha256
 # and size:
 #
 #  - movement.wasm, from crates/movement-engine (which links in
-#    crates/movement-parser): the parser and the engine, which the API loads;
+#    crates/movement-parser): the parser and the engine, which the API loads
+#    by default. Built for speed (the `wasm-speed` profile in Cargo.toml,
+#    optimisation level 3);
+#  - movement.small.wasm, from the same crate, built for size (the `release`
+#    profile, level "z"): the same engine, a file about 40% smaller gzipped,
+#    which an embedder picks to trade run speed for download size;
 #  - movement_parser.wasm, from crates/movement-parser alone: the parser, the
 #    lowering and the catalog, which the browser loads (it never runs a
-#    movement, so it never downloads the engine).
+#    movement, so it never downloads the engine). Built for size.
 #
-# CI (.github/workflows/movement-wasm.yml) runs this and fails if either
-# differs from what is committed, so commit both with any change to either
-# crate, the lockfile, the profile or the toolchain.
+# Usage: scripts/build-movement-wasm.sh [all|speed|small]
+#
+#  - all (the default): every artifact, which is what CI compares;
+#  - speed: movement.wasm only;
+#  - small: movement.small.wasm and movement_parser.wasm (both are built with
+#    the size profile).
+#
+# CI (.github/workflows/movement-wasm.yml) runs the default and fails if any
+# artifact differs from what is committed, so commit all three with any change
+# to either crate, the lockfile, a profile or the toolchain.
 #
 # Two things differ on a macOS machine, and the script handles both so a
 # rebuild there reproduces CI's bytes with no environment of its own:
@@ -26,6 +38,12 @@
 #    back on every machine (where `rust-src` is absent, as on CI, it matches
 #    nothing).
 set -euo pipefail
+
+WHICH="${1:-all}"
+case "$WHICH" in
+  all|speed|small) ;;
+  *) echo "usage: $0 [all|speed|small]" >&2; exit 2 ;;
+esac
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
@@ -71,14 +89,26 @@ WRAPPER
   CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER="$linker_dir/rust-lld"
   export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER
 fi
-cargo build --locked --release --target wasm32-unknown-unknown -p listen-fire-engine
-cargo build --locked --release --target wasm32-unknown-unknown -p listen-fire-parser
+
+# Each entry is: the profile's folder : cargo's name for the file : the
+# committed name. The profiles' folders keep the engine's two builds from
+# rebuilding each other (each profile builds the dependencies once).
+artifacts=()
+if [ "$WHICH" != "small" ]; then
+  cargo build --locked --profile wasm-speed --target wasm32-unknown-unknown -p listen-fire-engine
+  artifacts+=(wasm-speed:movement_engine:movement)
+fi
+if [ "$WHICH" != "speed" ]; then
+  cargo build --locked --release --target wasm32-unknown-unknown -p listen-fire-engine
+  cargo build --locked --release --target wasm32-unknown-unknown -p listen-fire-parser
+  artifacts+=(release:movement_engine:movement.small release:movement_parser:movement_parser)
+fi
 
 WASM_DIR="$ROOT_DIR/packages/movement-lang/wasm"
-for artifact in movement_engine:movement movement_parser:movement_parser; do
-  built="${artifact%%:*}"
-  out="$WASM_DIR/${artifact##*:}.wasm"
-  cp "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/$built.wasm" "$out"
+for artifact in "${artifacts[@]}"; do
+  IFS=: read -r profile built name <<<"$artifact"
+  out="$WASM_DIR/$name.wasm"
+  cp "$CARGO_TARGET_DIR/wasm32-unknown-unknown/$profile/$built.wasm" "$out"
   chmod 644 "$out"
   if command -v sha256sum >/dev/null; then
     sha256sum "$out"
