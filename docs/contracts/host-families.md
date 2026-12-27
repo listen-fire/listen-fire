@@ -238,6 +238,7 @@ checkCache?: {
 - **What a host hands in** is the entry of its own earlier stretch of this text. The engine recomputes the key; it cannot tell where the answer's content came from. An entry whose key matches but whose answer was altered is run as handed, as a host's answer to `check.program` would be: keeping it unaltered is the host's part.
 - **Without a run:** the engine's `check_cache_entry` export takes `{source, languageVersion, catalog, snapshotModels?}` and answers `{freshCheck}` (the entry a stretch of that input would hand back) or `{refused: true}` (the check refuses the text). A host calls it at save.
 - `check.program` and `nativeCheck` are unchanged.
+- What each shipped host keeps: the embedded host keeps entries across runs, by its `checksKept` limit, and `recheck` replaces one in the background; the command line tool keeps them for one command only, handing each later stretch of a text the first stretch's entry (crates/lf/src/check_cache.rs), so a run woken in the command that started it checks once.
 
 What the cache cannot know:
 
