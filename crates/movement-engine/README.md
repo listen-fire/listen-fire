@@ -1014,14 +1014,17 @@ alone refuses it). What it writes is Unicode text, so it holds none.
 
 **The input** (`engine_start`): `{entry: "segment", source, languageVersion,
 movementName?, event, args?, segmentId, credentialIds?, spend?, now, seed?,
-catalog, dryRun?, nativeCheck?, snapshotModels?, resume?, triggerMark?, settle?, limitPaused?, suspendAt?, serves,
+catalog, dryRun?, nativeCheck?, snapshotModels?, checkCache?, resume?, triggerMark?, settle?, limitPaused?, suspendAt?, serves,
 extractionFileChars?, maxCallDepth?, extractionTiers?, limits?, recordsReturned?, maxReturnedDepth?, recording?, cancellable?, cancelCheckEvery?}`. `args` starts the run from the arguments a `fire` sent (`runs.fire`), each a saved descriptor on the eval wire, in the function's parameter order, in place of an event; `segmentId` is the segment the run host opened (`segment.open`),
 named on every host request; `credentialIds` maps an import's credential name
 to its id; `spend` is the run's account as the segment starts
 (`{priorMicrodollars, capBaselineMicrodollars, capMicrodollars?}`). `dryRun` is a
 rehearsal (writes captured, `sleep` fast-forwarded); `nativeCheck` makes the
 engine answer `check.program` with the Rust checker instead of asking the host
-(off by default; the host turns it on for every run segment);
+(off by default; the host turns it on for every run segment); `checkCache`
+hands in the answer of an earlier check of the same text, which the engine
+joins in place of checking when the key it computes matches
+(docs/contracts/host-families.md, "The check cache");
 `snapshotModels` is, with `nativeCheck`, the run snapshot's own `models`
 (null: none) the check holds a written model to; `resume` is `{state,
 reenter?}`, a `ParkedScopeState` (on the eval wire) to resume rather than a
