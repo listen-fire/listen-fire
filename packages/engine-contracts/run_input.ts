@@ -67,8 +67,10 @@ export interface RunInput {
    * `List.sample`): a whole number from 0 to 2^53 - 1. The host keeps it with
    * the run and passes it to every segment, as it does `firedAt`; a parked
    * run draws from the seed its park state holds, whatever is passed here.
-   * Absent ⇒ the engine makes a fresh one for the segment, which
-   * the run's trace shows on each draw.
+   * Absent ⇒ the engine asks the host's `ids.mint` for one id as the segment
+   * opens and makes the seed from it, as it asks `clock.now` for a missing
+   * `firedAt`: one seed for the segment, which the run's trace shows on each
+   * draw.
    */
   seed?: number;
   /**

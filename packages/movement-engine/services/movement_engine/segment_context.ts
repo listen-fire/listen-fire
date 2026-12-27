@@ -140,6 +140,9 @@ export interface RunContext extends RunFacts {
   /** The instant every clock read a program makes answers from: the run's
    *  `firedAt`, or — handed none — the host's clock as the segment opened. */
   readonly pinnedNow: Date;
+  /** What the run draws at random from: the run's `seed`, or — handed none —
+   *  one made from an id the host minted as the segment opened. */
+  readonly seed: number;
   /** The segment's decision trace, and how much of it the host has been
    *  handed (`host.trace.append`). */
   readonly trace: { readonly entries: MovementTraceEntry[]; published: number };
@@ -379,6 +382,18 @@ function firedInstant(firedAt: string): Date {
   return instant;
 }
 
+/** A seed for a segment handed none, from one id the host minted: the low 53
+ *  bits of the id's FNV-1a hash, the most a JSON number holds exactly. The
+ *  host, not the engine, is the source of anything fresh, so a recorded run
+ *  replays to the same seed, as it does to the same instant. */
+async function mintedSeed(ids: IdMint): Promise<number> {
+  const [id = ''] = await ids.mint(1);
+  const mask = (1n << 64n) - 1n;
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(id)) hash = ((hash ^ BigInt(byte)) * 0x100000001b3n) & mask;
+  return Number(hash & ((1n << 53n) - 1n));
+}
+
 function bindParkSink(sink: NonNullable<EngineHost['park']['sink']>, segmentId: string): ParkSink {
   const { commitSuspension, commitLimitPause } = sink;
   return {
@@ -412,6 +427,9 @@ export async function openRunContext(input: {
   /** When the run first fired (ISO 8601); absent, the segment pins the host's
    *  clock as it opens. */
   firedAt?: string;
+  /** What the run draws at random from; absent, the segment makes one from
+   *  an id the host mints as it opens. */
+  seed?: number;
   spend: ConstructorParameters<typeof RunLedger>[0];
 }): Promise<RunContext> {
   const { host, teamId, runId, languageVersion } = input;
@@ -433,7 +451,7 @@ export async function openRunContext(input: {
     ...(runId !== undefined ? { runId } : {}),
   });
   const bound = bindSegment(host, segmentId);
-  const context = (pinnedNow: Date): RunContext => ({
+  const context = (pinnedNow: Date, seed: number): RunContext => ({
     teamId,
     languageVersion,
     cancel: bound.control.cancel,
@@ -448,13 +466,15 @@ export async function openRunContext(input: {
     },
     ledger: new RunLedger(input.spend),
     pinnedNow,
+    seed,
     trace: { entries: [], published: 0 },
   });
   try {
-    return context(input.firedAt !== undefined ? firedInstant(input.firedAt) : await bound.clock.now());
+    const pinnedNow = input.firedAt !== undefined ? firedInstant(input.firedAt) : await bound.clock.now();
+    return context(pinnedNow, input.seed ?? (await mintedSeed(bound.ids)));
   } catch (error) {
     // The segment is open: it closes however its opening ends.
-    await closeRunContext(context(new Date(0)), host);
+    await closeRunContext(context(new Date(0), 0), host);
     throw error;
   }
 }
@@ -522,6 +542,7 @@ export async function inRunContext(
     ...(input.runId !== undefined ? { runId: input.runId } : {}),
     languageVersion: input.languageVersion ?? LANGUAGE_VERSION,
     ...(input.firedAt !== undefined ? { firedAt: input.firedAt } : {}),
+    ...(input.seed !== undefined ? { seed: input.seed } : {}),
     spend: {
       priorMicrodollars: input.priorSpentMicrodollars ?? 0,
       capBaselineMicrodollars: input.capBaselineMicrodollars ?? 0,

@@ -538,6 +538,45 @@ describe('a whole run in the Rust engine', () => {
   });
 });
 
+describe("a run's seed", () => {
+  const ROLL = ['function m(msg: <inbox-[:message]->>) {', '  return Number.random(1000000)', '}'].join('\n');
+
+  /** What `ROLL` returned on a host minting `ids` in turn, and every count
+   *  the host was asked to mint. */
+  async function rolled(options: { ids: string[]; seed?: number }) {
+    const minted: number[] = [];
+    const ids = [...options.ids];
+    const result = await runMovement({
+      source: PRELUDE + ROLL,
+      event: webhook({ subject: 'Acme' }),
+      teamId: TEAM_ID,
+      catalog,
+      credentialIds: credentialIdsFor(catalog, (name) => `cred-${name}`),
+      readsReturned: true,
+      ...(options.seed !== undefined ? { seed: options.seed } : {}),
+      host: makeTestHost({
+        adapters: { resolve: () => fakeEmail().adapter },
+        ids: { mint: async ({ count }) => (minted.push(count), ids.splice(0, count)) },
+      }),
+    });
+    return { returned: result.returned, minted };
+  }
+
+  it('handed none, is made from one id its host mints as the segment opens, so the same ids draw the same', async () => {
+    const first = await rolled({ ids: ['id-a'] });
+    expect(first.minted).toEqual([1]);
+    expect(typeof first.returned).toBe('number');
+    expect(await rolled({ ids: ['id-a'] })).toEqual(first);
+    expect((await rolled({ ids: ['id-b'] })).returned).not.toBe(first.returned);
+  });
+
+  it('handed one, draws from it and mints nothing for it', async () => {
+    const given = await rolled({ ids: [], seed: 42 });
+    expect(given.minted).toEqual([]);
+    expect(await rolled({ ids: [], seed: 42 })).toEqual(given);
+  });
+});
+
 describe('IS <Decl> of a record a system describes', () => {
   // Chunk 7A Task 6: compared by the record type's schema with the
   // checker's own assignability (`check.compatible`), as run.ts

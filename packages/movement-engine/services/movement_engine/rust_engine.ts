@@ -101,14 +101,6 @@ export async function resumeSegmentInRust(segment: RustSegment<ResumeMovementInp
   return segmentInRust(segment, resumptionOf(segment.input), engine);
 }
 
-/** A seed for a run its host gave none: 53 bits from the platform's source of
- *  randomness, so it crosses the wire as a JSON number unchanged. A resume
- *  draws from its park state's seed, never from this. */
-function freshSeed(): number {
-  const [high = 0, low = 0] = globalThis.crypto.getRandomValues(new Uint32Array(2));
-  return (high & 0x1fffff) * 2 ** 32 + low;
-}
-
 /** What a parked run's resume hands the engine. */
 function resumptionOf(input: ResumeMovementInput): Resumption {
   return {
@@ -530,8 +522,9 @@ function segmentInput(
       ...(input.suspendAt !== undefined && input.suspendAt.length > 0 ? { suspendAt: [...input.suspendAt] } : {}),
       // The run's pinned instant, as the TypeScript interpreter pins it.
       now: input.firedAt ?? context.pinnedNow.toISOString(),
-      // What the run draws at random from (crates/movement-engine/src/random.rs).
-      seed: input.seed ?? freshSeed(),
+      // What the run draws at random from (crates/movement-engine/src/random.rs):
+      // the run's, or the one its segment made from an id the host minted.
+      seed: context.seed,
       // The snapshot, its `models` the run's one list (`runChatModels`): an
       // extraction call's `model` is held to it, as the TypeScript engine
       // holds it, and it is the list the checker held it to.
