@@ -21,6 +21,7 @@ import { containerAssociation } from '../../translation_graph/adapter';
 import { makeStablePosition, positionData } from 'engine-contracts/catalog';
 import { openRunContext } from '../segment_context';
 import { credentialIdsFor, makeTestHost, endedInRust, type TestHostOverrides } from '../test_host';
+import { NEVER_CANCELLED } from '../host_kit';
 import type { FireRequest } from '../host';
 import { AdapterCallFailed } from '../host_adapter';
 import { MovementRunFailed, runFailureCause, runMovement, type RunMovementInput } from '../../../public/movement-engine';
@@ -518,6 +519,22 @@ describe('a whole run in the Rust engine', () => {
     // A cancel stamped while the last statement ran is the last check's.
     const late = await run({ source: BINDINGS_AND_IF, event: webhook({ subject: 'Acme', text: 'deal' }), host: gate(99, true) });
     expect(late.result?.cancelled).toBe(true);
+  });
+
+  it('asks no cancel gate of a host nothing can cancel, and runs as one whose gate answers no', async () => {
+    const asked = jest.spyOn(NEVER_CANCELLED, 'cancelled');
+    const askedNow = jest.spyOn(NEVER_CANCELLED, 'cancelledNow');
+    try {
+      const event = webhook({ subject: 'Acme', text: 'deal' });
+      const unasked = await run({ source: BINDINGS_AND_IF, event, host: () => ({ control: { cancel: NEVER_CANCELLED } }) });
+      const answeredNo = await run({ source: BINDINGS_AND_IF, event, host: () => ({ control: { cancel: { cancelled: async () => false, cancelledNow: async () => false } } }) });
+      expect(unasked.result).toEqual(answeredNo.result);
+      expect(asked).not.toHaveBeenCalled();
+      expect(askedNow).not.toHaveBeenCalled();
+    } finally {
+      asked.mockRestore();
+      askedNow.mockRestore();
+    }
   });
 });
 

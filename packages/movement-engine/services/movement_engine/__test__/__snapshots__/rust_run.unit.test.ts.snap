@@ -118,6 +118,218 @@ exports[`a helper the entry calls runs a reached helper the entry calls 1`] = `
 }
 `;
 
+exports[`a whole run in the Rust engine asks no cancel gate of a host nothing can cancel, and runs as one whose gate answers no 1`] = `
+{
+  "appends": [
+    [
+      {
+        "kind": "gate",
+        "outcome": true,
+      },
+    ],
+    [
+      {
+        "kind": "gate",
+        "outcome": false,
+      },
+    ],
+  ],
+  "calls": [
+    {
+      "input": {
+        "fieldId": "subject",
+        "position": {
+          "adapterType": "email",
+          "identity": {
+            "data": {
+              "subject": "Acme",
+              "text": "deal",
+            },
+            "kind": "unstable",
+          },
+          "recordType": "message",
+        },
+      },
+      "method": "getFieldValue",
+    },
+    {
+      "input": {
+        "fieldId": "text",
+        "position": {
+          "adapterType": "email",
+          "identity": {
+            "data": {
+              "subject": "Acme",
+              "text": "deal",
+            },
+            "kind": "unstable",
+          },
+          "recordType": "message",
+        },
+      },
+      "method": "getFieldValue",
+    },
+    {
+      "input": {
+        "fieldId": "text",
+        "position": {
+          "adapterType": "email",
+          "identity": {
+            "data": {
+              "subject": "Acme",
+              "text": "deal",
+            },
+            "kind": "unstable",
+          },
+          "recordType": "message",
+        },
+      },
+      "method": "getFieldValue",
+    },
+  ],
+  "resolved": [
+    {
+      "adapterType": "email",
+      "credentialsId": "cred-dealflow_inbox",
+      "role": "source",
+      "segmentId": "test-segment-1",
+      "teamId": "00000000-0000-0000-0000-0000000000a1",
+    },
+  ],
+  "result": {
+    "extractionSites": {},
+    "movementName": "m",
+    "trace": [
+      {
+        "kind": "gate",
+        "outcome": true,
+      },
+      {
+        "kind": "gate",
+        "outcome": false,
+      },
+    ],
+    "writes": [],
+  },
+  "trace": [
+    {
+      "kind": "gate",
+      "outcome": true,
+    },
+    {
+      "kind": "gate",
+      "outcome": false,
+    },
+  ],
+}
+`;
+
+exports[`a whole run in the Rust engine asks no cancel gate of a host nothing can cancel, and runs as one whose gate answers no 2`] = `
+{
+  "appends": [
+    [
+      {
+        "kind": "gate",
+        "outcome": true,
+      },
+    ],
+    [
+      {
+        "kind": "gate",
+        "outcome": false,
+      },
+    ],
+  ],
+  "calls": [
+    {
+      "input": {
+        "fieldId": "subject",
+        "position": {
+          "adapterType": "email",
+          "identity": {
+            "data": {
+              "subject": "Acme",
+              "text": "deal",
+            },
+            "kind": "unstable",
+          },
+          "recordType": "message",
+        },
+      },
+      "method": "getFieldValue",
+    },
+    {
+      "input": {
+        "fieldId": "text",
+        "position": {
+          "adapterType": "email",
+          "identity": {
+            "data": {
+              "subject": "Acme",
+              "text": "deal",
+            },
+            "kind": "unstable",
+          },
+          "recordType": "message",
+        },
+      },
+      "method": "getFieldValue",
+    },
+    {
+      "input": {
+        "fieldId": "text",
+        "position": {
+          "adapterType": "email",
+          "identity": {
+            "data": {
+              "subject": "Acme",
+              "text": "deal",
+            },
+            "kind": "unstable",
+          },
+          "recordType": "message",
+        },
+      },
+      "method": "getFieldValue",
+    },
+  ],
+  "resolved": [
+    {
+      "adapterType": "email",
+      "credentialsId": "cred-dealflow_inbox",
+      "role": "source",
+      "segmentId": "test-segment-1",
+      "teamId": "00000000-0000-0000-0000-0000000000a1",
+    },
+  ],
+  "result": {
+    "extractionSites": {},
+    "movementName": "m",
+    "trace": [
+      {
+        "kind": "gate",
+        "outcome": true,
+      },
+      {
+        "kind": "gate",
+        "outcome": false,
+      },
+    ],
+    "writes": [],
+  },
+  "trace": [
+    {
+      "kind": "gate",
+      "outcome": true,
+    },
+    {
+      "kind": "gate",
+      "outcome": false,
+    },
+  ],
+}
+`;
+
 exports[`a whole run in the Rust engine awaits a read inside a function argument before the function 1`] = `
 {
   "appends": [

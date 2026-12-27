@@ -304,8 +304,7 @@ impl Run<'_> {
 
     /// The cancel gate inside a statement (`throwIfCancelled`).
     pub(crate) async fn throw_if_cancelled(&self) -> Result<(), Stop> {
-        let cancelled = self.ask(host::control::cancelled(self.segment())).await.map_err(thrown)?;
-        if cancelled.is_some_and(|v| v.as_bool() == Some(true)) { Err(Stop::Cancelled) } else { Ok(()) }
+        if self.cancel_requested(host::control::cancelled(self.segment())).await.map_err(thrown)? { Err(Stop::Cancelled) } else { Ok(()) }
     }
 
     /// The registered name of the plugin a program calls `written`: the

@@ -23,6 +23,7 @@ import { maxReturnedDepth } from './returned_depth';
 import { logger } from '../logger';
 import { MovementEngineError, MovementRunFailed, isCheckFailure, type MovementEngineErrorCode } from './errors';
 import { servedHostMethods } from './host';
+import { NEVER_CANCELLED } from './host_kit';
 import { deploymentWallClockSeconds, maxFileChars, segmentLimitsFor, wallClockExceeded } from './segment_limits';
 import type { MovementRunResult, ResumeMovementInput, RunMovementInput } from './run_types';
 import type { SettleRaceInput } from 'engine-contracts';
@@ -540,6 +541,10 @@ function segmentInput(
       // only of a host that serves it, as the TypeScript engine reads its
       // host object (a park sink's, `canSuspend`).
       serves: servedHostMethods(input.host),
+      // A host whose gate is the one of a run nothing can cancel is never
+      // asked it: each ask is a round trip out of the engine, before every
+      // statement.
+      ...(input.host.control.cancel === NEVER_CANCELLED ?{ cancellable: false } : {}),
       // How much of a source file an extraction prompt takes: the
       // deployment's, read here so the engine reads no environment; the
       // number as written, a fraction included, which the marker prints.

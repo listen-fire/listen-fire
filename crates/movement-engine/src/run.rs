@@ -205,6 +205,16 @@ pub struct SegmentInput {
     /// the trace as it was before recording existed.
     #[serde(default)]
     pub recording: Option<Recording>,
+    /// Whether anything can cancel the run. A host with no source of
+    /// cancellation says false, and is never asked `control.cancel`: each ask
+    /// is a round trip out of the engine, one before every statement.
+    /// Absent: true.
+    #[serde(default = "cancellable_by_default")]
+    pub cancellable: bool,
+}
+
+fn cancellable_by_default() -> bool {
+    true
 }
 
 /// A field that is there, null included (serde reads a null `Option` as
@@ -1183,7 +1193,7 @@ impl Run<'_> {
         let cancelled = cancelled
             || (parked.is_none()
                 && self.input.settle.is_none()
-                && self.ask_bool(host::control::cancelled_now(self.segment())).await.map_err(|f| Stop::Failed(f, self.result(false, None)))?);
+                && self.cancel_requested(host::control::cancelled_now(self.segment())).await.map_err(|f| Stop::Failed(f, self.result(false, None)))?);
         let mut result = self.result(cancelled, parked.as_deref());
         if returned && !cancelled && self.input.records_returned {
             self.add_returned(&mut result, &scope);
@@ -1737,7 +1747,7 @@ impl Run<'_> {
                 let at = address.stmt(index);
                 // The cancel gate: a requested cancel stops the run at the
                 // next statement boundary, never mid-statement.
-                if self.ask_bool(host::control::cancelled(self.segment())).await.map_err(Stop::Thrown)? {
+                if self.cancel_requested(host::control::cancelled(self.segment())).await.map_err(Stop::Thrown)? {
                     return Err(Stop::Cancelled);
                 }
                 // The statement is the site of the calls it makes.
@@ -2857,6 +2867,15 @@ impl Run<'_> {
     async fn ask_bool(&self, request: host::Request) -> Result<bool, Failure> {
         Ok(self.ask(request).await?.is_some_and(|v| v.as_bool() == Some(true)))
     }
+
+    /// The cancel gate's `request`: false, unasked, for a run nothing can
+    /// cancel (`SegmentInput.cancellable`).
+    pub(crate) async fn cancel_requested(&self, request: host::Request) -> Result<bool, Failure> {
+        if !self.input.cancellable {
+            return Ok(false);
+        }
+        self.ask_bool(request).await
+    }
 }
 
 
@@ -3509,6 +3528,22 @@ mod tests {
         // declared position.
         // (Its data is the event's own object, named by the id it was sent with.)
         assert!(seen[3].args["position"].to_string().contains(r#"["recordType","message"]"#), "{}", seen[3].args["position"]);
+    }
+
+    /// A run nothing can cancel asks no cancel gate, and runs as one that
+    /// is asked and answered no: the same result, the same other requests.
+    #[test]
+    fn a_run_nothing_can_cancel_asks_no_cancel_gate() {
+        let source = "import { email } from adapters\ninbox = email()\nmovement m(msg: <inbox-[:message]->>) {\n  s = msg.`subject`\n  if s == \"Hi\" {\n    t = \"${s}!\"\n    return t\n  }\n  u = msg.`text`\n}";
+        let payload = json!(["o", [["subject", "Hi"]]]);
+        let (asked, asked_seen) = drive(source, payload.clone(), plain_host(json!({ "subject": "Hi" })));
+        let mut input = segment_input(source, payload, &[]);
+        input["cancellable"] = json!(false);
+        let (unasked, unasked_seen) = drive_input(input, plain_host(json!({ "subject": "Hi" })));
+        assert_eq!(unasked, asked);
+        let calls = |seen: &[PendingRequest]| -> Vec<String> { seen.iter().map(|r| format!("{}.{}", r.family, r.method)).collect() };
+        assert_eq!(calls(&unasked_seen), ["check.program", "adapters.resolve", "adapters.call", "trace.append"]);
+        assert_eq!(calls(&unasked_seen), calls(&asked_seen).into_iter().filter(|c| !c.starts_with("control.cancel")).collect::<Vec<_>>());
     }
 
     /// A movement whose parameter is typed by a node the program declares

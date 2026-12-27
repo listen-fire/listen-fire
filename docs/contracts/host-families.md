@@ -708,7 +708,7 @@ answer:  void
 
 ### `control.cancel`
 
-The cooperative cancel gate. A user's cancel stops the run at the next statement boundary, and at the boundaries inside a statement too (every model call and plugin invocation of an extraction), never mid-write.
+The cooperative cancel gate. A user's cancel stops the run at the next statement boundary, and at the boundaries inside a statement too (every model call and plugin invocation of an extraction), never mid-write. A host whose gate is the one of a run nothing can cancel (`NEVER_CANCELLED`, what a host that passes no gate gets) is never asked.
 
 #### `control.cancel.cancelled`
 
