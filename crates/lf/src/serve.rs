@@ -84,7 +84,7 @@ fn cancel_result(cancelled: &Cancelled) -> &'static str {
 fn cancel_line(run_id: &str, cancelled: &Cancelled) -> String {
     match cancelled {
         Cancelled::Now => format!("run {run_id} cancelled"),
-        Cancelled::Requested => format!("run {run_id}: cancel requested; another listen-fire process is stepping it, and it stops at its next statement"),
+        Cancelled::Requested => format!("run {run_id}: cancel requested; another listen-fire process is stepping it, and it stops before its next read or write, within 256 statements"),
     }
 }
 

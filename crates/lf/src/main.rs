@@ -373,7 +373,7 @@ const USAGE: &str = "usage: listen-fire <init|check|example|catalog|lsp|run|resu
   serve     the inbound doors and the work queue's drain (as `listen-fire serve`)
   --doors-only  (serve) only the doors, for compute billed by the request: nothing drains in this process, `/hooks/…` queues its events (answering 202 with the rows queued) instead of running them in the request; workers (`listen-fire drain`) run the work, started by the wake slot's module or a schedule. Also LF_DOORS_ONLY=1
   LF_LOG=debug  also say the lines that explain why something ran nothing when nothing went wrong (an arrival a listen's WHERE refuses); unset, they stay unsaid
-  cancel    cancel a run: settled failed now, or at its next statement if another listen-fire is stepping it
+  cancel    cancel a run: settled failed now, or, if another listen-fire is stepping it, before its next read or write and within 256 statements
   --store   where run state is kept: a SQLite file or a Postgres database (set up by `listen-fire connect store=@builtin/postgres`), instead of lf.yaml's `core: { store: … }`
   --team    the tenant (a uuid) of a Postgres store's rows; `connect`, `credential` and `modules show <name>` take no team and act as the default team
   --start-timeout  seconds a started external has to print `listening <port>` (default 30, or lf.yaml's `startTimeout`)
