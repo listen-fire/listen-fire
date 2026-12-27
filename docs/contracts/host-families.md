@@ -236,7 +236,7 @@ What the cache cannot know:
 
 - The key covers the host's description of each connected system (the catalog it hands the stretch), not the system itself. A change in a system is seen only once the host describes it again. A check at every run never saw it sooner, since it read the same description.
 - So the cache goes stale for a system only when the host's description of it changes: a connect, the host being told a schema changed, or the host describing it again. A change the description has not caught is met by the run at the statement that reads it, as before.
-- When each shipped host describes a system again: the embedded host on a connect, on `schemaChanged`, at every save, and when a description is older than the limit for what asks (packages/embed README); the command line tool at every command that checks a program, since each command describes the systems the program uses afresh.
+- When each shipped host describes a system again: the embedded host on a connect, on `schemaChanged`, at every save, and when a description is older than the limit for what asks (packages/embed README); the command line tool at every command that checks or runs a program, since each command describes afresh every system it starts for that command (crates/lf/src/runs.rs, `describe_external`).
 
 ### Race settlement
 

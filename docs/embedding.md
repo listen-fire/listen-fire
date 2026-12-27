@@ -260,7 +260,7 @@ if (await personSaysYes()) await store(declared.fields); // 3. store the pin on 
 
 ### Saving
 
-`host.save(tenant, { name, source })` checks the program against the customer's connections and fields. A program that checks clean is kept, pinned to this release (`ENGINE_VERSION`), with a plan of each of its listens, which the host routes your reports by. The answer is `{ saved: true, listens }`, the number of listens it declares.
+`host.save(tenant, { name, source })` describes the customer's connected systems again, then checks the program against their connections and fields. The host keeps the check's answer, and hands it to the program's runs and to every run that wakes, so they do not check again while nothing the check read has changed. A program that checks clean is kept, pinned to this release (`ENGINE_VERSION`), with a plan of each of its listens, which the host routes your reports by. The answer is `{ saved: true, listens }`, the number of listens it declares.
 
 Otherwise nothing is kept, and the answer says why:
 
@@ -385,7 +385,19 @@ A run that the cancelled run started with `fire` is a run of its own, and keeps 
 
 ### The catalog
 
-A customer's programs are checked and run against their catalog: the record types and fields of the modules they connected. The host builds it by asking each connected module for its record types and describing each one, and keeps it until the customer's connections change. When a customer's fields change some other way, such as a field added in your product, call `host.schemaChanged(tenant)`. `host.catalog(tenant)` returns it.
+A customer's programs are checked and run against their catalog: the record types and fields of the modules they connected. The host builds it by asking each connected module for its record types and describing each one. When a customer's fields change some other way, such as a field added in your product, call `host.schemaChanged(tenant)`. `host.catalog(tenant)` returns it.
+
+A system's description goes out of date when someone changes the system, so the host describes it again once its description is older than the limit for what asks:
+
+| who asks | how old a description may be | limit to change it |
+|---|---|---|
+| a run, as it starts (`catalog(tenant)` too, by default) | one hour | `limits.describedForRunSeconds` |
+| an editor checking or offering fields while the author types: `catalog(tenant, { purpose: 'editing' })` | five minutes | `limits.describedForEditingSeconds` |
+| an editor loading, and every save: `catalog(tenant, { purpose: 'now' })` | fetched then | `limits.describedJustNowSeconds` (five seconds), so a burst of saves asks the system once |
+
+An editor you build gets the customer's systems fresh on load, up to five minutes old while editing, and fresh on save. A change made in a system is seen by the next save. If a system cannot be described (its service is down), the host goes on with the description it has and asks again next time.
+
+A run that waits is woken against the catalog it started with.
 
 ### Options
 
