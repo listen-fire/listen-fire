@@ -1783,10 +1783,17 @@ impl Run<'_> {
         self.record_of_binding(scope.resolve(alias))
     }
 
-    /// `binding`, the event parameter read as the record the event fired on.
+    /// `binding`, the event parameter read as the record the event fired on,
+    /// and a value that holds one record read as that record: a record is
+    /// the same record whichever expression picked it (`reduce` hands back a
+    /// member unchanged, held in a value).
     pub(crate) fn record_of_binding(&self, binding: Option<Binding>) -> Result<Option<Binding>, Failure> {
         Ok(match binding {
             Some(Binding::Event) => Some(self.event_record()?),
+            Some(Binding::Value(value)) => match crate::record::binding_of(&value.value) {
+                Some(record) if crate::record::is_one_record(&record) => Some(record),
+                _ => Some(Binding::Value(value)),
+            },
             other => other,
         })
     }

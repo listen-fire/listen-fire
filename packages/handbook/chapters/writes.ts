@@ -201,6 +201,8 @@ if (to != null) { link p -[:Company]-> to }
 
 The edge is one the from record's type declares, and both records belong to one connection. To link a record you find by identity, \`match\` it first, test it, then link. \`Name\` selects Acme, it doesn't rename anything. A \`link\` or \`unlink\` whose end may be absent (a \`match\` handle or a \`first(…)\` result) needs the guard too.
 
+A name holds the record a walk read when \`first\`, \`only\`, \`List.last\`, \`xs[0]\`, \`reduce\`, \`c ? a : b\` or \`a ?? b\` picked it, so \`link\`, \`unlink\` and \`write\` take it as they take the walk's own name.
+
 ### looking-up-existing-records
 
 Look up a record that must already exist with \`only\`, and guard it:
