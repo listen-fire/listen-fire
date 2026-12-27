@@ -1,5 +1,11 @@
 # @listen-fire/movement-lang
 
+## 0.18.4
+
+### Patch Changes
+
+- Four programs that checked clean on 0.18.3 and failed at run or were refused later now run or are refused where written; six parse and check messages name the remedy. The release's CHANGELOG entry lists each.
+
 ## 0.18.3
 
 ### Patch Changes

@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+## [0.18.4] - 2026-12-28
+
+A patch of the 0.18 key. It fixes four programs that checked clean on 0.18.3 and then failed at run or were refused later, and gives six parse and check messages the remedy. **Which pins it reads:** `0.18.x`, as 0.18.3 did. It drops no pins and holds no break: no program that checked clean on 0.18.3 is refused now, and no diagnostic code is added or renamed.
+
 ### Fixed
 
 - A block inside a block hands back a list for each record, even when its walk reaches nothing. Take `per = crm-[d:Deals ORDER BY d.Name]-> { return d-[o:Owners WHERE o.Value > 6]-> { return o.Value } }`. 0.18.3 checked it clean, and where a deal had no such owner, `List.flat(per)` failed the run with "List.flat takes a list, and this is object"; so did `List.flatMap` over it, before and after a wait. Now that deal's member is an empty list, and `List.flat(per)` answers the values found.
@@ -3958,7 +3962,8 @@ Releases before v0.11 are kept one file per minor line, newest first:
 - [v0.2.x](docs/changelog/v0.2.md) (v0.2.0)
 - [v0.1.x](docs/changelog/v0.1.md) (v0.1.0 to v0.1.2)
 
-[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.18.3...HEAD
+[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.18.4...HEAD
+[0.18.4]: https://github.com/listen-fire/listen-fire/compare/v0.18.3...v0.18.4
 [0.18.3]: https://github.com/listen-fire/listen-fire/compare/v0.18.2...v0.18.3
 [0.18.2]: https://github.com/listen-fire/listen-fire/compare/v0.18.1...v0.18.2
 [0.18.1]: https://github.com/listen-fire/listen-fire/compare/v0.18.0...v0.18.1

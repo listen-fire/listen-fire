@@ -1,5 +1,12 @@
 # @listen-fire/handbook
 
+## 0.18.4
+
+### Patch Changes
+
+- b505c57: The front page lists every word that cannot be a name and shows `c ? a : b`, `&&`, `||` and `!`; the expressions chapter says which calls a walk's `WHERE` and `ORDER BY` take.
+- d730e45: The package gains a README that names the functions which return the handbook's text.
+
 ## 0.18.3
 
 ### Patch Changes
