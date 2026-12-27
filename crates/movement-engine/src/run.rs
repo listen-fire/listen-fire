@@ -210,9 +210,8 @@ pub struct SegmentInput {
     /// so the engine reads no environment. Absent: true.
     #[serde(default = "cancellable_by_default")]
     pub cancellable: bool,
-    /// The most statements run between two asks of `control.cancel`
-    /// (crate::cancel_gate), 1 or more: the shim reads it,
-    /// so the engine reads no environment. Absent: 256.
+    /// Most statements between two asks of `control.cancel` (crate::cancel_gate), 1 or more.
+    /// The shim reads it, so the engine reads no environment. Absent: 256.
     #[serde(default = "check_every_by_default")]
     pub cancel_check_every: u32,
 }
