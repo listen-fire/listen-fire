@@ -172,13 +172,74 @@ fn each_part_of_the_key_changed_checks_afresh() {
     fresh_key(&drive(&pin).0);
     // An answer made by another engine build.
     let checked = movement_parser::catalog::types::CatalogSnapshot::load(&catalog().to_string()).unwrap();
-    let other = KeyBase::new("another build", SOURCE, own, &catalog().to_string(), &checked).key(&Default::default());
-    assert_ne!(KeyBase::new(ENGINE_BUILD, SOURCE, own, &catalog().to_string(), &checked).key(&Default::default()), other);
+    let systems = Some(&[][..]);
+    let other = KeyBase::new("another build", SOURCE, own, &catalog().to_string(), &checked).key(systems, &Default::default());
+    assert_ne!(KeyBase::new(ENGINE_BUILD, SOURCE, own, &catalog().to_string(), &checked).key(systems, &Default::default()), other);
     let mut forged = fresh.clone();
     forged["key"] = json!(other);
     let (done, _) = drive(&input(catalog(), Some(json!({ "kept": forged }))));
     assert_eq!(done["check"], json!("whole"), "{done}");
     assert_eq!(done["freshCheck"]["key"], fresh["key"], "this build's own key");
+}
+
+/// Two systems of one module, `team` and `other`; the program connects
+/// `team` only.
+const ONE_SYSTEM: &str = "import { chat } from adapters\nimport { team } from credentials\n\nc = connect chat using team\n\nfunction Go() {\n  await sleep(1h)\n  return 1\n}\n\nfunction Named(company: <c-[:Company]->>) {\n  return company.Name\n}\n";
+
+fn two_systems() -> Json {
+    let schema = |field: &str| json!({ "positions": { "Company": { "properties": { field: "text" }, "edges": {} } }, "collections": { "Companies": { "target": "Company" } }, "writableRoots": {} });
+    json!({
+        "adapters": { "chat": { "constructionArgs": [{ "kind": "credential", "name": "credentials", "required": true }], "schemas": { "team": schema("Name"), "other": schema("Name") } } },
+        "credentials": { "team": { "adapters": ["chat"] }, "other": { "adapters": ["chat"] } },
+        "plugins": {},
+    })
+}
+
+fn one_system_input(catalog: Json, cache: Json) -> Json {
+    let mut input = input(catalog, Some(cache));
+    input["source"] = json!(ONE_SYSTEM);
+    input
+}
+
+#[test]
+fn a_system_the_text_does_not_use_is_not_part_of_the_key() {
+    let (first, _) = drive(&one_system_input(two_systems(), json!({})));
+    assert_eq!(first["check"], json!("whole"), "{first}");
+    let fresh = first["freshCheck"].clone();
+    let connections: Vec<&Json> = fresh["systems"].as_array().expect("the systems the check read").iter().map(|read| &read["connection"]).collect();
+    assert_eq!(connections, [&json!("team")], "{fresh}");
+    // The system the program does not use, described again with a field added.
+    let mut other_changed = two_systems();
+    other_changed["adapters"]["chat"]["schemas"]["other"]["positions"]["Company"]["properties"]["Stage"] = json!("text");
+    let (cached, _) = drive(&one_system_input(other_changed, json!({ "kept": fresh.clone() })));
+    assert_eq!(cached["check"], json!("cached"), "{cached}");
+    assert_eq!(without_check_members(cached), without_check_members(first));
+    // The system it uses, changed: checked afresh.
+    let mut team_changed = two_systems();
+    team_changed["adapters"]["chat"]["schemas"]["team"]["positions"]["Company"]["properties"]["Stage"] = json!("text");
+    let (checked, _) = drive(&one_system_input(team_changed, json!({ "kept": fresh.clone() })));
+    assert_eq!(checked["check"], json!("whole"), "{checked}");
+    assert_ne!(checked["freshCheck"]["key"], fresh["key"]);
+}
+
+#[test]
+fn a_check_that_read_every_system_keys_them_all() {
+    let own = movement_parser::version::LANGUAGE_VERSION;
+    let key = |catalog: &Json, systems: Option<&[crate::check_cache::SystemRead]>| {
+        let checked = movement_parser::catalog::types::CatalogSnapshot::load(&catalog.to_string()).unwrap();
+        KeyBase::new(ENGINE_BUILD, ONE_SYSTEM, own, &catalog.to_string(), &checked).key(systems, &Default::default())
+    };
+    let mut other_changed = two_systems();
+    other_changed["adapters"]["chat"]["schemas"]["other"]["positions"]["Company"]["properties"]["Stage"] = json!("text");
+    let team = [crate::check_cache::SystemRead { adapter: "chat".into(), connection: "team".into(), schema: "team".into() }];
+    assert_eq!(key(&two_systems(), Some(&team)), key(&other_changed, Some(&team)));
+    assert_ne!(key(&two_systems(), None), key(&other_changed, None));
+    // A system the check looked for and did not find, described later: a miss.
+    let mut gone = two_systems();
+    gone["adapters"]["chat"]["schemas"].as_object_mut().unwrap().remove("team");
+    assert_ne!(key(&gone, Some(&team)), key(&two_systems(), Some(&team)));
+    let (_, reads) = movement_parser::catalog::snapshot::noting_schema_reads(movement_parser::catalog::snapshot::note_every_schema_read);
+    assert!(reads.every, "work that reads every description says so");
 }
 
 #[test]
