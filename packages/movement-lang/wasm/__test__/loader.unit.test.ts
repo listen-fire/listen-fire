@@ -1,4 +1,4 @@
-import { assertParserReady, callJson, callLowering, EngineStackRanOut, initParser, isParserReady, openEngineSegment, parserGeneration } from '../loader';
+import { assertParserReady, callJson, callLowering, EngineStackRanOut, initParser, isParserReady, openEngineSegment, parserGeneration, useEngineBuild } from '../loader';
 
 declare function require(id: string): unknown;
 declare const __dirname: string;
@@ -107,6 +107,18 @@ describe('the parser loader', () => {
       expect(loader.callJson('parse_program', '', [])).toEqual({ statements: [] });
     });
 
+    it.each(['movement.wasm', 'movement.small.wasm'])(
+      'in a browser, loads the engine artifact %s: it parses and opens an engine segment that answers a start',
+      async (file) => {
+        const loader = loadWithout('node');
+        await loader.initParser(committedArtifact(file));
+        expect(loader.callJson('parse_program', '', [])).toEqual({ statements: [] });
+        const segment = loader.openEngineSegment();
+        expect(segment.start('{}').ok).toBe(false);
+        segment.finish();
+      },
+    );
+
     it("in a browser, loads the parser's own artifact: it parses, lowers and checks, and runs no movement", async () => {
       const loader = loadWithout('node');
       await loader.initParser(committedArtifact('movement_parser.wasm'));
@@ -128,6 +140,34 @@ describe('the parser loader', () => {
 
     it('passes the boot check once loaded', () => {
       expect(() => assertParserReady()).not.toThrow();
+    });
+  });
+
+  describe('choosing the engine build under Node', () => {
+    afterAll(() => {
+      useEngineBuild('speed');
+    });
+
+    it('loads the speed build by default, and the size build on request, each answering the same', () => {
+      const asked = (): unknown => callJson('parse_expression', "'héllo 🌍'", []);
+      const speed = asked();
+      const before = parserGeneration();
+      useEngineBuild('small');
+      expect(parserGeneration()).toBe(before + 1);
+      expect(asked()).toEqual(speed);
+      const segment = openEngineSegment();
+      expect(segment.start('{}').ok).toBe(false);
+      segment.finish();
+      // Asking for the build it already has loads nothing.
+      useEngineBuild('small');
+      expect(parserGeneration()).toBe(before + 1);
+      useEngineBuild('speed');
+      expect(parserGeneration()).toBe(before + 2);
+      expect(asked()).toEqual(speed);
+    });
+
+    it('ships the size build smaller than the speed build', () => {
+      expect(committedArtifact('movement.small.wasm').byteLength).toBeLessThan(committedArtifact('movement.wasm').byteLength);
     });
   });
 

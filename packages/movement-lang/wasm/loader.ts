@@ -1,11 +1,14 @@
 // Loads a movement artifact (built by scripts/build-movement-wasm.sh) and
 // calls its hand-written C ABI: UTF-8 bytes in, UTF-8 JSON bytes out, every
-// buffer freed by the side that did not allocate it. There are two artifacts,
-// and this one loader serves both:
+// buffer freed by the side that did not allocate it. There are three artifacts,
+// and this one loader serves all:
 //
 //  - movement.wasm (crates/movement-engine, which links in crates/movement-
-//    parser): the parser and the engine. Node instantiates it synchronously
-//    when this module loads; the API runs movements on it.
+//    parser): the parser and the engine, built for run speed. Node
+//    instantiates it synchronously when this module loads; the API runs
+//    movements on it.
+//  - movement.small.wasm: the same engine built for download size.
+//    `useEngineBuild('small')` (Node) or `initEngine(bytes)` loads it.
 //  - movement_parser.wasm (crates/movement-parser alone): the parser, the
 //    lowering and the catalog. A browser loads it with `await initParser(url)`
 //    (browsers refuse large synchronous compiles on the main thread), and so
@@ -95,11 +98,22 @@ interface Loaded {
   exports: ParserExports | undefined;
 }
 
-const WASM_FILE = 'movement.wasm';
+/**
+ * The two builds of the engine artifact: the same engine, compiled for
+ * run speed (`movement.wasm`, the default: a program runs about 1.4 times
+ * faster) or for download size (`movement.small.wasm`: about 40% fewer
+ * gzipped bytes).
+ */
+export type EngineBuild = 'speed' | 'small';
+
+const ENGINE_FILES: Record<EngineBuild, string> = { speed: 'movement.wasm', small: 'movement.small.wasm' };
 const OK = 0;
 const ERROR = 1;
 
 let loaded: Loaded | undefined;
+// Which build `loaded` was read from disk as; absent when it came from bytes
+// the caller passed.
+let loadedBuild: EngineBuild | undefined;
 let loadFailure: unknown;
 let generation = 0;
 
@@ -127,7 +141,7 @@ export async function initParser(bytesOrUrl?: Uint8Array | string): Promise<void
   if (bytesOrUrl === undefined) {
     if (loaded) return;
     if (!isNode()) {
-      throw new Error(`initParser() needs the parser's .wasm bytes or URL outside Node (${WASM_FILE})`);
+      throw new Error(`initParser() needs the parser's .wasm bytes or URL outside Node (${ENGINE_FILES.speed})`);
     }
     loadFromDisk();
     return;
@@ -553,6 +567,23 @@ export async function initEngine(bytesOrUrl?: Uint8Array | string): Promise<void
   await initParser(bytesOrUrl);
 }
 
+/**
+ * Makes the engine this process runs the named build, read from the
+ * package's own folder in Node. A process loads the speed build when this
+ * module loads, so only `'small'` has anything to do; both builds give the
+ * same answers and the same traces. The choice is the process's: the parser
+ * and every segment opened afterwards use it, while a segment already open
+ * keeps the instance it has. Outside Node, pass the file's bytes or URL to
+ * `initEngine` instead.
+ */
+export function useEngineBuild(build: EngineBuild): void {
+  if (loaded && loadedBuild === build) return;
+  if (!isNode()) {
+    throw new Error(`useEngineBuild needs Node; outside it pass the bytes or URL of ${ENGINE_FILES[build]} to initEngine()`);
+  }
+  loadFromDisk(build);
+}
+
 /** A fresh instance for one segment: its memory is the segment's, and goes
  *  with it. */
 export function openEngineSegment(): EngineSegment {
@@ -612,9 +643,10 @@ function currentExports(): ParserExports {
   return loaded.exports;
 }
 
-function install(module: WasmModule): void {
+function install(module: WasmModule, build?: EngineBuild): void {
   const exports = instantiate(module);
   loaded = { module, exports };
+  loadedBuild = build;
   loadFailure = undefined;
 }
 
@@ -780,16 +812,17 @@ function isNode(): boolean {
   return typeof window === 'undefined' && typeof process !== 'undefined' && typeof process.versions?.node === 'string';
 }
 
-function loadFromDisk(): void {
+function loadFromDisk(build: EngineBuild = 'speed'): void {
+  const file = ENGINE_FILES[build];
   // getBuiltinModule rather than require('fs'): bundlers resolve a literal
   // require for the browser and fail on `fs`.
   const fs = process?.getBuiltinModule?.('fs');
   if (typeof fs !== 'object' || fs === null || !('readFileSync' in fs) || typeof fs.readFileSync !== 'function') {
     throw new Error('this Node has no process.getBuiltinModule("fs") (needs Node 22.3+)');
   }
-  const bytes: unknown = fs.readFileSync(`${__dirname}/${WASM_FILE}`);
-  if (!ArrayBuffer.isView(bytes)) throw new Error(`reading ${WASM_FILE} did not return bytes`);
-  install(new WebAssembly.Module(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)));
+  const bytes: unknown = fs.readFileSync(`${__dirname}/${file}`);
+  if (!ArrayBuffer.isView(bytes)) throw new Error(`reading ${file} did not return bytes`);
+  install(new WebAssembly.Module(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)), build);
 }
 
 if (isNode()) {

@@ -16,6 +16,8 @@ export {
   initParser,
   isParserReady,
   openEngineSegment,
+  useEngineBuild,
+  type EngineBuild,
   type EngineSegment,
 } from './wasm/loader';
 export * from './expression/bridge';
