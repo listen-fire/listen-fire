@@ -720,6 +720,23 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   // The runs this process stamped: its own steps learn of the stamp from
   // memory at every ask; a stamp another process made is read from the store.
   const stampedHere = new Set<string>();
+  // Only a segment running here reads that memory, and the store holds the
+  // stamp for any later one, so an id is kept for as long as a segment of its
+  // run is running here and no longer.
+  const segmentsHere = new Map<string, number>();
+  const inSegment = async <T>(runId: string, body: () => Promise<T>): Promise<T> => {
+    segmentsHere.set(runId, (segmentsHere.get(runId) ?? 0) + 1);
+    try {
+      return await body();
+    } finally {
+      const running = (segmentsHere.get(runId) ?? 1) - 1;
+      if (running > 0) segmentsHere.set(runId, running);
+      else {
+        segmentsHere.delete(runId);
+        stampedHere.delete(runId);
+      }
+    }
+  };
   const stampedInStore = async (runId: string): Promise<boolean> => {
     const read = store.runs.cancelRequested;
     if (read === undefined) return false;
@@ -1267,7 +1284,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     try {
       // Asked on this call only, never kept on the run's record: a later step reads that record.
       const result = await marks.holding(store.runHost, () =>
-        runMovement({ ...run.input, runId: run.runId, host: hostFor(run), keptChecks, ...askedEvery, ...(asked.readsReturned ? { readsReturned: true } : {}) }),
+        inSegment(run.runId, () => runMovement({ ...run.input, runId: run.runId, host: hostFor(run), keptChecks, ...askedEvery, ...(asked.readsReturned ? { readsReturned: true } : {}) })),
       );
       parked = result.parked === true;
       outcome = result.cancelled === true ? cancelledOf(run, result) : outcomeOf(run, result);
@@ -1509,9 +1526,11 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       const input = { ...run.input, runId: run.runId, priorSpentMicrodollars: run.spentMicrodollars, state: request.state, host, ...askedEvery };
       try {
         const result = await marks.holding(store.runHost, () =>
-          request.kind === 'leaf'
-            ? resumeMovement({ ...input, ...(request.reenter ? { reenter: true } : {}), deferRaceSettlement: request.deferRaceSettlement })
-            : settleRaceFrame({ ...input, frameAddress: request.frameAddress }),
+          inSegment(run.runId, () =>
+            request.kind === 'leaf'
+              ? resumeMovement({ ...input, ...(request.reenter ? { reenter: true } : {}), deferRaceSettlement: request.deferRaceSettlement })
+              : settleRaceFrame({ ...input, frameAddress: request.frameAddress }),
+          ),
         );
         if (result.cancelled === true) {
           stepped.push(cancelledOf(run, result));
@@ -1885,7 +1904,11 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         await failRun(runHost, { runId, message: CANCELLED_BY_OPERATOR, fence: lease.token });
         return true;
       });
-      if (ended.kind === 'busy' || !ended.value) return 'cancelRequested';
+      if (ended.kind === 'busy' || !ended.value) {
+        // The stamp is in the store; memory is for a step of this process.
+        if (!segmentsHere.has(runId)) stampedHere.delete(runId);
+        return 'cancelRequested';
+      }
       stampedHere.delete(runId);
       return 'cancelled';
     },
