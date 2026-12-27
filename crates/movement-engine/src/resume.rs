@@ -846,7 +846,7 @@ impl Run<'_> {
                 returned.push(self.rehydrate_alone(descriptor).await?);
             }
         }
-        parent.declare(name, crate::traverse::block_value(returned));
+        parent.declare(name, self.block_value(returned).map_err(Stop::Thrown)?);
         mark_bound(parent, container);
         Ok(())
     }

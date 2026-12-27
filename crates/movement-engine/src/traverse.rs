@@ -855,7 +855,7 @@ impl Run<'_> {
             }
         }
         if let Some(name) = binding_name {
-            scope.declare(name, block_value(returned));
+            scope.declare(name, self.block_value(returned).map_err(Stop::Thrown)?);
         }
         // An iteration parked: the fan-out is a pending join at its own
         // address, what the finished ones returned kept at its frame.
@@ -2032,10 +2032,35 @@ fn describe_head_value(value: &Js) -> &'static str {
     }
 }
 
+impl Run<'_> {
+    /// What a bound block hands back, as `block_value` binds it. A landing
+    /// that returned a list of records (an inner block's, a walk's, or none)
+    /// returned one list, as the checker types it: it is a member of this
+    /// block's list of lists, never a record of its list of records.
+    pub(crate) fn block_value(&self, returned: Vec<Binding>) -> Result<Binding, Failure> {
+        let returned = returned.into_iter().map(|landing| self.as_list_value(landing)).collect::<Result<Vec<_>, _>>()?;
+        Ok(block_value(returned))
+    }
+
+    fn as_list_value(&self, landing: Binding) -> Result<Binding, Failure> {
+        let Binding::Positions(records) = landing else { return Ok(landing) };
+        let mut origins = OriginsOnce::default();
+        let mut members = Vec::with_capacity(records.len());
+        for record in records {
+            self.entity_origins(&record)?.into_iter().for_each(|origin| origins.add(origin));
+            members.push(match self.as_list_value(record)? {
+                Binding::Value(value) => value.value,
+                record => crate::record::held(record),
+            });
+        }
+        Ok(Binding::Value(crate::env::ValueBinding { value: Js::array(members), trail: Some(crate::env::Trail { origins: origins.into_list(), direct: None }), many: false }))
+    }
+}
+
 /// run.ts `blockValue`: values returned bind as the list of them, their
 /// trails unioned; anything else (here: nothing returned) as the returned
 /// records.
-pub(crate) fn block_value(returned: Vec<Binding>) -> Binding {
+fn block_value(returned: Vec<Binding>) -> Binding {
     let values: Option<Vec<crate::env::ValueBinding>> =
         returned.iter().map(|b| if let Binding::Value(v) = b { Some(v.clone()) } else { None }).collect();
     match values {
