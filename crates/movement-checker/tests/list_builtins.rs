@@ -99,6 +99,22 @@ fn a_value_that_is_not_a_list_is_refused() {
 }
 
 #[test]
+fn pairs_written_in_place_keep_each_place_s_own_type() {
+    for (call, ty) in [
+        ("List.keyFind([[\"Seed\", 0.1], [\"Won\", 0.15]], t)", "number | null"),
+        ("List.keyFind([[\"Seed\", 0.1], [\"Won\", 0.15]], t) ?? 0.15", "number"),
+        ("List.keyFilter([[\"Seed\", 1], [\"Won\", 2]], t)", "number[]"),
+        ("List.keyPop([[\"Seed\", 1], [\"Won\", 2]], t)", "[number, [text, number][]] | null"),
+        ("List.keySet([[\"Seed\", 1], [\"Won\", 2]], t, 3)", "[text, number][]"),
+    ] {
+        let body = format!("  v = {call}");
+        assert_eq!(codes(&body), Vec::<String>::new(), "{call}: {:?}", messages(&body));
+        assert_eq!(type_of(&body, "v"), ty, "{call}");
+    }
+    assert_eq!(codes("  v = n * (List.keyFind([[\"Seed\", 0.1], [\"Won\", 0.15]], t) ?? 0.15)"), Vec::<String>::new());
+}
+
+#[test]
 fn a_function_that_reads_by_position_refuses_a_list_in_no_order() {
     for call in [
         "List.take(Dict.keys(by), 1)",
