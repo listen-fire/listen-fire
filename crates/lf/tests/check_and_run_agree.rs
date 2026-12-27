@@ -216,20 +216,22 @@ fn program(name: &str, functions: &str, body: &str) -> String {
 }
 
 #[test]
-fn a_call_whose_function_can_end_without_a_value_is_refused_where_its_value_is_bound_or_used() {
+fn a_call_whose_function_can_end_without_a_value_answers_absent_on_that_path() {
     let if_no_else = "function pick(n: <number>) {\n  if (n > 1) {\n    o = first(c-[x:Owners ORDER BY x.Name]->)\n    if (o != null) {\n      return o.Name\n    }\n  }\n}\n";
     let else_if_no_else = "function pick(n: <number>) {\n  if (n > 1) {\n    return \"big\"\n  } else if (n > 0) {\n    return \"small\"\n  }\n}\n";
     let both = "function pick(n: <number>) {\n  if (n > 1) {\n    return \"big\"\n  } else {\n    return \"small\"\n  }\n}\n";
     let fails_after = "function pick(n: <number>) {\n  if (n > 1) {\n    return \"big\"\n  }\n  fail(\"small\")\n}\n";
     let in_a_block = "function pick(n: <number>) {\n  c-[d:Deals]-> {\n    return d.Name\n  }\n}\n";
-    // (file, its source, the error codes `check` gives it with their lines)
-    let refused = "MOV_CALL_RETURNS_NOTHING".to_string();
+    // (file, its source, the error codes `check` gives it with their lines):
+    // the end of a body another path returns from answers absent, which a
+    // use that needs a value refuses; a body with no `return` of its own
+    // answers nothing, which binding refuses.
     let files: Vec<(&str, String, Vec<(String, u64)>)> = vec![
-        ("ifNoElse", program("ifNoElse", if_no_else, "  result = pick(0)\n  return result\n"), vec![(refused.clone(), 15)]),
-        ("elseIfNoElse", program("elseIfNoElse", else_if_no_else, "  return pick(0)\n"), vec![(refused.clone(), 14)]),
-        ("usedInCall", program("usedInCall", else_if_no_else, "  return Text.length(pick(0))\n"), vec![(refused.clone(), 14)]),
-        ("closure", program("closure", "", "  pick = (n: <number>) => {\n    if (n > 1) {\n      return \"big\"\n    }\n  }\n  result = pick(0)\n  return result\n"), vec![(refused.clone(), 12)]),
-        ("inABlock", program("inABlock", in_a_block, "  result = pick(0)\n  return result\n"), vec![(refused, 12)]),
+        ("ifNoElse", program("ifNoElse", if_no_else, "  result = pick(0)\n  return result\n"), vec![]),
+        ("elseIfNoElse", program("elseIfNoElse", else_if_no_else, "  return pick(0)\n"), vec![]),
+        ("typedText", program("typedText", else_if_no_else, "  t: <text> = pick(0)\n  return t\n"), vec![("MOV_BINDING_TYPE".into(), 14)]),
+        ("closure", program("closure", "", "  pick = (n: <number>) => {\n    if (n > 1) {\n      return \"big\"\n    }\n  }\n  result = pick(0)\n  return result\n"), vec![]),
+        ("inABlock", program("inABlock", in_a_block, "  result = pick(0)\n  return result\n"), vec![("MOV_CALL_RETURNS_NOTHING".into(), 12)]),
         ("bothReturn", program("bothReturn", both, "  result = pick(0)\n  return result\n"), vec![]),
         ("failsAfter", program("failsAfter", fails_after, "  result = pick(2)\n  return result\n"), vec![]),
         ("asStatement", program("asStatement", if_no_else, "  pick(0)\n  return \"ran\"\n"), vec![]),
@@ -238,14 +240,18 @@ fn a_call_whose_function_can_end_without_a_value_is_refused_where_its_value_is_b
     for (name, source, _) in &files {
         std::fs::write(project.0.join(format!("movements/{name}.mvt")), source).unwrap();
     }
-    let json = project.json(&["check"]);
-    let said: Vec<&str> = json["diagnostics"].as_array().unwrap().iter().filter(|d| d["file"].as_str().unwrap_or("").ends_with("ifNoElse.mvt")).filter_map(|d| d["message"].as_str()).collect();
-    assert!(said.iter().any(|message| message.starts_with("'pick' can end without returning a value (the 'if' on line 6 has a path with no 'return')")), "{said:?}");
-    let checked = errors_by_file(&json);
+    let checked = errors_by_file(&project.json(&["check"]));
     let expected: std::collections::BTreeMap<String, Vec<(String, u64)>> =
         files.iter().filter(|(_, _, errors)| !errors.is_empty()).map(|(name, _, errors)| (name.to_string(), errors.clone())).collect();
     assert_eq!(checked, expected);
-    project.each_returns(&[("bothReturn", json!("small")), ("failsAfter", json!("big")), ("asStatement", json!("ran"))]);
+    project.each_returns(&[
+        ("ifNoElse", Value::Null),
+        ("elseIfNoElse", Value::Null),
+        ("closure", Value::Null),
+        ("bothReturn", json!("small")),
+        ("failsAfter", json!("big")),
+        ("asStatement", json!("ran")),
+    ]);
 }
 
 /// Per deal, a block over the deal's owners whose WHERE keeps `kept`; per
@@ -279,4 +285,37 @@ fn a_block_over_a_walk_that_reaches_nothing_is_an_empty_list_inside_another_bloc
     let project = Project::new("flat", serve(Crm::default()), &files);
     project.checks_clean();
     project.each_returns(&programs.iter().map(|(name, _, value)| (name.as_str(), value.clone())).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_record_a_built_in_hands_back_unchanged_is_linked_unlinked_and_written_as_the_record() {
+    let deals = "  ana = only(c-[x:Owners WHERE x.Name == \"Ana\"]->)\n  if (ana == null) {\n    fail(\"no owner\")\n  }\n  deals = c-[d:Deals ORDER BY d.Name]->\n";
+    let guarded = |picked: &str, then: &str| format!("{deals}  top = {picked}\n  if (top == null) {{\n    fail(\"no deal\")\n  }}\n{then}  return top.Name\n");
+    let linked = "  link top -[:Owners]-> ana\n";
+    let reduced = "reduce(deals, (a, b) => b.Amount > a.Amount ? b : a)";
+    // (file, its body, what the run asked the module, what it handed back)
+    let programs: Vec<(&str, String, &str, &str)> = vec![
+        ("reduced", guarded(reduced, linked), "linkRecords d2 o1", "Beta"),
+        ("indexed", guarded("deals[0]", linked), "linkRecords d1 o1", "Alpha"),
+        ("last", guarded("List.last(deals)", linked), "linkRecords d2 o1", "Beta"),
+        ("firstOne", guarded("first(deals)", linked), "linkRecords d1 o1", "Alpha"),
+        ("chosen", guarded("count(deals) > 1 ? deals[1] : deals[0]", linked), "linkRecords d2 o1", "Beta"),
+        ("filled", guarded("only(c-[x:Deals WHERE x.Name == \"Gamma\"]->) ?? List.last(deals)", linked), "linkRecords d2 o1", "Beta"),
+        ("woken", guarded(reduced, &format!("  await sleep(1h)\n{linked}")), "linkRecords d2 o1", "Beta"),
+        ("unlinked", guarded(reduced, "  unlink top -[:Owners]-> ana\n"), "unlinkRecords d2 o1", "Beta"),
+        ("written", guarded(reduced, "  write top { Amount: 30 }\n"), "updateRecord d2", "Beta"),
+    ];
+    let crm = Crm::default();
+    let files: Vec<(&str, &str)> = programs.iter().map(|(name, body, _, _)| (*name, body.as_str())).collect();
+    let project = Project::new("picked", serve(crm.clone()), &files);
+    project.checks_clean();
+    let wrong: Vec<String> = programs
+        .iter()
+        .filter_map(|(name, _, asked, value)| {
+            let got = project.returned(name);
+            let edges: Vec<String> = crm.edges.lock().unwrap().drain(..).collect();
+            (got != json!(value) || edges != [asked.to_string()]).then(|| format!("{name}: expected {value} and [{asked}], got {got} and {edges:?}"))
+        })
+        .collect();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
