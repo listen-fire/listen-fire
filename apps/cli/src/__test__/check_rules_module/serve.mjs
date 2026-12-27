@@ -1,6 +1,7 @@
 // A CRM whose readable root `Deals` answers four deals, each with a `Name`,
 // a `Stage` (text, the one field a program may write), an `Amount` and a
-// `Weight`, in one getRelated. It applies no WHERE and no ORDER BY itself,
+// `Weight`, in one getRelated, and each deal's `Peers`: the one deal after
+// it, the last's the first. It applies no WHERE and no ORDER BY itself,
 // so the engine does. Nothing is served beyond what a check and a run of a
 // walk over it ask. Listens where listen-fire says (`MODULE_SOCKET`, else
 // `PORT`).
@@ -26,7 +27,7 @@ const types = {
       { fieldId: 'Amount', displayName: 'Amount', kind: 'number', writable: false, required: false },
       { fieldId: 'Weight', displayName: 'Weight', kind: 'number', writable: false, required: false },
     ],
-    references: [],
+    references: [{ fieldId: 'Peers', name: 'Peers', targetTypeId: 'Deal', cardinality: 'many', readable: true, writable: true }],
   },
 };
 
@@ -55,8 +56,11 @@ function answer(method, params) {
       return { candidates: [] };
     case 'getFieldValue':
       return params.position?.identity?.data?.[params.fieldId] ?? null;
-    case 'getRelated':
-      return deals();
+    case 'getRelated': {
+      if (params.fieldId !== 'Peers') return deals();
+      const at = Number(params.position?.identity?.recordId?.slice(1));
+      return [deals()[(at + 1) % DEALS.length]];
+    }
     default:
       throw new Error(`${method} is not served`);
   }

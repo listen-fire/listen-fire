@@ -52,49 +52,91 @@ const SCORE = `function score(d: <crm-[:Deals]->>) {
 
 `;
 
-test("a function of the record in a walk's ORDER BY and WHERE is refused once each, naming the form that works, and that form answers", () => {
-  const dir = dealsProject(`${HEADER}${SCORE}function ranked(run: <manual-[:Invocations]->>) {
-  ordered = crm-[d:Deals ORDER BY score(d) DESC]-> {
-    return d.Name
-  }
-  kept = crm-[d:Deals WHERE score(d) > 110 ORDER BY d.Name]-> {
-    return d.Name
-  }
-  return { ordered: ordered, kept: kept }
-}
-
-listen to manual-[:Invocations]-> fire ranked
-`);
+/** The checked project's run of `ranked`, by `listen-fire run` with `more`, and the value it returned. */
+function ranked(dir: string, ...more: string[]): Record<string, unknown> {
   const checked = lf(dir, 'check');
-  assert.notEqual(checked.code, 0, checked.out);
-  const refused = checked.out.match(/error MOV_CALL_NESTED 'score\(…\)' is not run inside a walk's WHERE or ORDER BY.* Call it in the walk's block instead/g) ?? [];
-  assert.equal(refused.length, 2, checked.out);
-  assert.match(checked.out, / 2 error\(s\)/);
+  assert.equal(checked.code, 0, checked.out);
+  assert.match(checked.out, / 0 error\(s\)/);
+  const ran = lf(dir, 'run', 'ranked', ...more);
+  assert.equal(ran.code, 0, ran.out);
+  const shown = lf(dir, 'runs', 'show', runId(ran.out), '--json');
+  assert.equal(shown.code, 0, shown.out);
+  const run = (JSON.parse(shown.out) as { run: { status: string; returned: { value: Record<string, unknown> } } }).run;
+  assert.equal(run.status, 'completed', shown.out);
+  return run.returned.value;
+}
 
-  const after = dealsProject(`${HEADER}${SCORE}function ranked(run: <manual-[:Invocations]->>) {
-  scored = crm-[d:Deals ORDER BY d.Name]-> {
-    return { r: d.Name, s: score(d) }
-  }
-  return { ordered: map(Number.sort(scored, (x) => x.s, { order: "desc" }), (x) => x.r), kept: map(filter(scored, (x) => x.s > 110), (x) => x.r) }
+/** A project whose `ranked` returns `answer` after `body`, `functions` declared before it. */
+function rankedProject(functions: string, body: string, answer: string): string {
+  return dealsProject(`${HEADER}${SCORE}${functions}function ranked(run: <manual-[:Invocations]->>) {
+${body}
+  return ${answer}
 }
 
 listen to manual-[:Invocations]-> fire ranked
 `);
-  const clean = lf(after, 'check');
-  assert.equal(clean.code, 0, clean.out);
-  const ran = lf(after, 'run', 'ranked');
-  assert.equal(ran.code, 0, ran.out);
-  const shown = lf(after, 'runs', 'show', runId(ran.out), '--json');
-  const run = (JSON.parse(shown.out) as { run: { status: string; returned: { value: Record<string, string[]> } } }).run;
-  assert.equal(run.status, 'completed', shown.out);
-  assert.deepEqual(run.returned.value, { ordered: ['beta', 'gamma', 'alpha', 'delta'], kept: ['beta', 'gamma'] });
+}
+
+const ORDERED = `  ordered = crm-[d:Deals ORDER BY ranking(d) DESC]-> {
+    return d.Name
+  }`;
+
+test("a walk's ORDER BY takes a function that reads a related record, and one that calls another function", () => {
+  const lead = `function lead(d: <crm-[:Deals]->>) {
+  peers = d-[p:Peers]-> {
+    return p.Amount
+  }
+  return Number.sum(peers)
+}
+
+`;
+  // Each deal's peer is the next deal: alpha 40, beta 60, gamma 10, delta 100.
+  assert.deepEqual(ranked(rankedProject(`${lead}function ranking(d: <crm-[:Deals]->>) {\n  return lead(d)\n}\n\n`, ORDERED, 'ordered')), ['delta', 'beta', 'alpha', 'gamma']);
+  // The score plus the peer's amount: alpha 140, beta 260, gamma 130, delta 190.
+  assert.deepEqual(ranked(rankedProject(`${lead}function ranking(d: <crm-[:Deals]->>) {\n  return score(d) + lead(d)\n}\n\n`, ORDERED, 'ordered')), ['beta', 'delta', 'alpha', 'gamma']);
 });
 
-// What the language's owner ruled (a function of the record is taken there,
-// run by the engine once per record) waits on the engine: a function's body
-// run inside a walk can be cancelled or suspended, and a walk's reading can
-// today only fail.
-test("a walk is ordered and filtered by the program's own function of the record, as sorting and filtering after the walk answers", { todo: 'the engine cannot run a function inside a walk yet' }, () => {
+test("a walk's ORDER BY that draws at random orders the same under the same seed", () => {
+  const dir = rankedProject(`function ranking(d: <crm-[:Deals]->>) {\n  return Number.random(1000000)\n}\n\n`, ORDERED, 'ordered');
+  const first = ranked(dir, '--seed', '7');
+  assert.deepEqual([...(first as unknown as string[])].sort(), ['alpha', 'beta', 'delta', 'gamma']);
+  assert.deepEqual(ranked(dir, '--seed', '7'), first);
+});
+
+test('a LIMIT after an ORDER BY the engine computes keeps the top of all the records', () => {
+  const dir = rankedProject('', `  top = crm-[d:Deals ORDER BY score(d) DESC LIMIT 3]-> {
+    return d.Name
+  }`, 'top');
+  assert.deepEqual(ranked(dir), ['beta', 'gamma', 'alpha']);
+});
+
+test('a fold, an EXISTS and a walk bound to a name take the call in their WHERE', () => {
+  const dir = rankedProject('', `  n = count(crm-[d:Deals WHERE score(d) > 110]->)
+  some = exists(crm-[d:Deals WHERE score(d) > 150]->)
+  none = exists(crm-[d:Deals WHERE score(d) > 500]->)
+  big = crm-[d:Deals WHERE score(d) > 110 ORDER BY d.Name]->`, '{ n: n, some: some, none: none, big: map(big, (x) => x.Name) }');
+  assert.deepEqual(ranked(dir), { n: 2, some: true, none: false, big: ['beta', 'gamma'] });
+});
+
+/** The one error a check of `ranked` ordering by `ranking`, declared as `functions`, finds. */
+function refusal(functions: string): string {
+  const dir = rankedProject(functions, ORDERED, 'ordered');
+  const checked = lf(dir, 'check');
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.match(checked.out, / 1 error\(s\)/);
+  const found = /error MOV_CALL_NESTED (.*)/.exec(checked.out)?.[1];
+  assert.ok(found !== undefined, checked.out);
+  assert.match(found, /Call it in the walk's block instead, returning each record with its answer .* and sort or filter that list after the walk/);
+  return found;
+}
+
+test("a function that writes, links or starts a run is refused in a walk's ORDER BY, saying which, as one error", () => {
+  assert.match(refusal(`function ranking(d: <crm-[:Deals]->>) {\n  write crm-[:Deals]-> { Stage: "Seen" }\n  return d.Amount\n}\n\n`), /^'ranking\(…\)' writes to crm, and a walk's WHERE and ORDER BY are read once per record, so only a function that changes nothing is taken there\./);
+  assert.match(refusal(`function ranking(d: <crm-[:Deals]->>) {\n  link d -[:Peers]-> d\n  return d.Amount\n}\n\n`), /^'ranking\(…\)' links records on crm, and a walk's WHERE/);
+  assert.match(refusal(`function noted(n: <number>) {\n  return n\n}\n\nfunction ranking(d: <crm-[:Deals]->>) {\n  fire noted(d.Amount)\n  return d.Amount\n}\n\n`), /^'ranking\(…\)' starts 'noted' as a run of its own, and a walk's WHERE/);
+});
+
+test("a walk is ordered and filtered by the program's own function of the record, as sorting and filtering after the walk answers", () => {
   const dir = dealsProject(`${HEADER}${SCORE}function ranked(run: <manual-[:Invocations]->>) {
   ordered = crm-[d:Deals ORDER BY score(d) DESC]-> {
     return d.Name
