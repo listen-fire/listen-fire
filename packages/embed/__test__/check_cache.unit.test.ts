@@ -245,6 +245,25 @@ describe('the check cache of the embedded host', () => {
     expect(back.describes).toBeGreaterThan(0);
   });
 
+  it('runs started together after the run limit ask the system once', async () => {
+    const { host, system, later } = await setup();
+    await host.save('acme', { name: 'a', source: writer('Tag') });
+    later(3_601);
+    system.slowMs = 20;
+    const together = await counted(system, () => Promise.all([runOk(host, 'a'), runOk(host, 'a'), runOk(host, 'a')]));
+    expect(together.result).toEqual([true, true, true]);
+    expect(together.describes).toBe(1);
+  });
+
+  it('two saves at once ask the system once', async () => {
+    const { host, system, later } = await setup();
+    later(6);
+    system.slowMs = 20;
+    const both = await counted(system, () => Promise.all([host.save('acme', { name: 'a', source: writer('Tag') }), host.save('acme', { name: 'b', source: writer('Tag') })]));
+    expect(both.result.map(({ saved }) => saved)).toEqual([true, true]);
+    expect(both.describes).toBe(1);
+  });
+
   it('a save always describes, and two saves inside the short limit describe once', async () => {
     const { host, system, later } = await setup();
     later(6);

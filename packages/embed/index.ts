@@ -1054,26 +1054,46 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   /** Whether `read` asks for the description of `tenant`'s connection `name` by age. */
   const asksAbout = (read: CatalogRead, name: string): boolean => read.uses === undefined || read.uses.has(name);
 
+  type Description = Awaited<ReturnType<typeof introspectAdapter>>['schema'];
+  type Described = { ok: true; schema: Description } | { ok: false; error: unknown };
+  /** A describe under way, by connection key: everyone who asks while it is shares it, whatever they ask for. */
+  const describing = new Map<string, Promise<Described>>();
+  const describeShared = (tenant: string, connection: StoredConnection, { module, instance }: Loaded): Promise<Described> => {
+    const key = connectionKey(tenant, connection.name);
+    const going = describing.get(key);
+    if (going !== undefined) return going;
+    const started = (async (): Promise<Described> => {
+      try {
+        const { schema } = await introspectAdapter(instance.adapter, module.manifest);
+        described.set(key, { tenant, name: connection.name, schema, fetchedAtMs: now().getTime() });
+        describedVersion += 1;
+        return { ok: true, schema };
+      } catch (error) {
+        return { ok: false, error };
+      } finally {
+        describing.delete(key);
+      }
+    })();
+    describing.set(key, started);
+    return started;
+  };
+
   /** `connection`'s description, described again first when the one kept is
    *  older than `read` allows; one `read` does not ask about stays as it is,
    *  however old. A describe that fails keeps the one the host has: the
    *  caller goes on with it, and the next asks again. */
   const describedOf = async (tenant: string, connection: StoredConnection, read: CatalogRead) => {
-    const { module, instance } = await load(tenant, connection);
+    const loaded = await load(tenant, connection);
+    const { module } = loaded;
     const key = connectionKey(tenant, connection.name);
     const kept = described.get(key);
     const asked = asksAbout(read, connection.name);
     if (kept !== undefined && (!asked || (read.again !== true && now().getTime() - kept.fetchedAtMs <= describedWithinMs(read.purpose)))) return { module, schema: kept.schema };
-    try {
-      const { schema } = await introspectAdapter(instance.adapter, module.manifest);
-      described.set(key, { tenant, name: connection.name, schema, fetchedAtMs: now().getTime() });
-      describedVersion += 1;
-      return { module, schema };
-    } catch (error) {
-      if (kept === undefined) throw error;
-      log.warn(`${shown(tenant)}'s connection "${shown(connection.name)}" could not be described again (${error instanceof Error ? error.message : String(error)}): its last description stands, and the next use tries again`);
-      return { module, schema: kept.schema };
-    }
+    const answer = await describeShared(tenant, connection, loaded);
+    if (answer.ok) return { module, schema: answer.schema };
+    if (kept === undefined) throw answer.error;
+    log.warn(`${shown(tenant)}'s connection "${shown(connection.name)}" could not be described again (${answer.error instanceof Error ? answer.error.message : String(answer.error)}): its last description stands, and the next use tries again`);
+    return { module, schema: kept.schema };
   };
 
   const catalogOf = async (tenant: string, read: CatalogRead): Promise<CatalogSnapshot> => {
