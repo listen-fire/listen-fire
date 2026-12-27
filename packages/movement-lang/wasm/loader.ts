@@ -71,6 +71,7 @@ type WasmFunction = ParserFunction | LoweringFunction | CatalogFunction;
 type CheckerFunction =
   | 'check_program'
   | 'check_answer'
+  | 'check_cache_entry'
   | 'check_compatible'
   | 'standard_library'
   | 'language_version'
@@ -262,6 +263,18 @@ export function callCheckAnswer(source: string, snapshotJson: string, options: C
  */
 export function callCheckCompatible(requestJson: string): { ok: boolean; json: unknown } {
   return callChecker('check_compatible', [requestJson], []);
+}
+
+/**
+ * The entry a run of the request's text would hand back for its host's check
+ * cache (crates/movement-engine/src/run.rs `check_cache_entry`): the request
+ * as JSON (`{source, languageVersion, catalog, snapshotModels?}`), and the
+ * reply — `{freshCheck}`, `{refused: true}`, or `{error}`.
+ *
+ * @internal Used by the cache's wrapper (checker/rust_checker.ts).
+ */
+export function callCheckCacheEntry(requestJson: string): { ok: boolean; json: unknown } {
+  return callChecker('check_cache_entry', [requestJson], []);
 }
 
 /**
@@ -716,6 +729,7 @@ function readExports(raw: Record<string, unknown>): ParserExports {
   for (const fn of [
     'check_program',
     'check_answer',
+    'check_cache_entry',
     'check_compatible',
     'standard_library',
     'language_version',

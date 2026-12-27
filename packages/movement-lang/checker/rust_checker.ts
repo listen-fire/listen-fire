@@ -8,7 +8,7 @@
 // It loads with the engine artifact, which a browser never downloads: the
 // editor's live diagnostics stay on the TypeScript checker.
 
-import { callCheckAnswer, callCheckCompatible, callCheckProgram, callLanguageStanding, callLanguageVersion, type CheckCallOptions } from '../wasm/loader';
+import { callCheckAnswer, callCheckCacheEntry, callCheckCompatible, callCheckProgram, callLanguageStanding, callLanguageVersion, type CheckCallOptions } from '../wasm/loader';
 import type { Loc, Span } from '../parser/ast';
 import { languageVersionDiagnostic, type LanguageVersion, type LanguageVersionStanding } from '../language_version';
 import type { CatalogSnapshot } from '../service/snapshot';
@@ -266,6 +266,12 @@ export function checkAnswerInRust(source: string, snapshot: CatalogSnapshot, opt
   const reply = callCheckAnswer(source, JSON.stringify(snapshot), callOptions(options));
   const json: unknown = reply.json;
   if (!reply.ok) throw RustCheckRefused.of(json);
+  return checkAnswerOf(json);
+}
+
+/** A check's answer as the checker writes it (`checkAnswerInRust`'s reply,
+ *  or a check cache entry's `answer`), read. */
+export function checkAnswerOf(json: unknown): CheckAnswer {
   if (!isRecord(json) || !Array.isArray(json.diagnostics) || !Array.isArray(json.stamps)) {
     throw new Error(`the Rust checker answered no check: ${JSON.stringify(json)?.slice(0, 200)}`);
   }
@@ -277,6 +283,50 @@ export function checkAnswerInRust(source: string, snapshot: CatalogSnapshot, opt
     ...(Array.isArray(json.walks) ? { walks: json.walks } : {}),
     ...(json.functions !== undefined ? { functions: functionListOf(json.functions) } : {}),
   };
+}
+
+/** One entry of a host's check cache (docs/contracts/host-families.md, "The
+ *  check cache"), as the engine handed it: the host keeps it whole, hands it
+ *  back to a later run of the same text, and reads none of it. */
+export interface CheckCacheEntry {
+  key: string;
+  zones: string[];
+  answer: Record<string, unknown>;
+}
+
+/** Whether `value` has the shape of a check cache entry (a host reads one
+ *  back from a store or from an engine's answer). */
+export function isCheckCacheEntry(value: unknown): value is CheckCacheEntry {
+  return (
+    isRecord(value) &&
+    typeof value.key === 'string' &&
+    Array.isArray(value.zones) &&
+    value.zones.every((zone) => typeof zone === 'string') &&
+    isRecord(value.answer)
+  );
+}
+
+/** The entry a run of `source` on `snapshot` would hand back for its host's
+ *  check cache, made by the check that run makes, without running anything:
+ *  undefined when that check refuses the text (the host's own check says
+ *  why). */
+export function checkCacheEntryInRust(
+  source: string,
+  snapshot: CatalogSnapshot,
+  options: { languageVersion: string; snapshotModels?: readonly string[] | null },
+): CheckCacheEntry | undefined {
+  const request = {
+    source,
+    languageVersion: options.languageVersion,
+    catalog: snapshot,
+    ...(options.snapshotModels !== undefined ? { snapshotModels: options.snapshotModels } : {}),
+  };
+  const reply = callCheckCacheEntry(JSON.stringify(request));
+  const json: unknown = reply.json;
+  if (!reply.ok) throw RustCheckRefused.of(json);
+  if (isRecord(json) && json.refused === true) return undefined;
+  if (isRecord(json) && isCheckCacheEntry(json.freshCheck)) return json.freshCheck;
+  throw new Error(`the engine answered no check cache entry: ${JSON.stringify(json)?.slice(0, 200)}`);
 }
 
 function functionListOf(value: unknown): FunctionFacts[] {
