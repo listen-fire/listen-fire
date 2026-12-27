@@ -242,6 +242,46 @@ fn a_check_that_read_every_system_keys_them_all() {
     assert!(reads.every, "work that reads every description says so");
 }
 
+/// Reads the date in a time zone, so its check asks the zone database.
+const READS_A_ZONE: &str = "function Go() {\n  today = Date.today(\"Europe/London\")\n  return 1\n}\n";
+
+/// The zone database of a runtime that knows no zone.
+struct NoZones;
+
+impl movement_checker::host::ZoneLookup for NoZones {
+    fn is_zone(&self, _zone: &str) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_zone_whose_standing_changed_misses_the_key() {
+    let mut first = input(catalog(), Some(json!({})));
+    first["source"] = json!(READS_A_ZONE);
+    let (done, _) = drive(&first);
+    assert_eq!(done["check"], json!("whole"), "{done}");
+    let fresh = done["freshCheck"].clone();
+    assert_eq!(fresh["zones"], json!(["Europe/London"]), "the check asked the zone: {fresh}");
+    let own = movement_parser::version::LANGUAGE_VERSION;
+    let checked = movement_parser::catalog::types::CatalogSnapshot::load(&catalog().to_string()).unwrap();
+    let base = KeyBase::new(ENGINE_BUILD, READS_A_ZONE, own, &catalog().to_string(), &checked);
+    let kept: crate::check_cache::KeptCheck = serde_json::from_value(fresh.clone()).unwrap();
+    // Known when the entry was made, unknown now: a miss.
+    assert!(base.matches(&kept, &crate::env_services::EnvZones));
+    assert!(!base.matches(&kept, &NoZones));
+    // Unknown when the entry was made, known now: the stretch checks afresh.
+    let mut then_unknown = fresh.clone();
+    then_unknown["key"] = json!(base.key(Some(&[]), &[("Europe/London".to_string(), false)].into_iter().collect()));
+    let mut again = first.clone();
+    again["checkCache"] = json!({ "kept": then_unknown });
+    let (checked_again, _) = drive(&again);
+    assert_eq!(checked_again["check"], json!("whole"), "{checked_again}");
+    assert_eq!(checked_again["freshCheck"]["key"], fresh["key"]);
+    // The zone's standing as it was: the kept answer serves.
+    again["checkCache"] = json!({ "kept": fresh });
+    assert_eq!(drive(&again).0["check"], json!("cached"));
+}
+
 #[test]
 fn a_field_the_program_reads_gone_from_the_catalog_is_refused_as_today() {
     let (_, fresh, _) = first_run();
