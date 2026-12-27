@@ -96,3 +96,19 @@ fn a_text_written_to_a_number_field_is_refused() {
 fn each_written_to_its_own_type_checks_clean() {
     assert_eq!(codes(&errors_of("  write crm-[:Deals]-> { Stage: \"3\", Amount: 3 }")), Vec::<&str>::new());
 }
+
+/// One mistake, one diagnostic: a `+` on text is refused by the arithmetic
+/// rule, and the number it would have made is no value to judge against the
+/// field, so the write adds no second error with the wrong advice.
+#[test]
+fn a_write_whose_value_was_already_refused_draws_no_second_error() {
+    for body in [
+        "  crm-[d:Deals ORDER BY d.Name]-> {\n    write crm-[:Deals]-> { Stage: d.Name + \"!\" }\n  }",
+        "  crm-[d:Deals ORDER BY d.Name]-> {\n    write crm-[:Deals]-> { Stage: \"x\" + d.Amount }\n  }",
+        "  crm-[d:Deals ORDER BY d.Name]-> {\n    write crm-[:Deals]-> { Stage: (d.Name + \"!\") + 1 }\n  }",
+        "  crm-[d:Deals ORDER BY d.Name]-> {\n    write crm-[:Deals]-> { Stage: -d.Name }\n  }",
+    ] {
+        let found = errors_of(body);
+        assert_eq!(codes(&found), ["MOV_ARITH_NON_NUMERIC"], "{body}\n{found:#?}");
+    }
+}
