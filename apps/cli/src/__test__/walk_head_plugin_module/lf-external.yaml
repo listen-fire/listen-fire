@@ -1,0 +1,5 @@
+# A plugin module made for the walk_head_calls test: it charges a dollar for
+# each call and records the name it is called with in `asked.jsonl`.
+name: counter
+kind: plugin
+module: ./counter.ts
