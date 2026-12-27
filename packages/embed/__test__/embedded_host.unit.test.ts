@@ -8,7 +8,11 @@ import type { Adapter } from 'movement-engine/public/adapter';
 import { BASE_RUNTIME_CAPABILITIES, type Arrival } from 'engine-contracts';
 import { defineModule, type AdapterModuleMethods, type ModuleContext } from 'module-kit';
 
-import { createEmbeddedHost, memoryEmbeddedHostStore } from '..';
+import { appendingInto } from 'movement-engine/public/host';
+import type { MovementTraceEntry } from 'movement-engine/public/trace';
+import { useEngineBuild } from '@listen-fire/movement-lang';
+
+import { createEmbeddedHost, memoryEmbeddedHostStore, type EmbeddedHostOptions } from '..';
 
 interface Written {
   tenant: string;
@@ -23,7 +27,7 @@ interface Written {
 function notesModule(
   written: Written[],
   schemas: Map<string, string[]>,
-  options: { updated?: Array<{ externalId: string; Title: string }>; keying?: () => Promise<void> } = {},
+  options: { updated?: Array<{ externalId: string; Title: string }>; keying?: () => Promise<void>; warnings?: string[] } = {},
 ) {
   const updated = options.updated ?? [];
   const create = (ctx: ModuleContext): AdapterModuleMethods => {
@@ -60,7 +64,7 @@ function notesModule(
       createRecord: async ({ recordType, fields }) => {
         const book = (await ctx.credential.fields()).book ?? '';
         written.push({ tenant, book, Title: String(fields.Title) });
-        return { adapterType: 'notes', externalId: `note-${written.length}`, recordType, data: { ...fields } };
+        return { adapterType: 'notes', externalId: `note-${written.length}`, recordType, data: { ...fields }, ...(options.warnings === undefined ? {} : { warnings: options.warnings }) };
       },
       updateRecord: async ({ externalId, recordType, fields }) => {
         updated.push({ externalId, Title: String(fields.Title) });
@@ -140,11 +144,11 @@ function firstDraw(seed: number, max: number): number {
  *  (apps/cli/src/__test__/random_builtins.test.ts). */
 const ROLLED: Record<number, number> = { 42: 236571, 7: 199351 };
 
-function setup(options: { now?: () => Date } = {}) {
+function setup({ warnings, ...options }: Pick<EmbeddedHostOptions, 'now' | 'engineBuild' | 'engine'> & { warnings?: string[] } = {}) {
   const written: Written[] = [];
   const updated: Array<{ externalId: string; Title: string }> = [];
   const schemas = new Map<string, string[]>();
-  const notes = notesModule(written, schemas, { updated });
+  const notes = notesModule(written, schemas, { updated, ...(warnings === undefined ? {} : { warnings }) });
   const host = createEmbeddedHost({ modules: [notes], ...options, moduleHost: () => ({ validateResults: true }) });
   return { host, notes, written, updated, schemas };
 }
@@ -351,6 +355,44 @@ listen to book-[:Note]-> fire listed
     const [fired] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] })).runs;
     expect(fired?.outcome).toMatchObject({ ok: true });
     expect(written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '0a 1b 2c' }]);
+  });
+
+  describe('engineBuild', () => {
+    afterAll(() => {
+      useEngineBuild('speed');
+    });
+
+    /** One run of a program that computes before it writes, with the trace it left. */
+    async function runOn(engineBuild: 'speed' | 'small') {
+      const trace: MovementTraceEntry[] = [];
+      const { host, notes, written } = setup({ engineBuild, engine: { trace: appendingInto(trace) }, warnings: ['the title was shortened'] });
+      await host.connect('acme', { name: 'north', module: notes, credential: { book: 'acme-north' } });
+      const source = `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function listed(note: <book-[:Note]->>) {
+  numbered = List.indexMap(["a", "b", "c"], (x, i) => "\${i}\${x}")
+  write book-[:Note]-> { Title: Text.join(numbered, " ") }
+}
+
+listen to book-[:Note]-> fire listed
+`;
+      expect(await host.save('acme', { name: 'listed', source })).toEqual({ saved: true, listens: 1 });
+      const [fired] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('one')] })).runs;
+      return { outcome: fired?.outcome, written, trace };
+    }
+
+    it('runs a program on the size build with the same result and the same trace as on the default', async () => {
+      const speed = await runOn('speed');
+      const small = await runOn('small');
+      expect(small.outcome).toMatchObject({ ok: true });
+      expect(small.written).toEqual([{ tenant: 'acme', book: 'acme-north', Title: '0a 1b 2c' }]);
+      expect(small.written).toEqual(speed.written);
+      expect(small.trace.length).toBeGreaterThan(0);
+      expect(small.trace).toEqual(speed.trace);
+    });
   });
 
   it('parks a run that sleeps, and the tick past its wake steps it on to its write', async () => {

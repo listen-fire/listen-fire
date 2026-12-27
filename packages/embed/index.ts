@@ -142,6 +142,7 @@ import { MANUAL, MANUAL_MANIFEST, invocationOf, manualAdapter } from './manual';
 import { SYSTEM_ADAPTER_TYPE, SYSTEM_MANIFEST, systemAdapter } from './system';
 import { shown } from './installed_lock';
 import { addressIn, lentAddress } from 'module-kit/lent_address';
+import { useEngineBuild, type EngineBuild } from '@listen-fire/movement-lang';
 
 type CatalogSnapshot = RunInput['catalog'];
 
@@ -313,6 +314,14 @@ export interface EmbeddedHostOptions {
   store?: EmbeddedHostStore;
   /** Where each connection's credential is kept. Default: in memory. */
   secrets?: ConnectableSecrets;
+  /** Which build of the engine file this process runs. `'speed'` (the
+   *  default, and what loads with no option) is the file built for run
+   *  speed; `'small'` is the same engine built for a download about 40% smaller
+   *  (gzipped), that runs a program about 1.4 times slower. Both give the same
+   *  results and traces. The choice is the process's, not this host's: the
+   *  engine is loaded once per process, so every host in it, and the checker,
+   *  use the build named last. Read in Node only. */
+  engineBuild?: EngineBuild;
   /** The engine's other slots: models, files, write locks, a trace. */
   engine?: Omit<InProcessHostOptions, 'adapters' | 'credentials' | 'park' | 'clock'>;
   limits?: EmbeddedRunLimits;
@@ -618,6 +627,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   // Read only by a run that asks for what its function returned: a setting of
   // nonsense refuses the host here, not that run.
   assertMaxReturnedDepthConfigured();
+  if (options.engineBuild !== undefined) useEngineBuild(options.engineBuild);
   if (options.fileLimits !== undefined) checkFileLimits(options.fileLimits);
   const keptChecks = new KeptChecks({ limit: options.checksKept ?? CHECKS_KEPT });
   const now = options.now ?? (() => new Date());

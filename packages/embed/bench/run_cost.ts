@@ -26,12 +26,18 @@
 //
 //   pnpm --filter @listen-fire/embed bench [--only run|wake|map|nested|collection]
 //     [--runs 20] [--repeats 5] [--members 24,48,96] [--records 400]
+//     [--engine-build speed|small]
+//
+// `--engine-build small` runs everything on the size build of the engine file,
+// through the host's `engineBuild` option.
 
 import type { Adapter } from 'movement-engine/public/adapter';
 import { BASE_RUNTIME_CAPABILITIES, makeStablePosition } from 'engine-contracts';
 import { defineModule, type AdapterModuleMethods, type ModuleContext } from 'module-kit';
 
-import { createEmbeddedHost, type EmbeddedHost } from '..';
+import { createEmbeddedHost, type EmbeddedHost, type EmbeddedHostOptions } from '..';
+
+let engineBuild: EmbeddedHostOptions['engineBuild'];
 
 const TENANT = 'bench';
 
@@ -376,7 +382,7 @@ async function hostWith(
 ): Promise<EmbeddedHost> {
   const { cancel } = options;
   const notes = options.module ?? notesModule([]);
-  const host = createEmbeddedHost({ modules: [notes], ...(cancel !== undefined ? { engine: { control: { cancel } } } : {}) });
+  const host = createEmbeddedHost({ modules: [notes], engineBuild, ...(cancel !== undefined ? { engine: { control: { cancel } } } : {}) });
   await host.connect(TENANT, { name: 'north', module: notes, credential: { book: 'bench' } });
   const saved = await host.save(TENANT, { name, source });
   if (!('saved' in saved) || saved.saved !== true) throw new Error(`${name} did not save: ${JSON.stringify(saved)}`);
@@ -477,8 +483,13 @@ function readOptions(argv: string[]) {
   if (only !== undefined && only !== 'run' && only !== 'wake' && only !== 'map' && only !== 'nested' && only !== 'collection') {
     throw new Error(`--only takes run, wake, map, nested or collection, not ${only}`);
   }
+  const build = value('--engine-build');
+  if (build !== undefined && build !== 'speed' && build !== 'small') {
+    throw new Error(`--engine-build takes speed or small, not ${build}`);
+  }
   return {
     only,
+    build,
     runs: Number(value('--runs') ?? 20),
     repeats: Number(value('--repeats') ?? 5),
     members: (value('--members') ?? '24').split(',').map(Number),
@@ -488,6 +499,8 @@ function readOptions(argv: string[]) {
 
 async function main(): Promise<void> {
   const options = readOptions(process.argv.slice(2));
+  engineBuild = options.build;
+  console.log(`engine build: ${engineBuild ?? 'speed (the default)'}`);
   const wanted = (name: string) => options.only === undefined || options.only === name;
   if (wanted('run')) await benchRun(options.runs);
   if (wanted('wake')) await benchWake(options.runs);
