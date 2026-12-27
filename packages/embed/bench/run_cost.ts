@@ -14,11 +14,19 @@
 //     run, so its runs are asked); then the same with a cancel gate of the
 //     embedder's own beside the host's, with how many times it is asked per run.
 //
-//   pnpm --filter @listen-fire/embed bench [--only run|map] [--runs 20]
-//     [--repeats 5] [--members 24,48,96]
+//  3. `nested`: `filter` and `map` nested over a list of 20 parents of 24
+//     members each, a few expressions in the innermost body (the shape of
+//     reading every engine's 24 routes each minute); the time per run and
+//     per call of a function handed to `filter` or `map`.
+//  4. `collection`: a run that reads a whole collection of a faked CRM
+//     (`--records` deals, default 400) and folds it; the time per run and per
+//     call.
+//
+//   pnpm --filter @listen-fire/embed bench [--only run|map|nested|collection]
+//     [--runs 20] [--repeats 5] [--members 24,48,96] [--records 400]
 
 import type { Adapter } from 'movement-engine/public/adapter';
-import { BASE_RUNTIME_CAPABILITIES } from 'engine-contracts';
+import { BASE_RUNTIME_CAPABILITIES, makeStablePosition } from 'engine-contracts';
 import { defineModule, type AdapterModuleMethods, type ModuleContext } from 'module-kit';
 
 import { createEmbeddedHost, type EmbeddedHost } from '..';
@@ -222,6 +230,121 @@ listen to manual-[:Invocations]-> fire grid
 `;
 }
 
+const PARENTS = 20;
+const ROUTES = 24;
+
+/** The member at `route` of parent `parent`: fixed, so every run reads the same list. */
+function routeValue(parent: number, route: number): number {
+  return (parent * 5 + route * 3) % 97;
+}
+
+/** Whether the innermost `filter` keeps a member: the program's `r % 7 != 0`. */
+function kept(value: number): boolean {
+  return value % 7 !== 0;
+}
+
+/** `filter` and `map` nested over `PARENTS` parents of `ROUTES` members each. */
+export function nestedFilterMapProgram(): string {
+  const parents = Array.from({ length: PARENTS }, (_, p) => {
+    const routes = Array.from({ length: ROUTES }, (_, r) => routeValue(p, r));
+    return `{ Name: "Tracker ${p + 1}", Value: [${routes.join(', ')}] }`;
+  });
+  return `function sweep(run: <manual-[:Invocations]->>) {
+  ops = [${parents.join(',\n    ')}]
+  scored = map(filter(ops, (p) => count(p.Value) > 0), (p) => map(filter(p.Value, (r) => r % 7 != 0), (r) => {
+    lift = r * 3 + 1
+    band = lift > 40 ? lift - 40 : lift
+    return band + count(p.Value)
+  }))
+  return count(scored) * count(ops)
+}
+
+listen to manual-[:Invocations]-> fire sweep
+`;
+}
+
+/** Calls of a function handed to `filter` or `map`, by the program above. */
+function nestedFilterMapCalls(): number {
+  let calls = PARENTS * 2;
+  for (let p = 0; p < PARENTS; p += 1) {
+    const routes = Array.from({ length: ROUTES }, (_, r) => routeValue(p, r));
+    calls += routes.length + routes.filter(kept).length;
+  }
+  return calls;
+}
+
+/** A CRM faked in process: `Deals`, each with a name, a stage and an amount. */
+function crmModule(records: number) {
+  const stages = ['Open', 'Won', 'Lost', 'Open', 'Open'];
+  const deals = Array.from({ length: records }, (_, i) => ({ Name: `Deal ${i + 1}`, Stage: stages[i % stages.length] ?? 'Open', Amount: ((i * 37) % 1000) + 10 }));
+  const fields = [
+    ...['Name', 'Stage'].map((name) => ({ fieldId: name, displayName: name, kind: 'string' as const, writable: false, required: false })),
+    { fieldId: 'Amount', displayName: 'Amount', kind: 'number' as const, writable: false, required: false },
+  ];
+  const create = (_ctx: ModuleContext): AdapterModuleMethods => {
+    const adapter: Adapter = {
+      adapterType: 'crm',
+      supportedTriggers: ['webhook'],
+      runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
+      listEntryPoints: async () => [{ typeId: 'Deals', displayName: 'Deals', readable: true, writable: false }],
+      describe: async (typeId) => (typeId === 'Deals' ? { typeId, displayName: 'Deals', fields, references: [] } : null),
+      resolveEntity: async () => ({ candidates: [] }),
+      getFieldValue: async ({ position, fieldId }) => {
+        const data = position.identity.kind === 'stable' ? position.identity.data : undefined;
+        return data !== null && typeof data === 'object' ? (Reflect.get(data, fieldId) ?? null) : null;
+      },
+      getRelated: async ({ fieldId, direction }) => {
+        if (direction !== 'outgoing' || fieldId !== 'Deals') return [];
+        return deals.map((deal, i) => ({ position: makeStablePosition({ adapterType: 'crm', recordType: 'Deals', recordId: `deal-${i + 1}`, data: { ...deal } }) }));
+      },
+      createRecord: async () => {
+        throw new Error('not used');
+      },
+      updateRecord: async () => {
+        throw new Error('not used');
+      },
+      deleteRecord: async () => {
+        throw new Error('not used');
+      },
+    };
+    return adapter;
+  };
+  return {
+    module: defineModule({
+      kind: 'adapter',
+      name: '@bench/crm',
+      manifest: {
+        adapterType: 'crm',
+        displayName: 'CRM',
+        description: 'A CRM, faked.',
+        supportedTriggers: ['webhook'],
+        methods: ['listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated'],
+        declaredCredentials: ['crm'],
+        introspectedSchema: true,
+      },
+      credentials: [{ name: 'crm', kind: 'static', fields: [{ name: 'book' }] }],
+      create,
+    }),
+    deals,
+  };
+}
+
+/** Walks every deal, keeps those not lost, and folds their amounts. */
+const COLLECTION_PROGRAM = `import { crm } from adapters
+import { north } from credentials
+
+book = connect crm using north
+
+function fold(run: <manual-[:Invocations]->>) {
+  deals = book-[:Deals]->
+  live = filter(deals, (d) => d.Stage != "Lost")
+  values = map(live, (d) => d.Amount * 2 + Text.length(d.Name))
+  return Number.sum(values)
+}
+
+listen to manual-[:Invocations]-> fire fold
+`;
+
 function median(values: number[]): number {
   const sorted = [...values].sort((x, y) => x - y);
   const middle = Math.floor(sorted.length / 2);
@@ -244,8 +367,13 @@ function countingGate() {
   return { gate, cancel };
 }
 
-async function hostWith(name: string, source: string, cancel?: ReturnType<typeof countingGate>['cancel']): Promise<EmbeddedHost> {
-  const notes = notesModule([]);
+async function hostWith(
+  name: string,
+  source: string,
+  options: { cancel?: ReturnType<typeof countingGate>['cancel']; module?: ReturnType<typeof notesModule> | ReturnType<typeof crmModule>['module'] } = {},
+): Promise<EmbeddedHost> {
+  const { cancel } = options;
+  const notes = options.module ?? notesModule([]);
   const host = createEmbeddedHost({ modules: [notes], ...(cancel !== undefined ? { engine: { control: { cancel } } } : {}) });
   await host.connect(TENANT, { name: 'north', module: notes, credential: { book: 'bench' } });
   const saved = await host.save(TENANT, { name, source });
@@ -281,7 +409,7 @@ async function benchMap(members: number, repeats: number): Promise<void> {
 
   // The same, per call, with the embedder's own gate asked after the host's.
   const { gate, cancel } = countingGate();
-  const cancellable = await hostWith('grid', nestedMapProgram(members), cancel);
+  const cancellable = await hostWith('grid', nestedMapProgram(members), { cancel });
   await runOnce(cancellable, 'grid', 24 * 24 * members);
   const askedPerRun = gate.asked;
   const cancellableTimes: number[] = [];
@@ -293,25 +421,55 @@ async function benchMap(members: number, repeats: number): Promise<void> {
   );
 }
 
+async function benchNested(repeats: number): Promise<void> {
+  const host = await hostWith('sweep', nestedFilterMapProgram());
+  const calls = nestedFilterMapCalls();
+  await runOnce(host, 'sweep', PARENTS * PARENTS);
+  const times: number[] = [];
+  for (let i = 0; i < repeats; i += 1) times.push(await timed(() => runOnce(host, 'sweep')));
+  const run = median(times);
+  console.log(`nested: filter and map over ${PARENTS} parents of ${ROUTES} members, ${calls} calls; median run ${run.toFixed(2)} ms; ${((run * 1000) / calls).toFixed(2)} us per call over ${repeats}`);
+}
+
+async function benchCollection(records: number, repeats: number): Promise<void> {
+  const { module, deals } = crmModule(records);
+  const host = await hostWith('fold', COLLECTION_PROGRAM, { module });
+  const live = deals.filter((deal) => deal.Stage !== 'Lost');
+  const total = live.reduce((sum, deal) => sum + deal.Amount * 2 + deal.Name.length, 0);
+  // Every record is filtered, and each kept one folded.
+  const calls = deals.length + live.length;
+  await runOnce(host, 'fold', total);
+  const times: number[] = [];
+  for (let i = 0; i < repeats; i += 1) times.push(await timed(() => runOnce(host, 'fold')));
+  const run = median(times);
+  console.log(`collection: ${records} records read and folded, ${calls} calls; median run ${run.toFixed(2)} ms; ${((run * 1000) / calls).toFixed(2)} us per call over ${repeats}`);
+}
+
 function readOptions(argv: string[]) {
   const value = (flag: string): string | undefined => {
     const at = argv.indexOf(flag);
     return at === -1 ? undefined : argv[at + 1];
   };
   const only = value('--only');
-  if (only !== undefined && only !== 'run' && only !== 'map') throw new Error(`--only takes run or map, not ${only}`);
+  if (only !== undefined && only !== 'run' && only !== 'map' && only !== 'nested' && only !== 'collection') {
+    throw new Error(`--only takes run, map, nested or collection, not ${only}`);
+  }
   return {
     only,
     runs: Number(value('--runs') ?? 20),
     repeats: Number(value('--repeats') ?? 5),
     members: (value('--members') ?? '24').split(',').map(Number),
+    records: Number(value('--records') ?? 400),
   };
 }
 
 async function main(): Promise<void> {
   const options = readOptions(process.argv.slice(2));
-  if (options.only !== 'map') await benchRun(options.runs);
-  if (options.only !== 'run') for (const members of options.members) await benchMap(members, options.repeats);
+  const wanted = (name: string) => options.only === undefined || options.only === name;
+  if (wanted('run')) await benchRun(options.runs);
+  if (wanted('map')) for (const members of options.members) await benchMap(members, options.repeats);
+  if (wanted('nested')) await benchNested(options.repeats);
+  if (wanted('collection')) await benchCollection(options.records, options.repeats);
 }
 
 main().catch((error: unknown) => {
