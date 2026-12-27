@@ -42,17 +42,19 @@ scripts/build-movement-wasm.sh  # release builds of both artifacts (below), each
 cargo test -p listen-fire-parser   # native unit tests
 ```
 
-Two artifacts are committed in `packages/movement-lang/wasm/`, so the pnpm
+Three artifacts are committed in `packages/movement-lang/wasm/`, so the pnpm
 dev loop needs no Rust:
 
 - `movement_parser.wasm`: this crate alone (the parser, the lowering, the
-  catalog). The browser loads it.
-- `movement.wasm`: crates/movement-engine, which links this crate in. The API
-  loads it, and runs movements on it.
+  catalog), built for size. The browser loads it.
+- `movement.wasm`: crates/movement-engine, which links this crate in, built
+  for speed. The API loads it, and runs movements on it.
+- `movement.small.wasm`: the same engine built for size, which an embedder
+  picks to keep a download small (see crates/movement-engine's README).
 
-CI (`.github/workflows/movement-wasm.yml`) rebuilds both and fails when
-either's bytes differ, so a change to the crate, `Cargo.lock`, the release
-profile or the toolchain ships with rebuilt artifacts.
+CI (`.github/workflows/movement-wasm.yml`) rebuilds all three and fails when
+any one's bytes differ, so a change to the crate, `Cargo.lock`, a profile or
+the toolchain ships with rebuilt artifacts.
 
 The web app copies the parser's artifact into lf-platform's `apps/web/public` (under a
 content-hashed name) when `next.config.ts` loads, so a running `next dev`
@@ -69,7 +71,8 @@ held as values, CHANGELOG). CI measures each committed `.wasm` gzipped (`movemen
 | artifact | who downloads it | warns above | fails above |
 |---|---|---|---|
 | `movement_parser.wasm` | every browser | 400 KB (409,600 bytes) | 600 KB (614,400 bytes) |
-| `movement.wasm` | the API only | 1 MB (1,048,576 bytes) | 1.5 MB (1,572,864 bytes) |
+| `movement.small.wasm` | an embedder that picks it | 2.1 MB (2,202,009 bytes) | 2.25 MB (2,359,296 bytes) |
+| `movement.wasm` | the API only | 3.5 MB (3,670,016 bytes) | 4 MB (4,194,304 bytes) |
 
 Policy: if the parser's budget is approached, the checker port replaces serde
 derives with hand readers, as the lowering already did.

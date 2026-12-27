@@ -85,19 +85,29 @@ the checker. The conformance corpora run on this engine.
 | `file` | a file the engine holds (`Js::File`, never a `Js::Object` with a key): an opaque handle onto a file the HOST keeps — the segment's id for it, its identity `handle`, and its opaque view (`name`, `contentType`, `size`, `handle`: what a read or a print of it gives, on both engines; any other member reads as absent). The host makes every file, where an envelope declares one: a field the catalog types `file` (the engine names the declared type on the read, `filesAt`, and the shim applies `filesAtType`), a plugin output's declared file, `files.render`'s answer, a parked `file` (the shim's `filesInParkState`). The descriptor — source, credential, construction args, store, URL — never reaches the engine. The handle is an OPAQUE identity string: the engine compares and carries it (a FILE resource's `externalId`, a `file` origin's `handle`, the dedupe key) and never parses it. `fileFields` for a park (PLAN-07A Task 4d) |
 | `js`, `js_date`, `js_regex` | the JavaScript semantics the TypeScript leans on, written out (below) |
 
-## Two artifacts
+## Three artifacts
 
-This crate's `.wasm` (`packages/movement-lang/wasm/movement.wasm`) is the
-API's artifact: it links in crates/movement-parser, whose `#[no_mangle]`
-exports (the parses, the lowering, the catalog query, `alloc`, `dealloc`,
-`last_panic`) come through unchanged. The browser never runs a movement, so it
-loads crates/movement-parser's own artifact (`movement_parser.wasm`) and never
-downloads the engine. Both are built by `scripts/build-movement-wasm.sh`,
-compared byte for byte in CI, and budgeted separately (crates/movement-parser's
-README has the budgets). One loader (`packages/movement-lang/wasm/loader.ts`)
-serves both: it compiles an artifact once, the parser keeps one long-lived
-instance of it, and each engine segment gets a fresh one; on the parser's
-artifact the engine segments are absent, and refused by name.
+This crate's `.wasm` is built twice, from the same source:
+
+- `packages/movement-lang/wasm/movement.wasm` is the API's default. It is built
+  for speed (the `wasm-speed` profile in the root `Cargo.toml`, optimisation
+  level 3).
+- `packages/movement-lang/wasm/movement.small.wasm` is built for size (the
+  `release` profile, level "z"). An embedder picks it to keep a download small,
+  and gives up run speed for it (`createEmbeddedHost({ engineBuild: 'small' })`,
+  or `useEngineBuild('small')` from `@listen-fire/movement-lang`).
+
+Both link in crates/movement-parser, whose `#[no_mangle]` exports (the
+parses, the lowering, the catalog query, `alloc`, `dealloc`, `last_panic`) come
+through unchanged. The browser never runs a movement, so it loads
+crates/movement-parser's own artifact (`movement_parser.wasm`, built for size)
+and never downloads the engine. All three are built by
+`scripts/build-movement-wasm.sh`, compared byte for byte in CI, and budgeted
+separately (crates/movement-parser's README has the budgets). One loader
+(`packages/movement-lang/wasm/loader.ts`) serves all of them: it compiles an
+artifact once, the parser keeps one long-lived instance of it, and each engine
+segment gets a fresh one; on the parser's artifact the engine segments are
+absent, and refused by name.
 
 Measured 2026-10-07 (gzip -9):
 

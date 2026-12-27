@@ -51,7 +51,7 @@ The core is at the new version; the plain tags move npm `latest`, make the GitHu
    ```
    On a new compatibility key (a new minor under 0.x), also upgrade the repository's own projects with the new binary: `listen-fire upgrade --dir <folder>` for each committed `lf.yaml` (the examples and `deploy/lf/project`). The sync script's `--check` fails while any still pins an older key.
 4. Update `CHANGELOG.md` (the language's): move Unreleased under the new version's heading with its date, and say which pins the release no longer reads. Commit steps 2 to 4 as `release: <version>`.
-5. Rebuild the committed wasm artifacts and commit them: the crate versions change the build's metadata, so `packages/movement-lang/wasm/*.wasm` no longer reproduce until rebuilt, and CI's byte check (`movement-wasm.yml`) would fail.
+5. Rebuild the committed wasm artifacts and commit them: the crate versions change the build's metadata, so the three files in `packages/movement-lang/wasm/` (`movement.wasm`, the engine built for speed; `movement.small.wasm`, the same engine built for size; `movement_parser.wasm`) no longer reproduce until rebuilt, and CI's byte check (`movement-wasm.yml`) would fail.
    ```sh
    rm -rf target/movement-wasm && scripts/build-movement-wasm.sh
    git add packages/movement-lang/wasm && git commit -m "build(wasm): artifacts rebuilt for <version>"

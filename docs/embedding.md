@@ -396,12 +396,23 @@ A customer's programs are checked and run against their catalog: the record type
 | `secrets` | in memory | Your vault: a `SecretsBackend` (`public/secrets`) with a `put` to store a new credential (section 4). |
 | `engine` | none | AI models (`llm`), files, write locks (`locks`) and a trace (section 4). |
 | `limits` | the engine's defaults | Each run's limits and cost cap (section 5). |
+| `engineBuild` | `'speed'` | `'small'` runs the process on the smaller engine file (below). |
 | `now` | the wall clock | The clock runs read, and that timers fall due by. |
 | `moduleState` | in memory | Where modules that keep state keep it: a store (`get`, `entries`, `write`, `deleteState`, `deleteModule`, each naming the customer) that checks the limits in each write (section 2, Connecting). |
 | `moduleHost` | a log of warnings and errors, no files | What a loaded module gets besides its customer and credential. |
 | `log` | the console's warnings | Where the host says what ran nothing. |
 
 The engine's own log lines go to stderr, never stdout. `routeEngineLogsTo` (`public/log`) sends them to your logger instead.
+
+### The engine file
+
+The engine ships as two WebAssembly files of the same engine in `@listen-fire/movement-lang`. The default, `movement.wasm`, is built for speed. `movement.small.wasm` is built for size: 2.1 MB gzipped against 3.4 MB, and a program takes about 1.4 times as long to run (131 lines: 19.3 ms against 14.4 ms; a call of a function handed to `map`: 5.0 microseconds against 3.0, on the package's benchmark). Both give the same results and the same trace. To run the smaller one, name it when you create the host:
+
+```ts
+const host = createEmbeddedHost({ modules, engineBuild: 'small' });
+```
+
+The choice belongs to the process: the engine loads once, so every host in it runs the build named last. Outside Node, pass the bytes or the URL of `movement.small.wasm` to `initEngine` from `@listen-fire/movement-lang`.
 
 `examples/embed-saas/src/embedding.ts` is this and nothing more: a customer connects its CRM and, if it wants, Slack, and the HTTP routes call `save`, `dispatch` and `tick`.
 

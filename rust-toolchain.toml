@@ -1,6 +1,7 @@
-# Pinned so a rebuild anywhere (CI's hash check included) reproduces both
-# committed artifacts byte for byte: movement.wasm (the engine, the API's)
-# and movement_parser.wasm (the parser, the browser's).
+# Pinned so a rebuild anywhere (CI's hash check included) reproduces every
+# committed artifact byte for byte: movement.wasm (the engine built for speed,
+# the API's), movement.small.wasm (the engine built for size) and
+# movement_parser.wasm (the parser, the browser's).
 [toolchain]
 channel = "1.99.0"
 targets = ["wasm32-unknown-unknown"]
