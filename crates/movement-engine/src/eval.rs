@@ -70,6 +70,10 @@ pub enum EvalError {
     /// The segment met one of its host's limits (crate::limits): never
     /// forgiven, it ends the segment.
     Limit(crate::limits::LimitExceeded),
+    /// A function a walk's WHERE or ORDER BY called would nest deeper than
+    /// the run's call depth: the run's movement, each call it is inside,
+    /// then the refused one.
+    CallDepth { limit: usize, chain: Vec<String> },
 }
 
 impl EvalError {
@@ -190,6 +194,10 @@ pub enum Ask {
     /// A plugin called inside an expression (a pure one, in a wait's WHERE),
     /// by the name the program writes, with its arguments' values in order.
     PluginCall { written: String, args: Vec<Js> },
+    /// A function the program declares, called inside a walk's WHERE or
+    /// ORDER BY: its arguments as written, since a record parameter takes
+    /// the record its argument names rather than a value.
+    Call { written: String, args: Vec<Expression> },
     /// `FILE(content, type)`: the host's rendered artifact (`files.render`).
     RenderFile { content: String, kind: String },
     /// `READ(file)`: the file's text, or why there is none (`files.resolveFileText`).
@@ -238,6 +246,11 @@ pub trait Reader {
     /// Whether `id` names a plugin the program imports, in this
     /// evaluation's scope.
     fn plugin(&self, _id: &str) -> bool {
+        false
+    }
+    /// Whether `id` names a function the program declares, in this
+    /// evaluation's scope.
+    fn function(&self, _id: &str) -> bool {
         false
     }
     /// An entry onto the running flow's trace (`ctx.trace.push`).
@@ -839,6 +852,13 @@ impl<'a> Evaluator<'a> {
             }
             let value = reader.ask(Ask::PluginCall { written: id.to_string(), args: values }).await?.value;
             return Ok(Evaluated { value, prov: self.union(&provs.iter().collect::<Vec<_>>()) });
+        }
+        // The checker admits one only in a walk's WHERE or ORDER BY, and
+        // only one that neither waits nor changes anything.
+        if let Some(reader) = self.reader()
+            && reader.function(id)
+        {
+            return reader.ask(Ask::Call { written: id.to_string(), args: args.to_vec() }).await;
         }
         if !stdlib::FLAT.contains(&id) {
             let Some(reader) = self.reader() else {

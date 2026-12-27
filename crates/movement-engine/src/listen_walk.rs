@@ -65,7 +65,12 @@ pub async fn segment(host: Host, mut input: SegmentInput, walk: Walk) -> Json {
         Ok(result) => json!({ "result": result }),
         Err(Stop::Declined(reason)) => json!({ "declined": reason }),
         Err(Stop::Thrown(failure) | Stop::Failed(failure, _)) => json!({ "thrown": failure.to_json() }),
-        Err(Stop::Cancelled | Stop::Parked(_) | Stop::EndedQuietly) => unreachable!("a walk runs no statement that cancels, parks or ends quietly"),
+        // A function its WHERE or ORDER BY calls hands each of these back as
+        // a failure (crate::call), and nothing cancels a walk: one here is
+        // the engine's fault, said as one.
+        Err(Stop::Cancelled | Stop::Parked(_) | Stop::EndedQuietly) => {
+            json!({ "thrown": Failure::engine("MOVENG_RUNTIME", "a walk stopped other than by failing".into()).to_json() })
+        }
     }
 }
 

@@ -119,6 +119,15 @@ pub(crate) enum Leaf<'a> {
 /// park's node table runs through the whole state, in the order it is
 /// written.
 pub(crate) async fn park_state(run: &Run<'_>, address: &str, binding_name: Option<&str>, leaf: Leaf<'_>, scope: &Rc<Scope>) -> Result<Js, Failure> {
+    // The check takes in a walk's WHERE and ORDER BY no function that
+    // waits; should one wait there all the same, the run fails here, before
+    // anything is committed.
+    if run.in_expression_call.get() > 0 {
+        return Err(Failure::engine(
+            "MOVENG_RUNTIME",
+            format!("the run reached a wait at '{address}' inside a function a walk's WHERE or ORDER BY calls, where a wait has no place to come back to — the checker should have caught this"),
+        ));
+    }
     let state = one_park(|park| park_state_in(run, address, binding_name, &leaf, scope, park))?;
     run.store_library_sources(state).await
 }
@@ -1249,7 +1258,7 @@ impl Run<'_> {
             pending.iter().position(|a| *a == address).map(|i| pending.remove(i))
         };
         if pending.is_some() {
-            return Err(if self.serves("park.sink.commitSuspension") {
+            return Err(if self.serves("park.sink.commitSuspension") && self.in_expression_call.get() == 0 {
                 self.suspend_flow(&site.address, &site.scope).await?
             } else {
                 nowhere_to_park(&site.address.encode())
@@ -1284,9 +1293,12 @@ impl Run<'_> {
         self.suspend_flow(at, scope).await
     }
 
-    /// run.ts `canSuspend`: the host's park sink commits suspensions.
+    /// run.ts `canSuspend`: the host's park sink commits suspensions. A
+    /// body a walk's WHERE or ORDER BY runs has no statement to come back
+    /// to, so a cost cap met there is carried out to the walk's statement,
+    /// which suspends.
     fn can_suspend(&self) -> bool {
-        !self.call_sites.borrow().is_empty() && self.serves("park.sink.commitSuspension")
+        !self.call_sites.borrow().is_empty() && self.serves("park.sink.commitSuspension") && self.in_expression_call.get() == 0
     }
 
     /// `suspendFlow`: the suspended state committed and the flow parked at

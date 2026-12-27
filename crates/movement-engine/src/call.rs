@@ -442,6 +442,193 @@ impl Run<'_> {
     }
 }
 
+/// What the evaluation that calls a function inside a walk's WHERE or
+/// ORDER BY is scoped at: the record the hop landed on, and where its
+/// literals are written.
+pub(crate) struct Scoping<'s> {
+    pub subject: Option<&'s crate::run::Scoped>,
+    pub span: Option<&'s Js>,
+}
+
+impl Run<'_> {
+    /// A function the program declares, called in a walk's WHERE or ORDER
+    /// BY: the k-th call of the walk's statement, its body run once for
+    /// this record as any call's is (its parameters bound, its statements
+    /// traced, counted against the step and call depth limits and the
+    /// cancel gate), its answer the value the walk reads.
+    ///
+    /// Nothing parks inside it: the check takes there no function that
+    /// waits, a cost cap met inside it is carried out to the walk's
+    /// statement, which suspends and runs again, and a cancel ends the run
+    /// as it would at the statement.
+    pub(crate) async fn function_in_expression(&self, written: &str, args: &[movement_parser::lowering::expression::Expression], scope: &Rc<Scope>, at: Scoping<'_>) -> Result<Js, Failure> {
+        let entered = InExpressionCall::enter(self);
+        let answered = self.run_function_in_expression(written, args, scope, &at).await;
+        drop(entered);
+        match answered {
+            Ok(value) => Ok(value),
+            Err(Stop::Thrown(failure) | Stop::Failed(failure, _)) => Err(failure),
+            // The statement the walk is in reads the cancel the gate found
+            // and ends the run as cancelled (run.rs `body_from`).
+            Err(Stop::Cancelled) => Err(Failure::engine("MOVENG_RUNTIME", "the run was cancelled inside a function a walk's WHERE or ORDER BY calls".into())),
+            Err(Stop::Parked(address)) => Err(Failure::engine("MOVENG_RUNTIME", format!("the run parked at '{address}' inside a function a walk's WHERE or ORDER BY calls, where no statement holds the place to come back to"))),
+            Err(Stop::Declined(reason)) => Err(Failure::engine("MOVENG_RUNTIME", reason)),
+            Err(Stop::EndedQuietly) => Ok(Js::Null),
+        }
+    }
+
+    async fn run_function_in_expression(&self, written: &str, args: &[movement_parser::lowering::expression::Expression], scope: &Rc<Scope>, at: &Scoping<'_>) -> Result<Js, Stop> {
+        let Some(Binding::Movement(declared)) = scope.resolve(written) else {
+            return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{written}' is not a function this program declares — the checker should have caught this"))));
+        };
+        let event = self.begin_call_event().await?;
+        if let Some(replayed) = &event.replayed {
+            return self.answer_of(written, replayed.value.clone());
+        }
+        let (declaration, body_path) = self.declaration(&declared)?;
+        self.enter_call(&declaration.name)?;
+        if !arity_fits(&declaration.params, args.len()) {
+            return Err(Stop::Thrown(Failure::engine(
+                "MOVENG_RUNTIME",
+                format!("'{}' takes {} argument(s), got {} — the checker should have caught this", declaration.name, takes(&declaration.params), args.len()),
+            )));
+        }
+        let declared_at = body_path.strip_suffix("/body").unwrap_or(&body_path);
+        let entries = self.parameter_entries(declared_at, declaration.params.len()).await?;
+        let file = self.scope_of_file(&declared.file).ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", "no file scope for a movement call".into())))?;
+        let callee = file.child();
+        let mut evaluated: Vec<(String, Binding)> = Vec::new();
+        for (arg, param) in args.iter().zip(&declaration.params) {
+            let bound = self.expression_argument(arg, param, &declared.file, scope, at).await?;
+            evaluated.push((param.name.clone(), bound));
+        }
+        for ((name, binding), param) in evaluated.iter().cloned().zip(&declaration.params) {
+            callee.declare_at(name, binding, Some(crate::bindings::Declared::at(callee.written_in(), param.span.start)));
+        }
+        declare_left_out(&declaration.params, args.len(), &callee);
+        self.enter_parameters(entries, &declaration.params, &callee).await?;
+        self.call_stack.borrow_mut().push(declaration.name.clone());
+        let address = self.call_address(&event, &Address::default());
+        let ran = self.within_call(&event, written, &evaluated, self.body(&declaration.body, &callee, &address, &body_path, 0)).await;
+        self.call_stack.borrow_mut().pop();
+        let returned = match ran {
+            Ok(Flow::Returned) => callee.resolve_own(crate::run::RETURN_SLOT),
+            Ok(Flow::FellThrough) | Err(Stop::EndedQuietly) => None,
+            Err(other) => return Err(other),
+        };
+        self.trace_return(written, &address, returned.as_ref());
+        self.finish_call(&event, returned.as_ref());
+        self.answer_of(written, returned)
+    }
+
+    /// One argument of a function a walk's WHERE or ORDER BY calls: a value
+    /// parameter takes what it evaluates to, scoped at the hop's record; a
+    /// record parameter the record its argument names (the hop's alias, or
+    /// any record in scope).
+    async fn expression_argument(
+        &self,
+        arg: &movement_parser::lowering::expression::Expression,
+        param: &MovementParam,
+        file: &program::DeclaringFile,
+        scope: &Rc<Scope>,
+        at: &Scoping<'_>,
+    ) -> Result<Binding, Stop> {
+        use movement_parser::lowering::expression::Expression;
+        if !self.takes_value(param, file)
+            && let Expression::AliasRef { name } | Expression::Property { property_type_id: name, field_only: false } | Expression::EdgeProperty { property_type_id: name, field_only: false } = arg
+            && let Some(binding) = scope.resolve(name)
+            && crate::record::is_position(&binding)
+        {
+            return Ok(binding);
+        }
+        let evaluated = self.evaluate_scoped(arg, scope, at.span.cloned(), at.subject.cloned()).await?;
+        if !self.takes_value(param, file) {
+            return crate::record::binding_of(&evaluated.value).ok_or_else(|| {
+                Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{}' takes a record, and its argument holds none — the checker should have caught this", param.name)))
+            });
+        }
+        let trail = self.trail_or_none(&evaluated.prov, scope);
+        Ok(crate::record::bind_value(evaluated.value, Some(trail), false))
+    }
+
+    /// What a function's call answers an expression: nothing is null.
+    fn answer_of(&self, written: &str, returned: Option<Binding>) -> Result<Js, Stop> {
+        match returned {
+            None => Ok(Js::Null),
+            Some(Binding::Value(value)) => Ok(value.value),
+            Some(other) => self.bare(written, other, true).map(|read| read.value).map_err(Stop::Thrown),
+        }
+    }
+}
+
+/// While a function a walk's WHERE or ORDER BY calls runs.
+struct InExpressionCall<'r, 'h>(&'r Run<'h>);
+
+impl<'r, 'h> InExpressionCall<'r, 'h> {
+    fn enter(run: &'r Run<'h>) -> Self {
+        run.in_expression_call.set(run.in_expression_call.get() + 1);
+        InExpressionCall(run)
+    }
+}
+
+impl Drop for InExpressionCall<'_, '_> {
+    fn drop(&mut self) {
+        self.0.in_expression_call.set(self.0.in_expression_call.get() - 1);
+    }
+}
+
+/// Whether evaluating `expr` may run a function `declares` says the
+/// program declares: such reads are made one record at a time, in the
+/// walk's order, as each body runs on the run's one call stack.
+pub(crate) fn calls_a_function(expr: &movement_parser::lowering::expression::Expression, declares: &dyn Fn(&str) -> bool) -> bool {
+    use movement_parser::lowering::expression::{Expression, ListElement, ObjectMember, TraversalStep};
+    let any = |items: &[Expression]| items.iter().any(|e| calls_a_function(e, declares));
+    let steps = |steps: &[TraversalStep]| {
+        steps.iter().any(|step| match step {
+            TraversalStep::Edge(edge) => {
+                edge.expression_filter.as_deref().is_some_and(|e| calls_a_function(e, declares))
+                    || edge.cardinality.as_ref().and_then(|c| c.order_by.as_deref()).is_some_and(|e| calls_a_function(e, declares))
+            }
+            _ => false,
+        })
+    };
+    match expr {
+        Expression::Function { fn_, args } => declares(fn_) || any(args),
+        Expression::Llm { prompt_expression, .. } => prompt_expression.as_deref().is_some_and(|e| calls_a_function(e, declares)),
+        Expression::List { elements } => elements.iter().any(|e| match e {
+            ListElement::Expression(e) => calls_a_function(e, declares),
+            ListElement::Spread(spread) => calls_a_function(&spread.expression, declares),
+        }),
+        Expression::Object { entries } => entries.iter().any(|e| match e {
+            ObjectMember::Entry { value, .. } => calls_a_function(value, declares),
+            ObjectMember::Spread(spread) => calls_a_function(&spread.expression, declares),
+        }),
+        Expression::Traverse { steps: hops, expression, .. } => steps(hops) || calls_a_function(expression, declares),
+        Expression::ResourceTraverse { expression_filter, expression, .. } => {
+            expression_filter.as_deref().is_some_and(|e| calls_a_function(e, declares)) || calls_a_function(expression, declares)
+        }
+        Expression::Exists { steps: hops, where_ } => steps(hops) || where_.as_deref().is_some_and(|e| calls_a_function(e, declares)),
+        Expression::Arithmetic { left, right, .. } | Expression::Compare { left, right, .. } => calls_a_function(left, declares) || calls_a_function(right, declares),
+        Expression::Logical { operands, .. } => any(operands),
+        Expression::Concat { parts } => any(parts),
+        Expression::Not { expression } | Expression::Negate { expression } | Expression::Field { expression, .. } => calls_a_function(expression, declares),
+        Expression::Conditional { condition, then, else_ } => [condition, then, else_].iter().any(|e| calls_a_function(e, declares)),
+        Expression::At { expression, index } => calls_a_function(expression, declares) || calls_a_function(index, declares),
+        Expression::Aggregate { expression, order_by, .. } => calls_a_function(expression, declares) || order_by.as_deref().is_some_and(|e| calls_a_function(e, declares)),
+        Expression::KgExists { params, .. } | Expression::KgValue { params, .. } => any(params),
+        Expression::Property { .. }
+        | Expression::EdgeProperty { .. }
+        | Expression::Static { .. }
+        | Expression::Meta { .. }
+        | Expression::ParentResult { .. }
+        | Expression::ActionResult { .. }
+        | Expression::Resource { .. }
+        | Expression::LinkedObject { .. }
+        | Expression::ExtractValue { .. }
+        | Expression::AliasRef { .. } => false,
+    }
+}
+
 /// A parameter written `name?` and left out is absent, as a null the
 /// program reads with `== null` or `??`.
 pub(crate) fn absent_binding() -> Binding {

@@ -98,6 +98,8 @@ mod list_function_tests;
 #[cfg(test)]
 mod nested_wait_tests;
 #[cfg(test)]
+mod walk_head_call_tests;
+#[cfg(test)]
 mod plugin_binding_tests;
 #[cfg(test)]
 mod write_warnings_tests;
@@ -259,7 +261,7 @@ mod tests {
                 ErrorClass::Unreproduced => json!({ "class": "MovementEngineError", "code": "MOVENG_UNSUPPORTED", "message": message }),
             } }),
             Err(EvalError::Fallback(reason)) => json!({ "fallback": reason }),
-            Err(EvalError::Host(_) | EvalError::CapExceeded(_) | EvalError::Limit(_)) => unreachable!("an evaluation with no reader asks no host"),
+            Err(EvalError::Host(_) | EvalError::CapExceeded(_) | EvalError::Limit(_) | EvalError::CallDepth { .. }) => unreachable!("an evaluation with no reader asks no host"),
         })
     }
 

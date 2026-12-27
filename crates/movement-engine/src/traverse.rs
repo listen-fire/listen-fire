@@ -1583,6 +1583,13 @@ impl Run<'_> {
             return Ok(plan.into_iter().map(|i| kept[i].clone()).collect());
         }
         let keys = match cardinality.and_then(|c| c.order_by.as_deref()) {
+            Some(key) if crate::call::calls_a_function(key, &|id| matches!(scope.resolve(id), Some(Binding::Movement(_)))) => {
+                let mut keys = Vec::with_capacity(kept.len());
+                for landed in &kept {
+                    keys.push(self.order_key(key, step, landed.clone(), scope, span).await?);
+                }
+                Some(keys)
+            }
             Some(key) => {
                 let reads: Vec<_> = kept.iter().map(|landed| self.order_key(key, step, landed.clone(), scope, span)).collect();
                 Some(join_all(reads).await.into_iter().collect::<Result<Vec<Js>, Failure>>()?)
@@ -2081,8 +2088,12 @@ pub(crate) fn step_type(step: &TraversalStep) -> &'static str {
 /// BY never falls back: the run is this engine's).
 fn stopped(stop: Stop) -> Failure {
     match stop {
-        Stop::Thrown(failure) => failure,
-        _ => unreachable!("an evaluation stops only by failing"),
+        Stop::Thrown(failure) | Stop::Failed(failure, _) => failure,
+        // A function a hop's WHERE or ORDER BY calls hands each of these
+        // back as a failure (crate::call): one here is the engine's fault.
+        Stop::Cancelled | Stop::Parked(_) | Stop::EndedQuietly | Stop::Declined(_) => {
+            Failure::engine("MOVENG_RUNTIME", "a walk's WHERE or ORDER BY stopped other than by failing".into())
+        }
     }
 }
 

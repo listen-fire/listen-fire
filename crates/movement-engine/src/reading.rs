@@ -28,6 +28,11 @@ fn unsupported(construct: &str) -> Failure {
     Failure::unsupported(construct, "")
 }
 
+/// Whether `expr` may call a function the program declares in `scope`.
+fn declared_call_in(expr: &Expression, scope: &Scope) -> bool {
+    crate::call::calls_a_function(expr, &|id| matches!(scope.resolve(id), Some(Binding::Movement(_))))
+}
+
 /// A `traverse` expression's parts.
 fn parts(expr: &Expression) -> (&[TraversalStep], &Expression) {
     let Expression::Traverse { steps, expression, .. } = expr else { unreachable!("a rooted traversal") };
@@ -756,9 +761,23 @@ impl Run<'_> {
                 // `settledAll`: every record's hop at once, in order.
                 Binding::Positions(landings) => {
                     let hops: Vec<_> = landings.iter().map(|landing| self.step_cursor(landing, step, scope, reads, span, deciding)).collect();
+                    // A WHERE or ORDER BY that calls a function is read one
+                    // record at a time, in order (crate::call).
+                    let calls = step.expression_filter.as_deref().is_some_and(|e| declared_call_in(e, scope))
+                        || step.cardinality.as_ref().and_then(|c| c.order_by.as_deref()).is_some_and(|e| declared_call_in(e, scope));
+                    let results = match calls {
+                        true => {
+                            let mut results = Vec::with_capacity(hops.len());
+                            for hop in hops {
+                                results.push(hop.await);
+                            }
+                            results
+                        }
+                        false => join_all(hops).await,
+                    };
                     let mut stepped = reached(Vec::new());
                     let mut failure = None;
-                    for result in join_all(hops).await {
+                    for result in results {
                         match result {
                             Ok(one) => {
                                 stepped.reached.extend(one.reached);
@@ -794,6 +813,14 @@ impl Run<'_> {
     async fn ordered_bindings(&self, kept: Vec<Binding>, step: &EdgeStep, scope: &Rc<Scope>, span: &Js) -> Result<Vec<Binding>, Failure> {
         let cardinality = step.cardinality.as_ref();
         let keys = match cardinality.and_then(|c| c.order_by.as_deref()) {
+            // One record at a time, in the walk's order (crate::call).
+            Some(key) if declared_call_in(key, scope) => {
+                let mut keys = Vec::with_capacity(kept.len());
+                for landed in &kept {
+                    keys.push(self.binding_order_key(key, step, landed, scope, span).await?);
+                }
+                Some(keys)
+            }
             Some(key) => {
                 let reads: Vec<_> = kept.iter().map(|landed| self.binding_order_key(key, step, landed, scope, span)).collect();
                 Some(join_all(reads).await.into_iter().collect::<Result<Vec<Js>, Failure>>()?)
