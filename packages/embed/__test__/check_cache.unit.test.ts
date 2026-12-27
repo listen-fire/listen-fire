@@ -9,7 +9,7 @@ import { rustRunStats } from 'movement-engine/public/movement-engine';
 import { BASE_RUNTIME_CAPABILITIES } from 'engine-contracts';
 import { defineModule, type AdapterModuleMethods, type ModuleContext } from 'module-kit';
 
-import { createEmbeddedHost, type EmbeddedHost } from '..';
+import { createEmbeddedHost, memoryEmbeddedHostStore, type EmbeddedHost } from '..';
 
 /** A notes system: `Note` with the fields `fields` holds now; each
  *  description of it counted, answered after `slowMs`, and failing while
@@ -194,6 +194,27 @@ describe('a save and a check in the background describe only the systems the pro
     expect(await host.recheck('acme', { name: 'a' })).toMatchObject({ checks: true });
     expect(notes.describes).toBeGreaterThan(before.notes);
     expect(jots.describes).toBe(before.jots);
+  });
+});
+
+describe("one tenant's describe", () => {
+  it("does not make another tenant's catalog be built again", async () => {
+    const clock = { now: new Date('2026-12-27T10:00:00.000Z') };
+    const { module, system } = notesSystem();
+    const inner = memoryEmbeddedHostStore();
+    const listed: string[] = [];
+    const store = { ...inner, connections: { ...inner.connections, list: async (tenant: string) => (listed.push(tenant), inner.connections.list(tenant)) } };
+    const host = createEmbeddedHost({ modules: [module], store, now: () => clock.now });
+    await host.connect('acme', { name: 'north', module, credential: { book: 'north' } });
+    await host.connect('beta', { name: 'north', module, credential: { book: 'north' } });
+    await host.catalog('beta');
+    clock.now = new Date(clock.now.getTime() + 10_000);
+    const before = system.describes;
+    await host.catalog('acme', { purpose: 'now' });
+    expect(system.describes).toBeGreaterThan(before);
+    listed.length = 0;
+    await host.catalog('beta');
+    expect(listed).toEqual([]);
   });
 });
 

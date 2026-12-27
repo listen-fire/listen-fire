@@ -786,9 +786,10 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   // The connections a warning was given for since their last good load or connect.
   const warnedNoStateId = new Set<string>();
   // Each tenant's last catalog, and its JSON, which a rebuild from unchanged descriptions returns again.
-  // `builtFrom`: `describedVersion` when it was built; a description fetched since makes it old.
+  // `builtFrom`: the tenant's `describedVersions` when it was built; a description of its own fetched since makes it old.
   const catalogs = new Map<string, { snapshot: CatalogSnapshot; text: string; builtFrom: number }>();
-  let describedVersion = 0;
+  const describedVersions = new Map<string, number>();
+  const describedVersionOf = (tenant: string): number => describedVersions.get(tenant) ?? 0;
   // The connections each saved program's text uses (`usesOf`), by tenant and content; undefined: every one.
   const uses = new Map<string, ReadonlySet<string> | undefined>();
   const usesKey = (tenant: string, saved: SavedProgram): string => JSON.stringify([tenant, contentKeyOf(saved)]);
@@ -1093,7 +1094,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         const { schema } = await introspectAdapter(instance.adapter, module.manifest);
         described.set(key, { tenant, name: connection.name, schema, fetchedAtMs: now().getTime() });
         failedAt.delete(key);
-        describedVersion += 1;
+        describedVersions.set(tenant, describedVersionOf(tenant) + 1);
         return { ok: true, schema };
       } catch (error) {
         failedAt.set(key, now().getTime());
@@ -1154,11 +1155,11 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const catalogFor = async (tenant: string, read: CatalogRead): Promise<CatalogSnapshot> => {
     const kept = catalogs.get(tenant);
     const young = (): boolean => [...described.entries()].every(([key, one]) => one.tenant !== tenant || !dueAgain(key, one.name, read));
-    if (kept !== undefined && kept.builtFrom === describedVersion && young()) return kept.snapshot;
+    if (kept !== undefined && kept.builtFrom === describedVersionOf(tenant) && young()) return kept.snapshot;
     const snapshot = await buildCatalog(tenant, read);
     const text = JSON.stringify(snapshot);
     const same = kept !== undefined && kept.text === text;
-    catalogs.set(tenant, { snapshot: same ? kept.snapshot : snapshot, text, builtFrom: describedVersion });
+    catalogs.set(tenant, { snapshot: same ? kept.snapshot : snapshot, text, builtFrom: describedVersionOf(tenant) });
     return same ? kept.snapshot : snapshot;
   };
 
