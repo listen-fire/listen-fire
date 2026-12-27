@@ -6,7 +6,9 @@
 //
 //  1. `run`: one unchanged program of about 130 lines, run through the
 //     host's run entry `--runs` times (default 20); the time per run after
-//     the first.
+//     the first. `wake`: the same program waiting an hour after its first
+//     lines, run until it parks and then woken by the host's tick, `--runs`
+//     times; the time per wake after the first.
 //  2. `map`: `map` three deep, the innermost over `--members` members (a
 //     comma list, default 24; the outer two over 24), with a one expression
 //     body, run `--repeats` times (default 5); the time per call, every call
@@ -22,7 +24,7 @@
 //     (`--records` deals, default 400) and folds it; the time per run and per
 //     call.
 //
-//   pnpm --filter @listen-fire/embed bench [--only run|map|nested|collection]
+//   pnpm --filter @listen-fire/embed bench [--only run|wake|map|nested|collection]
 //     [--runs 20] [--repeats 5] [--members 24,48,96] [--records 400]
 
 import type { Adapter } from 'movement-engine/public/adapter';
@@ -397,6 +399,27 @@ async function benchRun(runs: number): Promise<void> {
   console.log(`run: ${LONG_PROGRAM.split('\n').length} lines; first ${first.toFixed(2)} ms; median after the first ${median(after).toFixed(2)} ms over ${after.length}`);
 }
 
+/** The program above, waiting an hour once it has its head line. */
+const WAKE_PROGRAM = LONG_PROGRAM.replace('  head = banner(who, when)\n', '  head = banner(who, when)\n  await sleep(1h)\n');
+
+async function benchWake(runs: number): Promise<void> {
+  const host = await hostWith('sleeper', WAKE_PROGRAM);
+  let clock = Date.now();
+  const wakes: number[] = [];
+  for (let i = 0; i < runs; i += 1) {
+    const [parked] = await host.run(TENANT, { program: 'sleeper', seed: 1 });
+    if (parked === undefined || !parked.outcome.ok || !parked.outcome.parked) throw new Error(`sleeper did not park: ${JSON.stringify(parked)}`);
+    clock += 2 * 3600 * 1000;
+    const started = process.hrtime.bigint();
+    const stepped = await host.tick(new Date(clock));
+    wakes.push(Number(process.hrtime.bigint() - started) / 1e6);
+    const [woken] = stepped;
+    if (stepped.length !== 1 || woken === undefined || !woken.outcome.ok || woken.outcome.parked) throw new Error(`the wake did not finish the run: ${JSON.stringify(stepped)}`);
+  }
+  // The first wake in a process is cold, as the first run is.
+  console.log(`wake: ${WAKE_PROGRAM.split('\n').length} lines; first ${(wakes[0] ?? 0).toFixed(2)} ms; median after the first ${median(wakes.slice(1)).toFixed(2)} ms over ${wakes.length - 1}`);
+}
+
 async function benchMap(members: number, repeats: number): Promise<void> {
   const host = await hostWith('grid', nestedMapProgram(members));
   const calls = 24 + 24 * 24 + 24 * 24 * members;
@@ -451,8 +474,8 @@ function readOptions(argv: string[]) {
     return at === -1 ? undefined : argv[at + 1];
   };
   const only = value('--only');
-  if (only !== undefined && only !== 'run' && only !== 'map' && only !== 'nested' && only !== 'collection') {
-    throw new Error(`--only takes run, map, nested or collection, not ${only}`);
+  if (only !== undefined && only !== 'run' && only !== 'wake' && only !== 'map' && only !== 'nested' && only !== 'collection') {
+    throw new Error(`--only takes run, wake, map, nested or collection, not ${only}`);
   }
   return {
     only,
@@ -467,6 +490,7 @@ async function main(): Promise<void> {
   const options = readOptions(process.argv.slice(2));
   const wanted = (name: string) => options.only === undefined || options.only === name;
   if (wanted('run')) await benchRun(options.runs);
+  if (wanted('wake')) await benchWake(options.runs);
   if (wanted('map')) for (const members of options.members) await benchMap(members, options.repeats);
   if (wanted('nested')) await benchNested(options.repeats);
   if (wanted('collection')) await benchCollection(options.records, options.repeats);
