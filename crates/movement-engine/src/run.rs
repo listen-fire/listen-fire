@@ -138,6 +138,11 @@ pub struct SegmentInput {
     /// the catalog's.
     #[serde(default, deserialize_with = "present")]
     pub snapshot_models: Option<Json>,
+    /// With `native_check`: the host keeps the check's answer as a cache
+    /// (crate::check_cache). Absent: the stretch checks and reports nothing
+    /// of it, as before.
+    #[serde(default)]
+    pub check_cache: Option<crate::check_cache::CheckCache>,
     /// Resume a parked run from its state (crate::park), rather than run it.
     #[serde(default)]
     pub resume: Option<crate::park::ResumeInput>,
@@ -257,7 +262,8 @@ fn too_large_message(max_result_bytes: usize) -> String {
 /// The segment entry: the run, and its `done`.
 pub async fn segment(host: Host, input: SegmentInput) -> Json {
     let ledger = crate::ledger::Ledger::new(&input.spend);
-    let mut done = match run(&host, &input, &ledger).await {
+    let (outcome, check_report) = run(&host, &input, &ledger).await;
+    let mut done = match outcome {
         // Moved in, never through `json!`, which writes the result out again
         // (crate::env, `tagged`).
         Ok(result) => member("result", result),
@@ -297,6 +303,9 @@ pub async fn segment(host: Host, input: SegmentInput) -> Json {
     let cost = ledger.cost_lines();
     if !cost.is_empty() {
         done["cost"] = json!(cost);
+    }
+    if let Some(report) = check_report {
+        report.report_on(&mut done);
     }
     done
 }
@@ -618,6 +627,9 @@ pub(crate) struct Run<'a> {
     pub(crate) resolutions: RefCell<Vec<(String, Resolution)>>,
     /// The movements running, the dispatched one first (`callStack`).
     pub(crate) call_stack: RefCell<Vec<String>>,
+    /// How the segment came by its check's answer, for a host that keeps
+    /// checks (crate::check_cache); taken as the segment ends.
+    pub(crate) check_report: RefCell<Option<crate::check_cache::CheckReport>>,
     /// The segment's wire with its host: what the host sent, by id.
     pub(crate) wire: env::Wire,
     /// Each library's text as the host's source store keeps it
@@ -633,11 +645,16 @@ pub(crate) struct Run<'a> {
     pub(crate) reentered_await: RefCell<Option<(String, Vec<Js>)>>,
 }
 
-async fn run(host: &Host, input: &SegmentInput, ledger: &crate::ledger::Ledger) -> Result<Json, Stop> {
+/// The run's outcome, and how it came by its check's answer when its host
+/// keeps checks.
+async fn run(host: &Host, input: &SegmentInput, ledger: &crate::ledger::Ledger) -> (Result<Json, Stop>, Option<crate::check_cache::CheckReport>) {
     if input.cancel_check_every == 0 {
-        return Err(Stop::Declined("cancel_check_every_zero".into()));
+        return (Err(Stop::Declined("cancel_check_every_zero".into())), None);
     }
-    let run = open(host, input, ledger).await?;
+    let run = match open(host, input, ledger).await {
+        Ok(run) => run,
+        Err(stop) => return (Err(stop), None),
+    };
     let outcome = match run.execute().await {
         // A request met the cancel before the body could stop at a
         // boundary (as the run opened, or as it ended).
@@ -650,7 +667,7 @@ async fn run(host: &Host, input: &SegmentInput, ledger: &crate::ledger::Ledger) 
     // (run_context.ts `closeRunContext`); so it is not this run's either:
     // the shim logs it.
     let _ = run.hand_over_trace(true).await;
-    outcome
+    (outcome, run.check_report.take())
 }
 
 /// The run of `input`, opened: its pin held to this release's, its program
@@ -696,36 +713,33 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         Some(resume) => crate::park::draws_in(&resume.state, seed),
         None => crate::random::Draws::new(seed, false),
     };
-    // A resume is checked only where its run can still go (crate::still_runs).
-    let check = match &input.resume {
-        Some(resume) if input.native_check => resume_check(input.movement_name.as_deref(), &resume.state, &root.program, &catalog),
-        _ => ResumeCheck::Whole { unsaved: Vec::new() },
-    };
     let mut forgiven = Vec::new();
-    let answer = if input.native_check {
+    let (answer, check_report) = if input.native_check {
         let snapshot_models = match &input.snapshot_models {
             None => None,
             Some(Json::Null) => Some(None),
             Some(models) => Some(Some(serde_json::from_value::<Vec<String>>(models.clone()).map_err(|_| Stop::Declined("snapshot_models_do_not_read".into()))?)),
         };
-        match snapshot_models {
-            Some(models) if models != catalog.models => {
-                let checked_against = CatalogSnapshot { models, ..catalog.clone() };
-                native_check(&root.program, &checked_against, &check, &mut forgiven)?
-            }
-            _ => native_check(&root.program, &catalog, &check, &mut forgiven)?,
-        }
+        let checked_against = match snapshot_models {
+            Some(models) if models != catalog.models => std::borrow::Cow::Owned(CatalogSnapshot { models, ..catalog.clone() }),
+            _ => std::borrow::Cow::Borrowed(&catalog),
+        };
+        checked_answer(input, &root.program, &checked_against, &mut forgiven)?
     } else {
-        host.request(host::check::program(&input.source))
+        let answer = host
+            .request(host::check::program(&input.source))
             .await
             .map_err(|e| Stop::Thrown(Failure::Host(e)))?
-            .ok_or_else(|| Stop::Declined("check_answer_malformed".into()))?
+            .ok_or_else(|| Stop::Declined("check_answer_malformed".into()))?;
+        let report = input.check_cache.as_ref().map(|_| crate::check_cache::CheckReport { made: crate::check_cache::CheckMade::Host, fresh: None });
+        (std::borrow::Cow::Owned(answer), report)
     };
     // A package import binds its members (`web.fetchUrl`) as the imports of
     // the plugins they are; the check above read it as written.
     let mut root = root;
     movement_parser::catalog::packages::expand_package_imports(&mut root.program, &catalog.plugins);
     let mut checked = program::join_check(root, &answer).map_err(|_| Stop::Declined("check_answer_malformed".into()))?;
+    drop(answer);
     for (file, _) in checked.files.values_mut() {
         movement_parser::catalog::packages::expand_package_imports(&mut file.program, &catalog.plugins);
     }
@@ -785,6 +799,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         resolutions: RefCell::default(),
         deferred_race_frames: RefCell::default(),
         call_stack: RefCell::default(),
+        check_report: RefCell::new(check_report),
         wire,
         stored_sources: RefCell::new(stored_sources),
         meter: Default::default(),
@@ -817,6 +832,40 @@ async fn pin_libraries(host: &Host, input: &SegmentInput, state: &Json, catalog:
         catalog.files.get_or_insert_with(Default::default).0.insert(path.to_string(), movement_parser::catalog::types::SnapshotFile { source });
     }
     Ok(stored)
+}
+
+/// The check's answer for the stretch `input` opens, against `catalog` as
+/// the check reads it: the kept one when the host keeps checks and the kept
+/// key matches the key of this stretch (crate::check_cache), else the
+/// engine's own check as with nothing kept. A resume is checked only where
+/// its run can still go (crate::still_runs), unless its kept answer matches:
+/// then the start's check of the whole text stands for it, and the code
+/// ahead is not searched.
+fn checked_answer<'i>(
+    input: &'i SegmentInput,
+    program: &ast::Program,
+    catalog: &CatalogSnapshot,
+    forgiven: &mut Vec<Json>,
+) -> Result<(std::borrow::Cow<'i, Json>, Option<crate::check_cache::CheckReport>), Stop> {
+    use crate::check_cache::{CheckMade, CheckReport, KeyBase, NotedZones};
+    let zones = NotedZones::new(&crate::env_services::EnvZones);
+    let base = input.check_cache.as_ref().map(|_| KeyBase::new(crate::check_cache::ENGINE_BUILD, &input.source, &input.language_version, input.catalog.get(), catalog));
+    let kept = input.check_cache.as_ref().and_then(|cache| cache.kept.as_ref());
+    if let (Some(base), Some(kept)) = (&base, kept) {
+        if base.matches(kept, &crate::env_services::EnvZones) {
+            return Ok((std::borrow::Cow::Borrowed(&kept.answer), Some(CheckReport { made: CheckMade::Cached, fresh: None })));
+        }
+    }
+    let check = match &input.resume {
+        Some(resume) => resume_check(input.movement_name.as_deref(), &resume.state, program, catalog),
+        None => ResumeCheck::Whole { unsaved: Vec::new() },
+    };
+    let answer = native_check(program, catalog, &check, &zones, forgiven)?;
+    let report = base.map(|base| match check {
+        ResumeCheck::Whole { .. } => CheckReport { made: CheckMade::Whole, fresh: Some(base.entry(&zones.asked(), &answer)) },
+        ResumeCheck::Relaxed(_) => CheckReport { made: CheckMade::StillAhead, fresh: None },
+    });
+    Ok((std::borrow::Cow::Owned(answer), report))
 }
 
 /// How much of the text a run's check holds it to.
@@ -946,8 +995,8 @@ fn saved_as(written: &Option<Json>) -> Saved {
 /// gets here: the run's entry refused it. On a resume, an error the check
 /// marks past (in code the run has passed) does not block: it is noted in
 /// `forgiven`.
-fn native_check(program: &ast::Program, catalog: &CatalogSnapshot, check: &ResumeCheck, forgiven: &mut Vec<Json>) -> Result<Json, Stop> {
-    let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones: &crate::env_services::EnvZones };
+fn native_check(program: &ast::Program, catalog: &CatalogSnapshot, check: &ResumeCheck, zones: &dyn movement_checker::host::ZoneLookup, forgiven: &mut Vec<Json>) -> Result<Json, Stop> {
+    let options = movement_checker::CheckOptions { upgrading_from: None, limiting_function: None, zones };
     let resume = match check {
         ResumeCheck::Relaxed(view) => Some(view),
         ResumeCheck::Whole { .. } => None,
@@ -4869,6 +4918,7 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         resolutions: RefCell::default(),
         deferred_race_frames: RefCell::default(),
         call_stack: RefCell::default(),
+        check_report: RefCell::default(),
         wire: crate::env::Wire::default(),
         stored_sources: RefCell::default(),
         meter: Default::default(),

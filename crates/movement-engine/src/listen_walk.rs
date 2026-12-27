@@ -53,14 +53,24 @@ pub async fn segment(host: Host, mut input: SegmentInput, walk: Walk) -> Json {
     // A walk is no run: nothing can cancel it, so its requests ask no gate.
     input.cancellable = false;
     let ledger = crate::ledger::Ledger::new(&input.spend);
+    let mut check_report = None;
     let walked = match crate::run::open(&host, &input, &ledger).await {
         Ok(run) => {
             let walked = run.walk_plan(&walk).await;
             let _ = run.hand_over_trace(true).await;
+            check_report = run.check_report.take();
             walked.map(|(landed, along)| json!({ "landed": run.wire.encode_result(&landed), "along": along.iter().map(|level| run.wire.encode_result(level)).collect::<Vec<_>>() }))
         }
         Err(stop) => Err(stop),
     };
+    let mut done = done_of(walked);
+    if let Some(report) = check_report {
+        report.report_on(&mut done);
+    }
+    done
+}
+
+fn done_of(walked: Result<Json, Stop>) -> Json {
     match walked {
         Ok(result) => json!({ "result": result }),
         Err(Stop::Declined(reason)) => json!({ "declined": reason }),

@@ -1,0 +1,182 @@
+//! The check's answer as a cache (crate::check_cache), through the segment
+//! wire: a stretch handed a kept answer whose key matches checks nothing
+//! and searches no code ahead on a wake; any part of the key changed, it
+//! checks as with nothing kept and hands the fresh answer back.
+
+use serde_json::{Value as Json, json};
+
+use crate::check_cache::{ENGINE_BUILD, KeyBase};
+use crate::executor::{PendingRequest, Step};
+
+/// Calls a plugin and a library's function, then sleeps an hour.
+const SOURCE: &str = "import { fetchUrl } from plugins\nimport { helper } from \"lib/tools\"\n\nfunction Go() {\n  page = fetchUrl(\"stamp\")\n  a = helper(1)\n  await sleep(1h)\n  return a\n}\n";
+const LIBRARY: &str = "export function helper(n: <number>): <number> {\n  return n + 1\n}\n";
+
+fn catalog() -> Json {
+    json!({
+        "adapters": {}, "credentials": {},
+        "plugins": { "fetch_url": { "args": ["url"], "requiredArgs": ["url"], "priced": false, "output": { "kind": "value", "type": "text" } } },
+        "files": { "lib/tools": { "source": LIBRARY } },
+        "models": ["model-a"],
+    })
+}
+
+fn input(catalog: Json, cache: Option<Json>) -> Json {
+    let mut input = json!({
+        "entry": "segment", "source": SOURCE, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "segmentId": "g1",
+        "serves": ["park.sink.commitTimerPark"], "now": "2026-12-27T12:00:00.000Z", "event": null, "movementName": "Go", "args": [],
+        "recordsReturned": true, "nativeCheck": true, "catalog": catalog,
+    });
+    if let Some(cache) = cache {
+        input["checkCache"] = cache;
+    }
+    input
+}
+
+/// A segment of `input` driven to its end: its `done`, and the state a
+/// timer park committed, if one did.
+fn drive(input: &Json) -> (Json, Option<Json>) {
+    let mut segment = crate::begin(&input.to_string()).unwrap();
+    let mut step = segment.start().unwrap();
+    let mut outstanding = std::collections::VecDeque::new();
+    let mut parked = None;
+    loop {
+        match step {
+            Step::Done(done) => return (done, parked),
+            Step::Pending(pending) => {
+                outstanding.extend(pending);
+                let request: PendingRequest = outstanding.pop_front().expect("a request to answer");
+                let answer = match (request.family, request.method.as_str()) {
+                    ("control.cancel", _) => json!({ "value": false }),
+                    ("llm.transforms", "invoke") => json!({ "value": crate::env::encode_plain(&crate::env::js_of_json(&json!({ "text": "page" }))) }),
+                    ("clock", "now") => json!({ "value": { "nowIso": "2026-12-27T12:00:00.000Z" } }),
+                    ("park.sink", "commitTimerPark") => {
+                        parked = Some(request.args["state"].clone());
+                        json!({})
+                    }
+                    ("check", "program") => panic!("the host's check was asked"),
+                    _ => json!({}),
+                };
+                step = segment.answer(request.id, crate::read_answer(&answer.to_string()).unwrap()).unwrap();
+            }
+        }
+    }
+}
+
+fn first_run() -> (Json, Json, Json) {
+    let (done, parked) = drive(&input(catalog(), Some(json!({}))));
+    assert_eq!(done["check"], json!("whole"), "{done}");
+    let fresh = done["freshCheck"].clone();
+    assert!(fresh["key"].is_string() && fresh["answer"].is_object(), "{done}");
+    (done, fresh, parked.expect("the run parked"))
+}
+
+fn without_check_members(mut done: Json) -> Json {
+    let object = done.as_object_mut().unwrap();
+    object.remove("check");
+    object.remove("freshCheck");
+    done
+}
+
+#[test]
+fn a_host_that_keeps_no_check_gets_no_check_members() {
+    let (done, _) = drive(&input(catalog(), None));
+    assert!(done.get("check").is_none() && done.get("freshCheck").is_none(), "{done}");
+}
+
+#[test]
+fn a_second_run_handed_the_kept_answer_makes_no_check_and_ends_alike() {
+    let (first, fresh, _) = first_run();
+    let (second, _) = drive(&input(catalog(), Some(json!({ "kept": fresh }))));
+    assert_eq!(second["check"], json!("cached"), "{second}");
+    assert!(second.get("freshCheck").is_none());
+    assert_eq!(without_check_members(first.clone()), without_check_members(second));
+    // Today's run, with nothing kept, ends the same too.
+    assert_eq!(drive(&input(catalog(), None)).0, without_check_members(first));
+}
+
+#[test]
+fn a_wake_handed_the_kept_answer_makes_no_check_and_searches_no_code_ahead() {
+    let (_, fresh, parked) = first_run();
+    let mut wake = input(catalog(), Some(json!({ "kept": fresh })));
+    wake["resume"] = json!({ "state": parked });
+    let (cached, _) = drive(&wake);
+    assert_eq!(cached["check"], json!("cached"), "{cached}");
+    // The same wake with nothing kept checks only the code still ahead.
+    wake["checkCache"] = json!({});
+    let (checked, _) = drive(&wake);
+    assert_eq!(checked["check"], json!("stillAhead"), "{checked}");
+    assert!(checked.get("freshCheck").is_none(), "an answer that depends on the parked state is not kept");
+    assert_eq!(without_check_members(cached), without_check_members(checked.clone()));
+    wake.as_object_mut().unwrap().remove("checkCache");
+    assert_eq!(drive(&wake).0, without_check_members(checked));
+}
+
+#[test]
+fn a_wake_after_the_catalog_changed_checks_the_code_ahead_and_forgives_code_run() {
+    let (_, fresh, parked) = first_run();
+    // The plugin the run already called now needs a second argument: a
+    // whole check refuses the call, the check of the code ahead forgives it.
+    let mut changed = catalog();
+    changed["plugins"]["fetch_url"]["args"] = json!(["url", "depth"]);
+    changed["plugins"]["fetch_url"]["requiredArgs"] = json!(["url", "depth"]);
+    assert_eq!(drive(&input(changed.clone(), None)).0["thrown"]["code"], json!("MOVENG_CHECK"));
+    let mut wake = input(changed, Some(json!({ "kept": fresh })));
+    wake["resume"] = json!({ "state": parked });
+    let (done, _) = drive(&wake);
+    assert_eq!(done["check"], json!("stillAhead"), "{done}");
+    assert!(done.get("result").is_some(), "{done}");
+    wake.as_object_mut().unwrap().remove("checkCache");
+    assert_eq!(drive(&wake).0, without_check_members(done));
+}
+
+/// Each part of the key, changed: the stretch checks afresh and hands back
+/// a fresh answer under another key.
+#[test]
+fn each_part_of_the_key_changed_checks_afresh() {
+    let (_, fresh, _) = first_run();
+    let kept = json!({ "kept": fresh.clone() });
+    let fresh_key = |done: &Json| {
+        assert_eq!(done["check"], json!("whole"), "{done}");
+        assert_ne!(done["freshCheck"]["key"], fresh["key"]);
+    };
+    // A changed model list.
+    let mut models = catalog();
+    models["models"] = json!(["model-b"]);
+    fresh_key(&drive(&input(models, Some(kept.clone()))).0);
+    // An imported file changed.
+    let mut file = catalog();
+    file["files"]["lib/tools"]["source"] = json!(LIBRARY.replace("n + 1", "n + 2"));
+    fresh_key(&drive(&input(file, Some(kept.clone()))).0);
+    // A changed text.
+    let mut text = input(catalog(), Some(kept.clone()));
+    text["source"] = json!(format!("{SOURCE}\n"));
+    fresh_key(&drive(&text).0);
+    // A changed pin, held compatible with this release.
+    let mut pin = input(catalog(), Some(kept.clone()));
+    let own = movement_parser::version::LANGUAGE_VERSION;
+    let compatible = format!("{}.0", own.rsplit_once('.').unwrap().0);
+    assert_ne!(compatible, own, "the test needs another pin of this release's key");
+    pin["languageVersion"] = json!(compatible);
+    fresh_key(&drive(&pin).0);
+    // An answer made by another engine build.
+    let checked = movement_parser::catalog::types::CatalogSnapshot::load(&catalog().to_string()).unwrap();
+    let other = KeyBase::new("another build", SOURCE, own, &catalog().to_string(), &checked).key(&Default::default());
+    assert_ne!(KeyBase::new(ENGINE_BUILD, SOURCE, own, &catalog().to_string(), &checked).key(&Default::default()), other);
+    let mut forged = fresh.clone();
+    forged["key"] = json!(other);
+    let (done, _) = drive(&input(catalog(), Some(json!({ "kept": forged }))));
+    assert_eq!(done["check"], json!("whole"), "{done}");
+    assert_eq!(done["freshCheck"]["key"], fresh["key"], "this build's own key");
+}
+
+#[test]
+fn a_field_the_program_reads_gone_from_the_catalog_is_refused_as_today() {
+    let (_, fresh, _) = first_run();
+    let mut changed = catalog();
+    changed["plugins"] = json!({});
+    let (cached, _) = drive(&input(changed.clone(), Some(json!({ "kept": fresh }))));
+    let (today, _) = drive(&input(changed, None));
+    assert_eq!(cached["thrown"]["code"], json!("MOVENG_CHECK"), "{cached}");
+    assert_eq!(cached, today);
+}

@@ -28,6 +28,9 @@ mod cancel_gate;
 #[cfg(test)]
 mod cancel_gate_tests;
 mod carried;
+pub mod check_cache;
+#[cfg(test)]
+mod check_cache_tests;
 mod code;
 pub mod collection;
 mod combinator;

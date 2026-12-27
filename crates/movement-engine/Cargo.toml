@@ -11,7 +11,12 @@ description = "The listen-fire movement engine: runs a checked movement against 
 readme = "README.md"
 keywords = ["movement", "automation", "dsl", "workflow", "listen-fire"]
 categories = ["compilers", "development-tools"]
-include = ["src/**/*", "Cargo.toml", "README.md"]
+include = ["src/**/*", "build.rs", "Cargo.toml", "README.md"]
+
+[build-dependencies]
+# The engine's build identity (build.rs): a hash of the code that makes a
+# check's answer, which a kept check's key holds (src/check_cache.rs).
+sha2 = "0.11"
 
 [lib]
 name = "movement_engine"
