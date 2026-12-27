@@ -18,8 +18,8 @@ fn main() {
     part(std::env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default().as_bytes());
     // In the workspace the parser and the checker are siblings whose code can
     // change under one version string. A build from the published crates has
-    // no siblings: each published version's code is fixed, and the version
-    // above names it.
+    // no siblings: each published version's code is fixed, and the parser's
+    // and the checker's own versions name it (crate::check_cache::engine_build).
     for crate_dir in [manifest.clone(), manifest.join("../movement-parser"), manifest.join("../movement-checker")] {
         for file in sources(&crate_dir) {
             println!("cargo:rerun-if-changed={}", file.display());

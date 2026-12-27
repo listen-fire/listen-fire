@@ -841,7 +841,7 @@ fn checked_answer<'i>(
 ) -> Result<(std::borrow::Cow<'i, Json>, Option<crate::check_cache::CheckReport>), Stop> {
     use crate::check_cache::{CheckMade, CheckReport, KeyBase, NotedZones};
     let zones = NotedZones::new(&crate::env_services::EnvZones);
-    let base = input.check_cache.as_ref().map(|_| KeyBase::new(crate::check_cache::ENGINE_BUILD, &input.source, &input.language_version, input.catalog.get(), catalog));
+    let base = input.check_cache.as_ref().map(|_| KeyBase::new(crate::check_cache::engine_build(), &input.source, &input.language_version, input.catalog.get(), catalog));
     let kept = input.check_cache.as_ref().and_then(|cache| cache.kept.as_ref());
     if let (Some(base), Some(kept)) = (&base, kept) {
         if base.matches(kept, &crate::env_services::EnvZones) {
@@ -897,7 +897,7 @@ pub fn check_cache_entry(request: &str) -> Json {
     let (checked, reads) = movement_parser::catalog::snapshot::noting_schema_reads(|| native_check(&root.program, &checked_against, &ResumeCheck::Whole { unsaved: Vec::new() }, &zones, &mut Vec::new()));
     match checked {
         Ok(answer) => {
-            let base = crate::check_cache::KeyBase::new(crate::check_cache::ENGINE_BUILD, &request.source, &request.language_version, request.catalog.get(), &checked_against);
+            let base = crate::check_cache::KeyBase::new(crate::check_cache::engine_build(), &request.source, &request.language_version, request.catalog.get(), &checked_against);
             json!({ "freshCheck": base.entry(&reads, &zones.asked(), &answer) })
         }
         Err(_) => json!({ "refused": true }),

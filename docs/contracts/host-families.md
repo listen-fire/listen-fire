@@ -225,7 +225,7 @@ checkCache?: {
 
 - **Absent:** the stretch checks as it always has, and its `done` says nothing of the check.
 - **Present:** the engine computes the key of this stretch itself, from its own input. The key covers:
-  - the engine's build: a hash of the code that makes the answer, fixed when the engine is built (the build for speed and the build for size of one source share it, since their answers are the same data);
+  - the engine's build: the engine's, the parser's and the checker's versions, and a hash of the code that makes the answer, fixed when the engine is built (the build for speed and the build for size of one source share it, since their answers are the same data; an engine built from the published crates hashes only its own code, and the two versions name the rest);
   - the program's text and its pin (`languageVersion`);
   - the catalog as the check reads it: the stretch's catalog, with a resume's pinned libraries in place of the team's files and the snapshot's own `models` in place of the run's list;
   - of the connected systems' descriptions (each adapter's `schemas`), only those the check looked up, each as it is now or as absent. The entry lists them in `systems`. A system the text does not use can be described again, changed or not, and the key still matches. An entry without `systems` was made by a check that read every description (one that lists the fields of every system in a message), and its key covers them all;

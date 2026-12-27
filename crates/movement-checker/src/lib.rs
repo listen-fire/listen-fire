@@ -33,6 +33,10 @@ pub mod written_type;
 
 pub use diagnostic::{Diagnostic, Severity};
 
+/// This crate's own version: a kept check names it, since a checker of
+/// another version may answer the same text differently.
+pub const CHECKER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
 use movement_parser::ast::Program;
 use movement_parser::catalog::types::CatalogSnapshot;
 use movement_parser::util::form::form_of_text;

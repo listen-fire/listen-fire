@@ -15,9 +15,25 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
-/// This engine's build (build.rs): a hash of the code that makes a check's
-/// answer. Two builds of one source, for speed and for size, share it.
-pub const ENGINE_BUILD: &str = env!("LF_ENGINE_BUILD");
+/// A hash of the code that makes a check's answer (build.rs). Built from
+/// the registry, the parser's and the checker's sources are not beside the
+/// engine and are not in it: their versions, in `engine_build`, name them.
+const SOURCE_HASH: &str = env!("LF_ENGINE_BUILD");
+
+/// This engine's build, the part of every key that names the code: the
+/// engine's, the parser's and the checker's versions, and the source hash.
+/// Two builds of one source, for speed and for size, share it.
+pub fn engine_build() -> &'static str {
+    static BUILD: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    BUILD.get_or_init(|| {
+        format!(
+            "engine {} parser {} checker {} source {SOURCE_HASH}",
+            env!("CARGO_PKG_VERSION"),
+            movement_parser::version::LANGUAGE_VERSION,
+            movement_checker::CHECKER_VERSION,
+        )
+    })
+}
 
 /// What a host that keeps checks sends (`checkCache`). Present, even empty,
 /// it asks the engine to hand back the answer of any check it makes.

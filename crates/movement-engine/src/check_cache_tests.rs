@@ -5,7 +5,7 @@
 
 use serde_json::{Value as Json, json};
 
-use crate::check_cache::{ENGINE_BUILD, KeyBase};
+use crate::check_cache::{KeyBase, engine_build};
 use crate::executor::{PendingRequest, Step};
 
 /// Calls a plugin and a library's function, then sleeps an hour.
@@ -174,12 +174,26 @@ fn each_part_of_the_key_changed_checks_afresh() {
     let checked = movement_parser::catalog::types::CatalogSnapshot::load(&catalog().to_string()).unwrap();
     let systems = Some(&[][..]);
     let other = KeyBase::new("another build", SOURCE, own, &catalog().to_string(), &checked).key(systems, &Default::default());
-    assert_ne!(KeyBase::new(ENGINE_BUILD, SOURCE, own, &catalog().to_string(), &checked).key(systems, &Default::default()), other);
+    assert_ne!(KeyBase::new(engine_build(), SOURCE, own, &catalog().to_string(), &checked).key(systems, &Default::default()), other);
     let mut forged = fresh.clone();
     forged["key"] = json!(other);
     let (done, _) = drive(&input(catalog(), Some(json!({ "kept": forged }))));
     assert_eq!(done["check"], json!("whole"), "{done}");
     assert_eq!(done["freshCheck"]["key"], fresh["key"], "this build's own key");
+}
+
+/// Built from the registry, the parser's and the checker's sources are not
+/// beside the engine, so only their versions tell one release's from another's.
+#[test]
+fn the_build_part_of_the_key_names_the_engine_parser_and_checker_versions() {
+    let build = engine_build();
+    for named in [
+        format!("engine {}", env!("CARGO_PKG_VERSION")),
+        format!("parser {}", movement_parser::version::LANGUAGE_VERSION),
+        format!("checker {}", movement_checker::CHECKER_VERSION),
+    ] {
+        assert!(build.contains(&named), "{build} names {named}");
+    }
 }
 
 /// Two systems of one module, `team` and `other`; the program connects
@@ -227,7 +241,7 @@ fn a_check_that_read_every_system_keys_them_all() {
     let own = movement_parser::version::LANGUAGE_VERSION;
     let key = |catalog: &Json, systems: Option<&[crate::check_cache::SystemRead]>| {
         let checked = movement_parser::catalog::types::CatalogSnapshot::load(&catalog.to_string()).unwrap();
-        KeyBase::new(ENGINE_BUILD, ONE_SYSTEM, own, &catalog.to_string(), &checked).key(systems, &Default::default())
+        KeyBase::new(engine_build(), ONE_SYSTEM, own, &catalog.to_string(), &checked).key(systems, &Default::default())
     };
     let mut other_changed = two_systems();
     other_changed["adapters"]["chat"]["schemas"]["other"]["positions"]["Company"]["properties"]["Stage"] = json!("text");
@@ -264,7 +278,7 @@ fn a_zone_whose_standing_changed_misses_the_key() {
     assert_eq!(fresh["zones"], json!(["Europe/London"]), "the check asked the zone: {fresh}");
     let own = movement_parser::version::LANGUAGE_VERSION;
     let checked = movement_parser::catalog::types::CatalogSnapshot::load(&catalog().to_string()).unwrap();
-    let base = KeyBase::new(ENGINE_BUILD, READS_A_ZONE, own, &catalog().to_string(), &checked);
+    let base = KeyBase::new(engine_build(), READS_A_ZONE, own, &catalog().to_string(), &checked);
     let kept: crate::check_cache::KeptCheck = serde_json::from_value(fresh.clone()).unwrap();
     // Known when the entry was made, unknown now: a miss.
     assert!(base.matches(&kept, &crate::env_services::EnvZones));
