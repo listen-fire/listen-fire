@@ -17,6 +17,10 @@ export interface RunMovementInput extends RunInput {
    *  this same check before is not checked again before its segment opens.
    *  Absent: every run is checked. */
   keptChecks?: KeptChecks;
+  /** The most statements that run between two asks of the host's cancel
+   *  gate, a whole number from 1 (docs/contracts/host-families.md,
+   *  `control.cancel`). Absent: 256. */
+  cancelCheckEvery?: number;
 }
 
 /** Why a run paused: the limit it met, with what it had spent against it and

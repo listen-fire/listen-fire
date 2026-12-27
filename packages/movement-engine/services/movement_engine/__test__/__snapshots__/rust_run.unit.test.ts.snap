@@ -2435,35 +2435,11 @@ exports[`a whole run in the Rust engine reads twenty event fields in one express
 
 exports[`a whole run in the Rust engine stops at the cancel gate, keeping what it traced 1`] = `
 {
-  "appends": [
-    [
-      {
-        "kind": "gate",
-        "outcome": true,
-      },
-    ],
-  ],
+  "appends": [],
   "calls": [
     {
       "input": {
         "fieldId": "subject",
-        "position": {
-          "adapterType": "email",
-          "identity": {
-            "data": {
-              "subject": "Acme",
-              "text": "deal",
-            },
-            "kind": "unstable",
-          },
-          "recordType": "message",
-        },
-      },
-      "method": "getFieldValue",
-    },
-    {
-      "input": {
-        "fieldId": "text",
         "position": {
           "adapterType": "email",
           "identity": {
@@ -2509,20 +2485,10 @@ exports[`a whole run in the Rust engine stops at the cancel gate, keeping what i
     "cancelled": true,
     "extractionSites": {},
     "movementName": "m",
-    "trace": [
-      {
-        "kind": "gate",
-        "outcome": true,
-      },
-    ],
+    "trace": [],
     "writes": [],
   },
-  "trace": [
-    {
-      "kind": "gate",
-      "outcome": true,
-    },
-  ],
+  "trace": [],
 }
 `;
 

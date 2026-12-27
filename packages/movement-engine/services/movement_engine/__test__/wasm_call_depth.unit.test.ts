@@ -79,6 +79,8 @@ function run(
     credentialIds: credentialIdsFor(catalog, (name) => `cred-${name}`),
     ...(maxSegmentSeconds !== undefined ? { maxSegmentSeconds } : {}),
     ...(readsReturned === true ? { readsReturned } : {}),
+    // A gate a case hands in is its hook into the run: asked at every statement.
+    ...(control !== undefined ? { cancelCheckEvery: 1 } : {}),
     host: makeTestHost({ adapters: { resolve: () => adapter }, ...(control !== undefined ? { control } : {}) }),
   });
 }

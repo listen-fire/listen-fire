@@ -514,8 +514,12 @@ describe('a whole run in the Rust engine', () => {
       let asked = 0;
       return { control: { cancel: { cancelled: async () => ++asked >= cancelAt, cancelledNow: async () => finally_ } } };
     };
-    const { result } = await run({ source: BINDINGS_AND_IF, event: webhook({ subject: 'Acme', text: 'deal' }), host: gate(4, false) });
-    expect(result).toMatchObject({ cancelled: true, trace: [{ kind: 'gate', outcome: true }] });
+    // Asked before each request that leaves the run: the fourth ask, before
+    // the `if` reads the text again, finds the cancel, so that read never
+    // reaches the host.
+    const { rust, result } = await run({ source: BINDINGS_AND_IF, event: webhook({ subject: 'Acme', text: 'deal' }), host: gate(4, false) });
+    expect(result).toMatchObject({ cancelled: true });
+    expect(fieldsRead(rust.calls)).toEqual(['subject', 'text']);
     // A cancel stamped while the last statement ran is the last check's.
     const late = await run({ source: BINDINGS_AND_IF, event: webhook({ subject: 'Acme', text: 'deal' }), host: gate(99, true) });
     expect(late.result?.cancelled).toBe(true);

@@ -534,9 +534,9 @@ function segmentInput(
       // host object (a park sink's, `canSuspend`).
       serves: servedHostMethods(input.host),
       // A host whose gate is the one of a run nothing can cancel is never
-      // asked it: each ask is a round trip out of the engine, before every
-      // statement.
+      // asked it: each ask is a round trip out of the engine.
       ...(input.host.control.cancel === NEVER_CANCELLED ?{ cancellable: false } : {}),
+      ...(input.cancelCheckEvery !== undefined ? { cancelCheckEvery: input.cancelCheckEvery } : {}),
       // How much of a source file an extraction prompt takes: the
       // deployment's, read here so the engine reads no environment; the
       // number as written, a fraction included, which the marker prints.
