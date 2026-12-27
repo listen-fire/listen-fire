@@ -1172,6 +1172,25 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  check notes them again. */
   const usesOf = (tenant: string, saved: SavedProgram): ReadonlySet<string> | undefined => uses.get(usesKey(tenant, saved));
 
+  /** The connections a check of `saved` reads, learned by checking it on the
+   *  descriptions the host holds (the check says which it read, as it does a
+   *  run's): a save, and a check in the background of a text with no check
+   *  kept, then describe only those again. Undefined when the check read
+   *  every system, or the text does not check on what is held, so all are
+   *  asked about. A system never described is described first, as any read
+   *  of the catalog must. */
+  const readsOf = async (tenant: string, saved: Pick<SavedProgram, 'source' | 'languageVersion'>): Promise<ReadonlySet<string> | undefined> => {
+    const check = { source: saved.source, catalog: await catalogFor(tenant, {}), languageVersion: saved.languageVersion };
+    try {
+      if (keptChecks.answerOf(check) === undefined) return undefined;
+    } catch (error) {
+      if (error instanceof MovementEngineError) return undefined;
+      throw error;
+    }
+    const systems = keptChecks.entryOf(check)?.systems;
+    return systems === undefined ? undefined : new Set(systems.map(({ connection }) => connection));
+  };
+
   /** The catalog for a run of `programs` (a delivery's listening programs,
    *  or a run's one): only the connections they use are described again
    *  when older than a run allows. */
@@ -2042,7 +2061,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     catalog,
 
     async save(tenant, { name, source }) {
-      const snapshot = await catalog(tenant, { purpose: 'now' });
+      const reads = await readsOf(tenant, { source, languageVersion: ENGINE_VERSION });
+      const snapshot = await catalogFor(tenant, { purpose: 'now', ...(reads !== undefined ? { uses: reads } : {}) });
       let answer: ReturnType<typeof checkAnswerInRust>;
       try {
         // The engine's own check, kept as the cache its runs and wakes are
@@ -2065,7 +2085,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     async recheck(tenant, { name }) {
       const saved = (await store.programs.list(tenant)).find((p) => p.name === name);
       if (saved === undefined) return null;
-      const uses = usesOf(tenant, saved);
+      const uses = usesOf(tenant, saved) ?? (await readsOf(tenant, saved));
       const snapshot = await catalogFor(tenant, { purpose: 'now', again: true, ...(uses !== undefined ? { uses } : {}) });
       const input = { source: saved.source, catalog: snapshot, languageVersion: saved.languageVersion };
       const answer = keptChecks.checkAgain(input);

@@ -162,6 +162,41 @@ describe('a run describes again only the systems its program uses', () => {
   });
 });
 
+describe('a save and a check in the background describe only the systems the program uses', () => {
+  it('a save of a program that uses one system asks only that one, however old the other', async () => {
+    const { host, notes, jots, later } = await twoSystems();
+    expect((await host.save('acme', { name: 'a', source: writer('Tag') })).saved).toBe(true);
+    later(3_601);
+    const before = { notes: notes.describes, jots: jots.describes };
+    expect((await host.save('acme', { name: 'again', source: writer('Tag') })).saved).toBe(true);
+    expect(notes.describes).toBeGreaterThan(before.notes);
+    expect(jots.describes).toBe(before.jots);
+  });
+
+  it('a save sees a field a system gained, though the descriptions held do not have it', async () => {
+    const { host, notes, jots, later } = await twoSystems();
+    expect((await host.save('acme', { name: 'a', source: writer('Tag') })).saved).toBe(true);
+    notes.fields.push('Colour');
+    jots.fields.push('Shade');
+    later(6);
+    // Refused on the descriptions held, so every system is asked, as a fresh check needs.
+    expect((await host.save('acme', { name: 'colour', source: writer('Colour') })).saved).toBe(true);
+    expect((await host.save('acme', { name: 'shade', source: jotter('Shade') })).saved).toBe(true);
+  });
+
+  it('a check in the background of a program with no kept check asks only the systems it uses', async () => {
+    const { host, notes, jots, later } = await twoSystems({ checksKept: 1 });
+    expect((await host.save('acme', { name: 'a', source: writer('Tag') })).saved).toBe(true);
+    // Another program takes the one kept check's place.
+    expect((await host.save('acme', { name: 'b', source: jotter('Tag') })).saved).toBe(true);
+    later(10);
+    const before = { notes: notes.describes, jots: jots.describes };
+    expect(await host.recheck('acme', { name: 'a' })).toMatchObject({ checks: true });
+    expect(notes.describes).toBeGreaterThan(before.notes);
+    expect(jots.describes).toBe(before.jots);
+  });
+});
+
 describe('a check in the background (`recheck`)', () => {
   it('names a field the system lost, and the next run is refused before it starts', async () => {
     const { host, system } = await setup();

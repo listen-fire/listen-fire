@@ -260,7 +260,7 @@ if (await personSaysYes()) await store(declared.fields); // 3. store the pin on 
 
 ### Saving
 
-`host.save(tenant, { name, source })` describes the customer's connected systems again, then checks the program against their connections and fields. The host keeps the check's answer, and hands it to the program's runs and to every run that wakes, so they do not check again while nothing the check read has changed. A program that checks clean is kept, pinned to this release (`ENGINE_VERSION`), with a plan of each of its listens, which the host routes your reports by. The answer is `{ saved: true, listens }`, the number of listens it declares.
+`host.save(tenant, { name, source })` describes again the connected systems the program uses, then checks the program against their connections and fields. The host keeps the check's answer, and hands it to the program's runs and to every run that wakes, so they do not check again while nothing the check read has changed. A program that checks clean is kept, pinned to this release (`ENGINE_VERSION`), with a plan of each of its listens, which the host routes your reports by. The answer is `{ saved: true, listens }`, the number of listens it declares.
 
 Otherwise nothing is kept, and the answer says why:
 
@@ -398,7 +398,7 @@ A system's description goes out of date when someone changes the system, so the 
 
 An editor you build gets the customer's systems fresh on load, up to five minutes old while editing, and fresh on save. A change made in a system is seen by the next save. If a system cannot be described (its service is down), the host goes on with the description it has. Runs and editing do not ask that system again for a minute (`limits.describedAfterFailureSeconds`); a save or an editor loading asks again once five seconds have passed. Runs that start together share one describe of a system.
 
-A run describes again only the systems its program uses, and a delivery only those of the programs that listen for it. A customer with ten connected systems whose program reads one has that one described, once an hour at most. The host learns which systems a program uses from the check it keeps for the program. Another system described again, even with new fields, does not make that program's runs check again.
+A run describes again only the systems its program uses, and a delivery only those of the programs that listen for it. A customer with ten connected systems whose program reads one has that one described, once an hour at most. The host learns which systems a program uses from the check it keeps for the program; for a text it has not checked, a save and `recheck` check it first on the descriptions the host holds, and describe again only the systems that check read. Another system described again, even with new fields, does not make that program's runs check again.
 
 To tell a customer that a saved program no longer fits their systems before it next runs, call `host.recheck(tenant, { name })` in the background: after you are told a system's schema changed, or on a timer of your own. It describes again the systems the program uses, whatever their age, checks the program, and keeps the new check for its runs. It answers `{ checks, diagnostics }`, every diagnostic of the check, or null for a program the customer has not saved. When `checks` is false, the program's next run is refused before it starts. It starts no run and changes no saved text.
 
