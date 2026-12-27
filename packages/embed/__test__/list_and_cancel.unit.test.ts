@@ -133,6 +133,19 @@ async function connected(options: Partial<EmbeddedHostOptions> & { written?: str
   return { host, written, notes };
 }
 
+/** Which sets of the process hold `runId` right now, found by watching every
+ *  set it is added to: the host keeps the ids it stamped in memory and shows
+ *  no view of them, and what it must not keep is exactly that. */
+function whereAnIdIsRemembered(runId: string): { holding: () => Set<unknown>[]; seen: () => number; stop: () => void } {
+  const add = Set.prototype.add;
+  const sets = new Set<Set<unknown>>();
+  Set.prototype.add = function (this: Set<unknown>, value: unknown) {
+    if (value === runId) add.call(sets, this);
+    return add.call(this, value);
+  };
+  return { holding: () => [...sets].filter((set) => set.has(runId)), seen: () => sets.size, stop: () => void (Set.prototype.add = add) };
+}
+
 const CANCELLED = { status: 'failed', outcome: { ok: false, error: 'Cancelled by an operator' } };
 
 describe('the embedded host lists and cancels runs', () => {
@@ -229,6 +242,50 @@ describe('the embedded host lists and cancels runs', () => {
     expect(written).toEqual(['First']);
     expect(ends.get(inStep.runId)).toEqual(CANCELLED);
     expect(await host.unfinishedRuns('acme', 'twice')).toEqual([]);
+  });
+
+  it('forgets the id of a run it stamped once the run has ended, and at once for a run no step of its own is running', async () => {
+    const { store, ends } = storeOf();
+    // The store keeps its stamps where this test does not look for the host's memory.
+    const stamps: Record<string, true> = {};
+    store.runs.requestCancel = async ({ runId }) => void (stamps[runId] = true);
+    store.runs.cancelRequested = async ({ runId }) => stamps[runId] === true;
+    let release: () => void = () => undefined;
+    let reached: () => void = () => undefined;
+    const atFirstWrite = new Promise<void>((resolve) => (reached = resolve));
+    let writes = 0;
+    const a = await connected({
+      store,
+      beforeWrite: async () => {
+        writes += 1;
+        if (writes > 1) return;
+        reached();
+        await new Promise<void>((resolve) => (release = resolve));
+      },
+    });
+    const b = await connected({ store });
+    await a.host.save('acme', { name: 'twice', source: copier('Second', 'write book-[:Note]-> { Title: "First" }\n  ') });
+    const dispatched = a.host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('n1')] });
+    await atFirstWrite;
+    const [inStep] = await a.host.unfinishedRuns('acme', 'twice');
+
+    const remembered = whereAnIdIsRemembered(inStep.runId);
+    try {
+      // The host whose step this is remembers it while the step runs; the other has no step to wait for.
+      expect(await b.host.cancel('acme', inStep.runId)).toBe('cancelRequested');
+      expect(remembered.holding()).toEqual([]);
+      expect(await a.host.cancel('acme', inStep.runId)).toBe('cancelRequested');
+      expect(remembered.holding()).toHaveLength(1);
+
+      release();
+      const [outcome] = (await dispatched).runs;
+      expect(outcome.outcome).toEqual({ ok: false, error: 'Cancelled by an operator' });
+      expect(ends.get(inStep.runId)).toEqual(CANCELLED);
+      expect(remembered.seen()).toBeGreaterThan(0);
+      expect(remembered.holding()).toEqual([]);
+    } finally {
+      remembered.stop();
+    }
   });
 
   it('passes cancelCheckEvery to the engine, so a stretch that makes no request is asked within it and stops at the next ask', async () => {
