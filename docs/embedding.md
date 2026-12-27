@@ -378,7 +378,7 @@ for (const run of await host.unfinishedRuns(tenant, 'follow-up')) {
 `host.cancel(tenant, runId)` answers what it did:
 
 - `cancelled`: the run was waiting. It now ends failed with `Cancelled by an operator`, as `listen-fire cancel` leaves a run. No `tick`, report or reply wakes it again. Its text is never read, so you can cancel a run pinned to any release.
-- `cancelRequested`: the run was in a step. It stops before its next read or write, or within `limits.cancelCheckEvery` statements, and ends the same way. A step in another process that shares your store can take up to `limits.cancelReadEverySeconds` longer to notice (default three seconds).
+- `cancelRequested`: the run was in a step. It stops at the engine's next ask of the host, which comes before its next read or write (not before the first request of a statement just asked) and within `limits.cancelCheckEvery` statements, and ends the same way. A write that is the first request of a statement may therefore still go out after a cancel that landed while the statement computed. A step in another process that shares your store can take up to `limits.cancelReadEverySeconds` longer to notice (default three seconds).
 - `alreadyFinished` or `noSuchRun`: nothing was done.
 
 A run that the cancelled run started with `fire` is a run of its own, and keeps going.
