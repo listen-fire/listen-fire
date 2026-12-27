@@ -12,10 +12,11 @@ import { defineModule, type AdapterModuleMethods, type ModuleContext } from 'mod
 import { createEmbeddedHost, type EmbeddedHost } from '..';
 
 /** A notes system: `Note` with the fields `fields` holds now; each
- *  description of it counted, and failing while `down` says so. A second
- *  one is the same module under another name (`type`). */
+ *  description of it counted, answered after `slowMs`, and failing while
+ *  `down` says so. A second one is the same module under another name
+ *  (`type`). */
 function notesSystem(type = 'notes') {
-  const system = { fields: ['Title', 'Tag'], describes: 0, down: false };
+  const system = { fields: ['Title', 'Tag'], describes: 0, down: false, slowMs: 0 };
   const create = (_ctx: ModuleContext): AdapterModuleMethods => {
     const adapter: Adapter = {
       adapterType: type,
@@ -24,6 +25,7 @@ function notesSystem(type = 'notes') {
       // A description starts here; a write asks `describe` too, as it runs.
       listEntryPoints: async () => {
         system.describes += 1;
+        if (system.slowMs > 0) await new Promise((answered) => setTimeout(answered, system.slowMs));
         if (system.down) throw new Error('the notes service is down');
         return [{ typeId: 'Note', displayName: 'Note', readable: true, writable: true }];
       },
@@ -94,16 +96,18 @@ async function setup() {
   return { host, system, later, clock };
 }
 
-/** What `act` cost: describes asked, and how the engine came by each check. */
+/** What `act` cost: describes asked, and how the engine came by each check.
+ *  `checked` counts every check made: the run host's before a segment and
+ *  each segment's own. */
 async function counted<T>(system: { describes: number }, act: () => Promise<T>) {
-  const before = { describes: system.describes, ...rustRunStats.engineChecks, kept: rustRunStats.keptChecks };
+  const before = { describes: system.describes, ...rustRunStats.engineChecks, kept: rustRunStats.keptChecks, checkedBefore: rustRunStats.checkedBefore };
   const result = await act();
   const checks = rustRunStats.engineChecks;
   return {
     result,
     describes: system.describes - before.describes,
     cached: checks.cached - before.cached,
-    checked: checks.whole - before.whole + (checks.stillAhead - before.stillAhead),
+    checked: checks.whole - before.whole + (checks.stillAhead - before.stillAhead) + (rustRunStats.checkedBefore - before.checkedBefore),
     keptBefore: rustRunStats.keptChecks - before.kept,
   };
 }
@@ -119,11 +123,11 @@ function jotter(field: string): string {
 }
 
 /** Two systems on one tenant: `north` (notes) and `east` (jots). */
-async function twoSystems() {
+async function twoSystems(options: { checksKept?: number } = {}) {
   const clock = { now: new Date('2026-12-27T10:00:00.000Z') };
   const notes = notesSystem();
   const jots = notesSystem('jots');
-  const host = createEmbeddedHost({ modules: [notes.module, jots.module], now: () => clock.now });
+  const host = createEmbeddedHost({ modules: [notes.module, jots.module], now: () => clock.now, ...options });
   await host.connect('acme', { name: 'north', module: notes.module, credential: { book: 'north' } });
   await host.connect('acme', { name: 'east', module: jots.module, credential: { book: 'east' } });
   const later = (seconds: number) => {
@@ -154,7 +158,7 @@ describe('a run describes again only the systems its program uses', () => {
     expect(await runOk(host, 'b')).toBe(true);
     expect(jots.describes).toBeGreaterThan(before);
     const notesRun = await counted(notes, () => runOk(host, 'a'));
-    expect([notesRun.result, notesRun.checked, notesRun.cached]).toEqual([true, 0, 1]);
+    expect([notesRun.result, notesRun.checked, notesRun.keptBefore, notesRun.cached]).toEqual([true, 0, 1, 1]);
   });
 });
 
@@ -220,7 +224,8 @@ describe('the check cache of the embedded host', () => {
     system.fields.push('Colour');
     later(3_601);
     const changed = await counted(system, () => runOk(host, 'a'));
-    expect([changed.result, changed.keptBefore, changed.cached, changed.checked]).toEqual([true, 0, 1, 0]);
+    // The run host's check before the segment checks the text afresh; the segment is handed its answer.
+    expect([changed.result, changed.keptBefore, changed.cached, changed.checked]).toEqual([true, 0, 1, 1]);
     expect((await counted(system, () => runOk(host, 'a'))).keptBefore).toBe(1);
     system.fields = ['Title'];
     later(3_601);

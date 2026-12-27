@@ -89,6 +89,20 @@ fn the_entry_made_without_a_run_is_the_one_a_run_hands_back() {
     assert_eq!(crate::run::check_cache_entry(&request.to_string()), json!({ "refused": true }));
 }
 
+/// Handed an entry kept for the text, the host's request is decided by the
+/// engine's own key, as a stretch handed it is: a match makes no check, a
+/// miss checks and hands back the fresh entry.
+#[test]
+fn an_entry_asked_for_with_a_kept_one_is_decided_by_the_key() {
+    let (_, fresh, _) = first_run();
+    let request = json!({ "source": SOURCE, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "catalog": catalog(), "kept": fresh });
+    assert_eq!(crate::run::check_cache_entry(&request.to_string()), json!({ "matches": true }));
+    let mut other = fresh.clone();
+    other["key"] = json!("another key");
+    let request = json!({ "source": SOURCE, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "catalog": catalog(), "kept": other });
+    assert_eq!(crate::run::check_cache_entry(&request.to_string()), json!({ "freshCheck": fresh }));
+}
+
 #[test]
 fn a_host_that_keeps_no_check_gets_no_check_members() {
     let (done, _) = drive(&input(catalog(), None));

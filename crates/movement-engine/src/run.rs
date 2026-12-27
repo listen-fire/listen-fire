@@ -872,13 +872,19 @@ struct EntryRequest {
     catalog: Box<RawValue>,
     #[serde(default, deserialize_with = "present")]
     snapshot_models: Option<Json>,
+    /// An entry the host kept for the same text: `{matches: true}`, and no
+    /// check, when this request's key is the one it was made under, as a
+    /// stretch handed it decides.
+    #[serde(default)]
+    kept: Option<crate::check_cache::KeptCheck>,
 }
 
 /// The entry a stretch of `request`'s text would hand back
 /// (`{freshCheck}`), made by the check that stretch makes: a host keeps it
 /// at save and hands it to the first run. `{refused: true}` for a text the
-/// check refuses (the host's own check says why), or `{error}` for a
-/// request that does not read.
+/// check refuses (the host's own check says why), `{matches: true}` for a
+/// `kept` entry the key matches, or `{error}` for a request that does not
+/// read.
 pub fn check_cache_entry(request: &str) -> Json {
     let request: EntryRequest = match serde_json::from_str(request) {
         Ok(request) => request,
@@ -893,13 +899,14 @@ pub fn check_cache_entry(request: &str) -> Json {
         Ok(checked) => checked,
         Err(_) => return json!({ "error": "the snapshot's models do not read" }),
     };
+    let base = crate::check_cache::KeyBase::new(crate::check_cache::engine_build(), &request.source, &request.language_version, request.catalog.get(), &checked_against);
+    if request.kept.as_ref().is_some_and(|kept| base.matches(kept, &crate::env_services::EnvZones)) {
+        return json!({ "matches": true });
+    }
     let zones = crate::check_cache::NotedZones::new(&crate::env_services::EnvZones);
     let (checked, reads) = movement_parser::catalog::snapshot::noting_schema_reads(|| native_check(&root.program, &checked_against, &ResumeCheck::Whole { unsaved: Vec::new() }, &zones, &mut Vec::new()));
     match checked {
-        Ok(answer) => {
-            let base = crate::check_cache::KeyBase::new(crate::check_cache::engine_build(), &request.source, &request.language_version, request.catalog.get(), &checked_against);
-            json!({ "freshCheck": base.entry(&reads, &zones.asked(), &answer) })
-        }
+        Ok(answer) => json!({ "freshCheck": base.entry(&reads, &zones.asked(), &answer) }),
         Err(_) => json!({ "refused": true }),
     }
 }

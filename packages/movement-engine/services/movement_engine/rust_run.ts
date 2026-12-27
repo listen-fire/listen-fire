@@ -33,10 +33,12 @@ export async function runMovement(given: RunMovementInput): Promise<MovementRunR
   const checkCache = checkBeforeRustSegment(input, (): CheckCacheSlot | undefined => {
     const check = checkInputOf(input);
     if (input.keptChecks === undefined) {
+      rustRunStats.checkedBefore += 1;
       checkPinnedInRust(check);
       return input.checkCache;
     }
     if (input.keptChecks.check(check)) rustRunStats.keptChecks += 1;
+    else rustRunStats.checkedBefore += 1;
     return input.checkCache ?? input.keptChecks.slotFor(check);
   });
   const handed = checkCache !== undefined ? { ...input, checkCache } : input;

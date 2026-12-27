@@ -15,6 +15,8 @@
  *   no host request made;
  * - `keptChecks`: runs whose check before the segment a kept pass answered
  *   (`RunMovementInput.keptChecks`), the checker not asked;
+ * - `checkedBefore`: runs whose check before the segment the checker made
+ *   (no kept pass answered it, or the host keeps none);
  * - `engineChecks`: segments whose host keeps checks (`checkCache`), by how
  *   the engine came by its check's answer: the kept one (`cached`), a check
  *   of the whole text (`whole`), a resume's check of only the code still
@@ -30,6 +32,7 @@ export const rustRunStats: {
   unsupported: Record<string, number>;
   endedAtCheck: number;
   keptChecks: number;
+  checkedBefore: number;
   engineChecks: Record<CheckMade, number>;
   failedCheckMidRun: number;
   shimFaults: number;
@@ -39,6 +42,7 @@ export const rustRunStats: {
   unsupported: {},
   endedAtCheck: 0,
   keptChecks: 0,
+  checkedBefore: 0,
   engineChecks: noEngineChecks(),
   failedCheckMidRun: 0,
   shimFaults: 0,
@@ -58,6 +62,7 @@ export function resetRustRunStats(): void {
   rustRunStats.unsupported = {};
   rustRunStats.endedAtCheck = 0;
   rustRunStats.keptChecks = 0;
+  rustRunStats.checkedBefore = 0;
   rustRunStats.engineChecks = noEngineChecks();
   rustRunStats.failedCheckMidRun = 0;
   rustRunStats.shimFaults = 0;

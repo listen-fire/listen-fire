@@ -326,22 +326,26 @@ export function isCheckCacheEntry(value: unknown): value is CheckCacheEntry {
 /** The entry a run of `source` on `snapshot` would hand back for its host's
  *  check cache, made by the check that run makes, without running anything:
  *  undefined when that check refuses the text (the host's own check says
- *  why). */
+ *  why). With `kept`, an earlier entry of the same text: `kept` itself
+ *  when the engine's key, computed from this request, matches it, with no
+ *  check made, as a run handed it would. */
 export function checkCacheEntryInRust(
   source: string,
   snapshot: CatalogSnapshot,
-  options: { languageVersion: string; snapshotModels?: readonly string[] | null },
+  options: { languageVersion: string; snapshotModels?: readonly string[] | null; kept?: CheckCacheEntry },
 ): CheckCacheEntry | undefined {
   const request = {
     source,
     languageVersion: options.languageVersion,
     catalog: snapshot,
     ...(options.snapshotModels !== undefined ? { snapshotModels: options.snapshotModels } : {}),
+    ...(options.kept !== undefined ? { kept: options.kept } : {}),
   };
   const reply = callCheckCacheEntry(JSON.stringify(request));
   const json: unknown = reply.json;
   if (!reply.ok) throw RustCheckRefused.of(json);
   if (isRecord(json) && json.refused === true) return undefined;
+  if (isRecord(json) && json.matches === true && options.kept !== undefined) return options.kept;
   if (isRecord(json) && isCheckCacheEntry(json.freshCheck)) return json.freshCheck;
   throw new Error(`the engine answered no check cache entry: ${JSON.stringify(json)?.slice(0, 200)}`);
 }

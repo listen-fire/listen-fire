@@ -136,15 +136,23 @@ export class KeptChecks {
 
   /** The check of `input` before its segment, unless the same check passed
    *  before: made by the engine, whose answer is kept for the segment. A
-   *  text it refuses is checked by `checkPinnedInRust`, which throws why.
-   *  True when a kept pass answered. */
+   *  pass kept for the same text on a catalog that differs only in its
+   *  connected systems' descriptions answers when the engine's own key
+   *  matches it (a system the text does not use, described again, costs no
+   *  check). A text it refuses is checked by `checkPinnedInRust`, which
+   *  throws why. True when a kept pass answered. */
   check(input: CheckInput): boolean {
-    if (this.#kept.has(checkKeyOf(input))) return true;
-    if (this.answerOf(input) === undefined) {
+    const key = checkKeyOf(input);
+    if (this.#kept.has(key)) return true;
+    const kept = this.#byText.get(textKeyOf(input));
+    const entry = checkCacheEntryOf(input, kept);
+    if (entry === undefined) {
       checkPinnedInRust(input);
-      this.#set(checkKeyOf(input), null);
+      this.#set(key, null);
+      return false;
     }
-    return false;
+    this.#set(key, entry, textKeyOf(input));
+    return entry === kept;
   }
 
   /** The answer of `input`'s check: the kept one, else made now by the
@@ -219,14 +227,16 @@ export interface CheckCacheSlot {
  * for the cache, with nothing run: its catalog, models and pin written as
  * the segment's input writes them (rust_engine.ts `segmentInput`), so the
  * segment computes the same key. Undefined for a text the check refuses;
- * throws for a pin or a parse it refuses, as `parsePinned`.
+ * throws for a pin or a parse it refuses, as `parsePinned`. `kept` itself,
+ * with no check made, when the engine's key matches it, as a segment handed
+ * it would decide.
  */
-export function checkCacheEntryOf(input: CheckInput): CheckCacheEntry | undefined {
+export function checkCacheEntryOf(input: CheckInput, kept?: CheckCacheEntry): CheckCacheEntry | undefined {
   parsePinned(input);
   return checkCacheEntryInRust(
     input.source,
     { ...input.catalog, models: runChatModels(input.catalog) },
-    { languageVersion: input.languageVersion ?? LANGUAGE_VERSION, snapshotModels: input.catalog.models ?? null },
+    { languageVersion: input.languageVersion ?? LANGUAGE_VERSION, snapshotModels: input.catalog.models ?? null, ...(kept !== undefined ? { kept } : {}) },
   );
 }
 
