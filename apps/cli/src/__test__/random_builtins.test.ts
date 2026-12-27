@@ -3,10 +3,12 @@
 // `Amount` (deals_module), `listen-fire check`, `listen-fire run`, and the
 // run's answer read back with `listen-fire runs show`. The host owns each
 // run's seed: a fresh one per run, stored with it, or the one `--seed` gives.
-// What a run draws is fixed by its seed and how many it has drawn, so a run
-// that waits between two draws answers as one that never waited. The record
-// shows the seed and each draw. A spelling of another language is answered
-// with the built in it means.
+// What a run draws is fixed by its seed and the place of each draw: the
+// address of the statement it is in and its order among that statement's
+// draws. So a run that waits between two draws answers as one that never
+// waited, and the tool and the embedded host draw the same. The record shows
+// the seed and each draw with its place. A spelling of another language is
+// answered with the built in it means.
 
 import './no_module_process';
 import { test } from 'node:test';
@@ -20,20 +22,37 @@ const HEADER = `crm = connect #crm
 
 `;
 
-/** The generator every host and engine path shares: SplitMix64, its n-th
- *  output read as a fraction of 53 bits, times the most, rounded down. */
-function draws(seed: number): (max: number) => number {
-  const mask = (1n << 64n) - 1n;
-  let state = BigInt(seed);
-  return (max) => {
-    state = (state + 0x9e3779b97f4a7c15n) & mask;
-    let z = state;
-    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & mask;
-    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & mask;
-    z = z ^ (z >> 31n);
-    const fraction = Number(z >> 11n) / 2 ** 53;
-    return Math.min(Math.floor(fraction * max), max - 1);
-  };
+const MASK = (1n << 64n) - 1n;
+
+/** The `n`-th output (from 0) of SplitMix64 started at `seed`. */
+function splitmix(seed: bigint, n: bigint): bigint {
+  let z = (seed + (n + 1n) * 0x9e3779b97f4a7c15n) & MASK;
+  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK;
+  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & MASK;
+  return z ^ (z >> 31n);
+}
+
+/** FNV-1a, 64 bits, over the text's UTF-8 bytes. */
+function fnv(text: string): bigint {
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(text)) hash = ((hash ^ BigInt(byte)) * 0x100000001b3n) & MASK;
+  return hash;
+}
+
+/** The numbers one call draws, as every host and engine path draws them:
+ *  the seed mixed with the hash of the statement's address gives the
+ *  address's stream, the call's order among the statement's draws picks
+ *  that stream's output, and that output's own outputs, read as fractions of
+ *  53 bits, times the most, rounded down, are the call's numbers in turn. */
+function drawsAt(seed: number, address: string, draw: number): (max: number) => number {
+  const call = splitmix(BigInt(seed) ^ fnv(address), BigInt(draw));
+  let made = 0n;
+  return (max) => Math.floor((Number(splitmix(call, made++) >> 11n) / 2 ** 53) * max);
+}
+
+/** A whole number from 0 up to `max` drawn by the call at `address`, `draw`. */
+function drawn(seed: number, address: string, draw: number, max: number): number {
+  return drawsAt(seed, address, draw)(max);
 }
 
 function shuffled<T>(xs: T[], draw: (max: number) => number): T[] {
@@ -75,6 +94,7 @@ const RANDOM = `${HEADER}function draws(run: <manual-[:Invocations]->>) {
     sampleNone: List.sample(names, 0),
     sampleNegative: List.sample(names, -1),
     after: Number.random(1000000),
+    die: Number.random(6) + 1,
   }
 }
 
@@ -83,23 +103,26 @@ listen to manual-[:Invocations]-> fire draws
 
 const NAMES = ['Osprey', 'Kestrel', 'Vireo'];
 
+/** Every call is in the one `return` statement, the function's second (`s1`),
+ *  and takes its place in the order the object's members are written. */
 function expected(seed: number): Record<string, unknown> {
-  const draw = draws(seed);
+  const at = (draw: number) => drawsAt(seed, 's1', draw);
   return {
-    random: draw(1000000),
-    one: draw(1),
-    zero: null,
-    negative: null,
-    fraction: null,
-    pastLargest: null,
-    largest: draw(9007199254740991),
-    shuffle: shuffled(NAMES, draw),
+    random: at(0)(1000000),
+    one: 0,
+    zero: 0,
+    negative: at(3)(-3),
+    fraction: at(4)(2.5),
+    pastLargest: at(5)(9007199254740992),
+    largest: at(6)(9007199254740991),
+    shuffle: shuffled(NAMES, at(7)),
     shuffleEmpty: [],
-    sample: sampled(NAMES, 2, draw),
+    sample: sampled(NAMES, 2, at(9)),
     samplePastTheCount: NAMES,
     sampleNone: [],
     sampleNegative: [],
-    after: draw(1000000),
+    after: at(13)(1000000),
+    die: at(14)(6) + 1,
   };
 }
 
@@ -142,7 +165,62 @@ test('every random built in checks clean, runs, and answers from the seed it is 
     const run = shown(dir, runId(ran.out));
     assert.equal(run.status, 'completed', JSON.stringify(run));
     assert.equal(run.seed, seed);
-    assert.deepEqual(run.returned.value, expected(seed));
+    const value = run.returned.value as Record<string, number>;
+    assert.deepEqual(value, expected(seed));
+    assert.ok(value.negative >= -3 && value.negative <= 0 && [0, 1, 2].includes(value.fraction), JSON.stringify(value));
+  }
+});
+
+const PLACES = `${HEADER}function twice() {
+  return Number.random(1000000)
+}
+
+function draws(run: <manual-[:Invocations]->>) {
+  same = [Number.random(1000000), Number.random(1000000)]
+  here = twice()
+  there = twice()
+  each = map([1, 2, 3], (n) => Number.random(1000000))
+  return { same: same, here: here, there: there, each: each }
+}
+
+listen to manual-[:Invocations]-> fire draws
+`;
+
+test('two draws on one line differ, one function draws by where it is called from, and each member draws its own', () => {
+  const dir = dealsProject(PLACES);
+  const ran = lf(dir, 'run', 'draws', '--seed', '42');
+  assert.equal(ran.code, 0, ran.out);
+  const run = shown(dir, runId(ran.out));
+  assert.equal(run.status, 'completed', JSON.stringify(run));
+  const value = run.returned.value as { same: number[]; here: number; there: number; each: number[] };
+  assert.deepEqual(value, {
+    same: [drawn(42, 's0', 0, 1000000), drawn(42, 's0', 1, 1000000)],
+    here: drawn(42, 's1.c0.s0', 0, 1000000),
+    there: drawn(42, 's2.c0.s0', 0, 1000000),
+    each: [0, 1, 2].map((member) => drawn(42, `s3.c0.i${member}.s0`, 0, 1000000)),
+  });
+  const all = [...value.same, value.here, value.there, ...value.each];
+  assert.equal(new Set(all).size, all.length, `every place draws its own number: ${JSON.stringify(all)}`);
+});
+
+/** The same program and seeds as the embedded host's test of a run's draws
+ *  (packages/embed/__test__/embedded_host.unit.test.ts): both read these numbers. */
+const ROLL = `function roll(run: <manual-[:Invocations]->>) {
+  return Number.random(1000000)
+}
+
+listen to manual-[:Invocations]-> fire roll
+`;
+const ROLLED: Record<number, number> = { 42: 236571, 7: 199351 };
+
+test('the same seed draws the same numbers through the tool as through the embedded host', () => {
+  const dir = dealsProject(ROLL);
+  for (const seed of [42, 7]) {
+    assert.equal(drawn(seed, 's0', 0, 1000000), ROLLED[seed]);
+    const ran = lf(dir, 'run', 'roll', '--seed', String(seed));
+    assert.equal(ran.code, 0, ran.out);
+    const run = shown(dir, runId(ran.out));
+    assert.equal(run.returned.value, ROLLED[seed], JSON.stringify(run));
   }
 });
 
@@ -161,24 +239,19 @@ listen to manual-[:Invocations]-> fire draws
   assert.equal(ran.code, 0, ran.out);
   const id = runId(ran.out);
   const run = shown(dir, id);
-  const roll = draws(42)(6);
+  const roll = drawn(42, 's0', 0, 6);
   const random = run.trace.filter((entry) => entry.kind === 'random').map(({ kind: _, address: _a, place: _p, ...entry }) => entry);
+  // Each entry names its place: `at`, the statement's address as the trace
+  // writes one, and `draw`, the call's order among that statement's draws.
   // A shuffle's answer is recorded as the place each member came from.
-  const expectedEntries: Record<string, unknown>[] = [{ call: 'Number.random', seed: 42, from: 0, draws: 1, answer: roll }];
-  if (roll !== 0) expectedEntries.push({ call: 'List.shuffle', seed: 42, from: 1, draws: 2, answer: shuffled([0, 1, 2], replay(42, 1)) });
+  const expectedEntries: Record<string, unknown>[] = [{ call: 'Number.random', seed: 42, at: 's0', draw: 0, answer: roll }];
+  if (roll !== 0) expectedEntries.push({ call: 'List.shuffle', seed: 42, at: 's2', draw: 0, answer: shuffled([0, 1, 2], drawsAt(42, 's2', 0)) });
   assert.deepEqual(random, expectedEntries, JSON.stringify(run.trace));
   const text = lf(dir, 'runs', 'show', id);
   assert.equal(text.code, 0, text.out);
   assert.match(text.out, /seed 42/);
-  assert.match(text.out, new RegExp(`random Number\\.random: ${roll} \\(seed 42; drew 1 after 0\\)`));
+  assert.match(text.out, new RegExp(`random Number\\.random: ${roll} \\(seed 42; at s0, draw 0\\)`));
 });
-
-/** A draw function that has already made `made` draws of the seed. */
-function replay(seed: number, made: number): (max: number) => number {
-  const draw = draws(seed);
-  for (let i = 0; i < made; i++) draw(1);
-  return draw;
-}
 
 const WAITS = (wait: string) => `${HEADER}function draws(run: <manual-[:Invocations]->>) {
   before = Number.random(1000000)
@@ -221,8 +294,7 @@ test('a run given no seed gets a fresh one from the host, kept with the run', ()
     const run = shown(dir, runId(ran.out));
     assert.equal(run.status, 'completed', JSON.stringify(run));
     assert.ok(Number.isSafeInteger(run.seed) && (run.seed as number) >= 0, String(run.seed));
-    const draw = draws(run.seed as number);
-    assert.equal((run.returned.value as { before: number }).before, draw(1000000));
+    assert.equal((run.returned.value as { before: number }).before, drawn(run.seed as number, 's0', 0, 1000000));
     return run.seed;
   });
   assert.notEqual(seeds[0], seeds[1]);

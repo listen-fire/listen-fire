@@ -119,15 +119,26 @@ function noteArrived(title: string): Arrival {
   return { edge: 'Note', identity: 'n1', version: title, landing: { recordId: 'n1', recordType: 'Note', fields: { Title: title } } };
 }
 
-/** SplitMix64's first output from `seed` as `Number.random(max)` reads it. */
+/** `Number.random(max)` as the first draw of a function's first statement
+ *  (`s0`) reads it: SplitMix64 from the seed mixed with the FNV-1a hash of
+ *  the address, its output for the draw's order (0), then that output's own
+ *  first output, as a fraction of 53 bits, times `max`, rounded down. */
 function firstDraw(seed: number, max: number): number {
   const mask = (1n << 64n) - 1n;
-  let z = (BigInt(seed) + 0x9e3779b97f4a7c15n) & mask;
-  z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & mask;
-  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & mask;
-  z = z ^ (z >> 31n);
-  return Math.min(Math.floor((Number(z >> 11n) / 2 ** 53) * max), max - 1);
+  const splitmix = (start: bigint, n: bigint): bigint => {
+    let z = (start + (n + 1n) * 0x9e3779b97f4a7c15n) & mask;
+    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & mask;
+    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & mask;
+    return z ^ (z >> 31n);
+  };
+  let hash = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode('s0')) hash = ((hash ^ BigInt(byte)) * 0x100000001b3n) & mask;
+  return Math.floor((Number(splitmix(splitmix(BigInt(seed) ^ hash, 0n), 0n) >> 11n) / 2 ** 53) * max);
 }
+
+/** The numbers the tool's test of the same program and seeds reads
+ *  (apps/cli/src/__test__/random_builtins.test.ts). */
+const ROLLED: Record<number, number> = { 42: 236571, 7: 199351 };
 
 function setup(options: { now?: () => Date } = {}) {
   const written: Written[] = [];
@@ -178,7 +189,8 @@ listen to manual-[:Invocations]-> fire roll
     expect(await host.save('acme', { name: 'roll', source })).toEqual({ saved: true, listens: 1 });
     for (const seed of [42, 7]) {
       const [ran] = await host.run('acme', { program: 'roll', readsReturned: true, seed });
-      expect(ran?.outcome).toMatchObject({ ok: true, returned: firstDraw(seed, 1000000) });
+      expect(firstDraw(seed, 1000000)).toBe(ROLLED[seed]);
+      expect(ran?.outcome).toMatchObject({ ok: true, returned: ROLLED[seed] });
       expect((await store.runs.get(ran?.runId ?? ''))?.input.seed).toBe(seed);
     }
     // Given none, each run gets a fresh one, kept as given.
