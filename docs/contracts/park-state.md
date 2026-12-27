@@ -107,6 +107,7 @@ Beside the state, a host records why a leaf waits. The core owns three reasons: 
 
 ## Changes
 
+- **Version 4, unchanged (unreleased):** a run parked inside a fold whose answer is its last carried value (`reduce`, `List.indexFold`, `List.reduceRight`, `List.foldUntil`, `Number.range`) saves that last carried value, and each member before it as answered with nothing kept. A resume reads past those members. No member is added: the park of a fold in 0.18.2 wakes under this release, and a park of this release wakes under 0.18.2, which also reads past a member kept as answered with nothing.
 - **Version 4, unchanged (unreleased):** `key` on a journal's call event. A function called in a walk's WHERE or ORDER BY is called once per record, and a run paused there reads the walk again when it comes back, maybe in another order. So such a call's answer is kept under its callee and what its arguments name (a stored record by its address), and handed back only to a call under the same key: a record new since the pause has its call made, and an answer whose record is gone is handed to no other. Optional: an ordinary call carries none and is handed back by `index`, as before.
 - **Version 4, unchanged (unreleased):** `randomSeed`, the seed a run draws at random from, so a resume draws from the seed the run began with, whatever seed its host hands the segment. A draw is fixed by the seed and its place in the program, so nothing else about the draws is kept. Optional: a state without it (it drew nothing, or an earlier engine parked it) takes the host's seed.
 
