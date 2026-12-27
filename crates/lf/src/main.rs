@@ -64,6 +64,7 @@ mod capabilities;
 mod listen_name;
 mod catalog;
 mod check;
+mod check_cache;
 mod completion;
 mod connect;
 #[cfg(feature = "serve")]

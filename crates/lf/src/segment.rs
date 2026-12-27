@@ -602,6 +602,7 @@ fn input_text(host: &SegmentHost<'_>, input: &SegmentInput<'_>) -> Result<String
     }
     segment.insert("source".into(), json!(input.source));
     segment.insert("nativeCheck".into(), json!(true));
+    segment.insert("checkCache".into(), crate::check_cache::handed(input.source, input.language_version));
     segment.insert("snapshotModels".into(), input.catalog.get("models").map(json_of_js).unwrap_or(Json::Null));
     segment.insert("languageVersion".into(), json!(input.language_version));
     if let Some(movement_name) = input.movement_name {
@@ -659,6 +660,9 @@ pub async fn run_segment(host: &SegmentHost<'_>, input: SegmentInput<'_>) -> Res
     let text = input_text(host, &input).map_err(|message| Ended::Failed(message.into()))?;
     let wall_clock = segment_wall_clock().map_err(|message| Ended::Failed(message.into()))?;
     let done = drive(host, &text, wall_clock).await;
+    if let Ok(done) = &done {
+        crate::check_cache::keep(&host.run_id, input.source, input.language_version, done);
+    }
     // What it spent is the run's whatever the segment came to: the money is gone. So are the requests it made:
     // the next segment of the run starts from the total.
     let spent: f64 = host.spent.borrow().values().sum::<f64>() + host.late.close() as f64;
@@ -695,6 +699,7 @@ pub async fn read_positions(host: &SegmentHost<'_>, input: SegmentInput<'_>) -> 
     let text = input_text(host, &input)?;
     let wall_clock = segment_wall_clock()?;
     let done = drive(host, &text, wall_clock).await.map_err(|Fault(message)| message)?;
+    crate::check_cache::keep(&host.run_id, input.source, input.language_version, &done);
     if let Some(error) = done.get("thrown") {
         return Err(match failure_of(host, error) {
             Ended::Failed(failure) => failure.message,
