@@ -3197,7 +3197,7 @@ impl Parser {
     fn refuse_path_or_index_end(&mut self, verb: &str) -> SResult<()> {
         if self.is('.') || self.is('[') {
             return self.fail(format!(
-                "'{verb}' takes a plain name on each side, but found {}. Bind the record to a name on the line before, for example `dest = best.Dest`, then use `dest`.",
+                "'{verb}' takes a plain name on each side, but found {}. Bind the record to a name on the line before, for example `owner = pick.Owner`, then use `owner`.",
                 self.describe_here()
             ));
         }
@@ -5851,14 +5851,14 @@ mod tests {
         let message = |source: &str| error(source)["message"].as_str().unwrap().to_string();
         let remedy = |verb: &str, found: &str| {
             format!(
-                "'{verb}' takes a plain name on each side, but found {found}. Bind the record to a name on the line before, for example `dest = best.Dest`, then use `dest`."
+                "'{verb}' takes a plain name on each side, but found {found}. Bind the record to a name on the line before, for example `owner = pick.Owner`, then use `owner`."
             )
         };
-        assert_eq!(message("link e -[:Edge]-> best.Dest"), remedy("link", "'.'"));
+        assert_eq!(message("link e -[:Edge]-> pick.Owner"), remedy("link", "'.'"));
         assert_eq!(message("link e -[:Edge]-> o[0]"), remedy("link", "'['"));
-        assert_eq!(message("link best.Dest -[:Edge]-> d"), remedy("link", "'.'"));
+        assert_eq!(message("link pick.Owner -[:Edge]-> d"), remedy("link", "'.'"));
         assert_eq!(message("link o[0] -[:Edge]-> d"), remedy("link", "'['"));
-        assert_eq!(message("unlink e -[:Edge]-> best.Dest"), remedy("unlink", "'.'"));
+        assert_eq!(message("unlink e -[:Edge]-> pick.Owner"), remedy("unlink", "'.'"));
         assert_eq!(message("unlink o[0] -[:Edge]-> d"), remedy("unlink", "'['"));
     }
 
