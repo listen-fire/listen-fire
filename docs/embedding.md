@@ -397,6 +397,8 @@ A system's description goes out of date when someone changes the system, so the 
 
 An editor you build gets the customer's systems fresh on load, up to five minutes old while editing, and fresh on save. A change made in a system is seen by the next save. If a system cannot be described (its service is down), the host goes on with the description it has and asks again next time.
 
+A run describes again only the systems its program uses, and a delivery only those of the programs that listen for it. A customer with ten connected systems whose program reads one has that one described, once an hour at most. The host learns which systems a program uses from the check it keeps for the program. Another system described again, even with new fields, does not make that program's runs check again.
+
 A run that waits is woken against the catalog it started with.
 
 ### Options
