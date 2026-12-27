@@ -49,7 +49,9 @@ pub struct Walk {
 
 /// The `walk` entry: `walk`'s hops off `walk.connection` in the program
 /// `input` carries, and its `done`.
-pub async fn segment(host: Host, input: SegmentInput, walk: Walk) -> Json {
+pub async fn segment(host: Host, mut input: SegmentInput, walk: Walk) -> Json {
+    // A walk is no run: nothing can cancel it, so its requests ask no gate.
+    input.cancellable = false;
     let ledger = crate::ledger::Ledger::new(&input.spend);
     let walked = match crate::run::open(&host, &input, &ledger).await {
         Ok(run) => {

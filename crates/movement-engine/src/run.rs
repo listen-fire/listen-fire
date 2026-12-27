@@ -9,7 +9,7 @@
 //!    snapshot's `instantiate`), the movement picked, the source adapter
 //!    resolved (`adapters.resolve`), the event seeded (`seedEventPosition`);
 //! 3. `interpretBody` over the movement's statements, the cancel gate asked
-//!    at each (`control.cancelled`): `x = <expr>`, `if`/`else`, `return`,
+//!    as crate::cancel_gate says (`control.cancelled`): `x = <expr>`, `if`/`else`, `return`,
 //!    writes (crate::write), node and graph literals (crate::node), calls of
 //!    the program's movements (crate::call), body constructions, `sleep` (a
 //!    park: crate::park) — or, resuming, the parked leaf's continuation;
@@ -207,14 +207,21 @@ pub struct SegmentInput {
     pub recording: Option<Recording>,
     /// Whether anything can cancel the run. A host with no source of
     /// cancellation says false, and is never asked `control.cancel`: each ask
-    /// is a round trip out of the engine, one before every statement.
-    /// Absent: true.
+    /// is a round trip out of the engine. Absent: true.
     #[serde(default = "cancellable_by_default")]
     pub cancellable: bool,
+    /// The most statements a run that can be cancelled runs between two asks
+    /// of `control.cancel` (crate::cancel_gate), 1 or more. Absent: 256.
+    #[serde(default = "check_every_by_default")]
+    pub cancel_check_every: u32,
 }
 
 fn cancellable_by_default() -> bool {
     true
+}
+
+fn check_every_by_default() -> u32 {
+    crate::cancel_gate::DEFAULT_CHECK_EVERY
 }
 
 /// A field that is there, null included (serde reads a null `Option` as
@@ -315,6 +322,13 @@ fn legacy_extraction() -> Failure {
 /// a program that reaches here unchecked fails by its name.
 pub(crate) fn lazy_retired() -> Stop {
     Stop::Thrown(Failure::engine("MOVENG_RUNTIME", "'lazy' is retired in 0.14; replace it with a closure (`x = () => W`, read as `x()`) — the checker should have caught this".into()))
+}
+
+/// What a request the cancel gate stopped fails with, wherever it was made.
+/// The run ends cancelled whatever catches it (crate::cancel_gate), so it
+/// is never the run's failure.
+fn cancelled_before_request() -> Failure {
+    Failure::engine("MOVENG_RUNTIME", "the run was cancelled before this request left it".into())
 }
 
 /// How a run stops early.
@@ -507,6 +521,8 @@ pub(crate) struct Run<'a> {
     pub(crate) now_ms: f64,
     /// The run's seed, and whether the run has drawn from it.
     pub(crate) draws: crate::random::Draws,
+    /// When the segment next asks whether the run was cancelled.
+    pub(crate) cancel: crate::cancel_gate::CancelGate,
     pub(crate) catalog: CatalogSnapshot,
     pub(crate) checked: Checked,
     /// Aliased imports: local name → the catalog's name.
@@ -614,8 +630,16 @@ pub(crate) struct Run<'a> {
 }
 
 async fn run(host: &Host, input: &SegmentInput, ledger: &crate::ledger::Ledger) -> Result<Json, Stop> {
+    if input.cancel_check_every == 0 {
+        return Err(Stop::Declined("cancel_check_every_zero".into()));
+    }
     let run = open(host, input, ledger).await?;
-    let outcome = run.execute().await;
+    let outcome = match run.execute().await {
+        // A request met the cancel before the body could stop at a
+        // boundary (as the run opened, or as it ended).
+        Err(Stop::Thrown(_) | Stop::Failed(..)) if run.cancel.found() => Ok(run.result(true, None)),
+        outcome => outcome,
+    };
     // What the segment traced after its last statement's hand-over (a park,
     // a failure, a body that never ran). The TypeScript hands it over as its
     // segment closes, where a failure to is logged and never the run's
@@ -716,6 +740,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         event: event.clone(),
         now_ms,
         draws,
+        cancel: crate::cancel_gate::CancelGate::new(input.cancel_check_every),
         catalog,
         checked,
         recorder,
@@ -1752,17 +1777,23 @@ impl Run<'_> {
             let mut replay = Some(replay);
             for (index, statement) in statements.iter().enumerate().skip(from) {
                 let at = address.stmt(index);
-                // The cancel gate: a requested cancel stops the run at the
-                // next statement boundary, never mid-statement.
-                if self.cancel_requested(host::control::cancelled(self.segment())).await.map_err(Stop::Thrown)? {
+                // The cancel gate at a statement boundary, when one is due
+                // (crate::cancel_gate): never mid-statement.
+                if self.cancel.statement_due() && self.cancel_requested(host::control::cancelled(self.segment())).await.map_err(Stop::Thrown)? {
                     return Err(Stop::Cancelled);
                 }
+                self.cancel.statement_runs();
                 // The statement is the site of the calls it makes.
                 let place = self.recorder.place(&scope.written_in(), statement.span().start);
                 let site = crate::flow::Site::new(at.clone(), scope.clone(), replay.take().unwrap_or_default(), place);
                 self.call_sites.borrow_mut().push(site);
                 self.record(TraceEntry::Statement);
-                let ran = self.statement_at(statement, scope, &at, &format!("{path}/{index}")).await;
+                let ran = match self.statement_at(statement, scope, &at, &format!("{path}/{index}")).await {
+                    // A request the statement made met the cancel: the run
+                    // stops as it would at the boundary, with no failure.
+                    Err(Stop::Thrown(_)) if self.cancel.found() => Err(Stop::Cancelled),
+                    ran => ran,
+                };
                 if let Err(Stop::Thrown(failure)) = &ran {
                     self.trace_failure(&at, failure);
                 }
@@ -2851,7 +2882,14 @@ impl Run<'_> {
     }
 
     pub(crate) async fn ask(&self, request: host::Request) -> Result<Option<Json>, Failure> {
-        self.host.request(request).await.map_err(Failure::Host)
+        let gated = self.input.cancellable && crate::cancel_gate::leaves_the_run(&request);
+        if gated && self.cancel.request_due() && self.cancel_requested(host::control::cancelled(self.segment())).await? {
+            return Err(cancelled_before_request());
+        }
+        self.cancel.exchanged();
+        let answer = self.host.request(request).await.map_err(Failure::Host);
+        self.cancel.exchanged();
+        answer
     }
 
     /// `value` for a host request. A record is never a host request's value:
@@ -2869,17 +2907,19 @@ impl Run<'_> {
         })
     }
 
-    async fn ask_bool(&self, request: host::Request) -> Result<bool, Failure> {
-        Ok(self.ask(request).await?.is_some_and(|v| v.as_bool() == Some(true)))
-    }
-
     /// The cancel gate's `request`: false, unasked, for a run nothing can
-    /// cancel (`SegmentInput.cancellable`).
+    /// cancel (`SegmentInput.cancellable`); true, unasked, once an ask of
+    /// this segment has answered yes.
     pub(crate) async fn cancel_requested(&self, request: host::Request) -> Result<bool, Failure> {
         if !self.input.cancellable {
             return Ok(false);
         }
-        self.ask_bool(request).await
+        if self.cancel.found() {
+            return Ok(true);
+        }
+        let cancelled = self.host.request(request).await.map_err(Failure::Host)?.is_some_and(|v| v.as_bool() == Some(true));
+        self.cancel.answered(cancelled);
+        Ok(cancelled)
     }
 
     /// `parse_expression` of `text`, parsed once per run.
@@ -3498,6 +3538,8 @@ mod tests {
             }
         });
         assert!(done.get("result").is_some(), "{done}");
+        // The cancel gate aside, which is asked before each of them.
+        let seen: Vec<&PendingRequest> = seen.iter().filter(|r| r.family != "control.cancel").collect();
         let calls: Vec<String> = seen.iter().map(|r| format!("{}.{}", r.family, r.method)).collect();
         let clock = calls.iter().position(|c| c == "clock.now").expect("the clock was asked");
         assert_eq!(calls[clock + 1], "park.sink.commitTimerPark");
@@ -3539,20 +3581,22 @@ mod tests {
         let calls: Vec<String> = seen.iter().map(|r| format!("{}.{}", r.family, r.method)).collect();
         assert_eq!(
             calls,
+            // The cancel gate before each request that leaves the run, and
+            // once more as it ends (crate::cancel_gate).
             [
-                "check.program", "adapters.resolve", "control.cancel.cancelled", "adapters.call", "control.cancel.cancelled",
-                "control.cancel.cancelled", "trace.append", "control.cancel.cancelled", "control.cancel.cancelledNow",
+                "check.program", "control.cancel.cancelled", "adapters.resolve", "control.cancel.cancelled", "adapters.call",
+                "trace.append", "control.cancel.cancelledNow",
             ]
         );
         // The `if`'s gate is handed over after the arm's first statement, as
         // the TypeScript publishes after every statement at any depth.
-        assert_eq!(appended(&seen[6]), json!([{ "kind": "gate", "outcome": true }]));
+        assert_eq!(appended(&seen[5]), json!([{ "kind": "gate", "outcome": true }]));
         // Every request the host serves names the segment.
         assert!(seen.iter().filter(|r| r.family != "check").all(|r| r.args["segmentId"] == json!("g1")));
         // The source adapter reads the payload under the parameter's
         // declared position.
         // (Its data is the event's own object, named by the id it was sent with.)
-        assert!(seen[3].args["position"].to_string().contains(r#"["recordType","message"]"#), "{}", seen[3].args["position"]);
+        assert!(seen[4].args["position"].to_string().contains(r#"["recordType","message"]"#), "{}", seen[4].args["position"]);
     }
 
     /// A run nothing can cancel asks no cancel gate, and runs as one that
@@ -4246,9 +4290,13 @@ mod tests {
         };
         assert_eq!(
             seen,
+            // The cancel gate before each request that leaves the run, not
+            // before a lock's release (crate::cancel_gate).
             [
-                "check.program", "adapters.resolve", "control.cancel.cancelled", "adapters.resolve", "describe", "getFieldValue",
-                "locks.acquire", "resolveEntity", "createRecord", "locks.release", "control.cancel.cancelledNow",
+                "check.program", "control.cancel.cancelled", "adapters.resolve", "control.cancel.cancelled", "adapters.resolve",
+                "control.cancel.cancelled", "describe", "control.cancel.cancelled", "getFieldValue", "control.cancel.cancelled",
+                "locks.acquire", "control.cancel.cancelled", "resolveEntity", "control.cancel.cancelled", "createRecord",
+                "locks.release", "control.cancel.cancelledNow",
             ]
         );
         let writes = env::decode(&done["result"]["writes"]).unwrap();
@@ -4704,7 +4752,10 @@ mod tests {
                 Step::Done(done) => return (done, seen),
                 Step::Pending(pending) => {
                     let request = pending.into_iter().next().expect("one request at a time");
-                    seen.push(format!("{}.{}", request.family, request.method));
+                    // What the run asks past its check, the cancel gate aside.
+                    if request.family != "control.cancel" {
+                        seen.push(format!("{}.{}", request.family, request.method));
+                    }
                     let answer = match request.family {
                         "check" => json!({ "value": check }),
                         _ => json!({}),
@@ -4764,6 +4815,7 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         event: Js::Undefined,
         now_ms: 0.0,
         draws: crate::random::Draws::default(),
+        cancel: crate::cancel_gate::CancelGate::new(input.cancel_check_every),
         catalog: movement_parser::catalog::types::CatalogSnapshot::load(input.catalog.get()).unwrap(),
         recorder: Recorder::new(None, &checked, 0),
         placed_failure: RefCell::default(),

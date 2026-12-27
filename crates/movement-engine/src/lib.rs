@@ -24,6 +24,9 @@ mod awaits;
 pub mod chunks;
 pub mod bindings;
 pub mod call;
+mod cancel_gate;
+#[cfg(test)]
+mod cancel_gate_tests;
 mod carried;
 mod code;
 pub mod collection;

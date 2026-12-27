@@ -260,7 +260,8 @@ pub trait Store {
     fn release_locks(&mut self, _token: &str) -> HostFuture<()> {
         ready(Ok(()))
     }
-    /// The cancel gate, asked at statement boundaries.
+    /// The cancel gate, asked as a segment starts, before every request
+    /// that leaves the run, and once every 256 statements (crate::cancel_gate).
     fn cancelled(&mut self) -> HostFuture<bool> {
         ready(Ok(false))
     }
