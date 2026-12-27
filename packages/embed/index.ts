@@ -1119,22 +1119,12 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const catalog = (tenant: string, read: { purpose?: CatalogPurpose } = {}): Promise<CatalogSnapshot> => catalogFor(tenant, { purpose: read.purpose ?? 'run' });
 
   /** The connections a run of `saved` uses, by the last check of its text
-   *  this host kept: undefined when that check read every connected system,
-   *  or when the text does not check. With none kept, the text is checked
-   *  first on the descriptions the host has, of any age, to learn them. */
-  const usesOf = async (tenant: string, saved: SavedProgram): Promise<ReadonlySet<string> | undefined> => {
-    const key = usesKey(tenant, saved);
-    if (!uses.has(key)) {
-      const input = { source: saved.source, catalog: await catalogFor(tenant, { purpose: 'run', uses: new Set() }), languageVersion: saved.languageVersion };
-      try {
-        keptChecks.answerOf(input);
-      } catch (error) {
-        if (!(error instanceof MovementEngineError)) throw error;
-      }
-      noteUses(tenant, saved, keptChecks.entryOf(input));
-    }
-    return uses.get(key);
-  };
+   *  this host kept: undefined (every one) when that check read every
+   *  connected system, when the text does not check, or when no check of it
+   *  is kept any longer. A check made only to learn them would be one the
+   *  run's own then skips, on descriptions the run may not trust; the run's
+   *  check notes them again. */
+  const usesOf = (tenant: string, saved: SavedProgram): ReadonlySet<string> | undefined => uses.get(usesKey(tenant, saved));
 
   /** The catalog for a run of `programs` (a delivery's listening programs,
    *  or a run's one): only the connections they use are described again
@@ -1142,7 +1132,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const catalogForRun = async (tenant: string, programs: readonly SavedProgram[]): Promise<CatalogSnapshot> => {
     const used = new Set<string>();
     for (const saved of programs) {
-      const of = await usesOf(tenant, saved);
+      const of = usesOf(tenant, saved);
       if (of === undefined) return catalogFor(tenant, { purpose: 'run' });
       for (const name of of) used.add(name);
     }
@@ -2026,7 +2016,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     async recheck(tenant, { name }) {
       const saved = (await store.programs.list(tenant)).find((p) => p.name === name);
       if (saved === undefined) return null;
-      const uses = await usesOf(tenant, saved);
+      const uses = usesOf(tenant, saved);
       const snapshot = await catalogFor(tenant, { purpose: 'now', again: true, ...(uses !== undefined ? { uses } : {}) });
       const input = { source: saved.source, catalog: snapshot, languageVersion: saved.languageVersion };
       const answer = keptChecks.checkAgain(input);
