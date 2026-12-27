@@ -1689,6 +1689,7 @@ impl Checker<'_> {
     /// The fields of the catalog that offer a function this plain call
     /// names, each as "'Field' of Type", in the catalog's order.
     fn fields_offering(&self, written: &str) -> Vec<String> {
+        movement_parser::catalog::snapshot::note_every_schema_read();
         let mut found: Vec<String> = Vec::new();
         for adapter in self.catalog.adapters.values() {
             for schema in adapter.schemas.values() {

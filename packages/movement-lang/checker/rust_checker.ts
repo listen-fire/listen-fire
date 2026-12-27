@@ -286,12 +286,28 @@ export function checkAnswerOf(json: unknown): CheckAnswer {
 }
 
 /** One entry of a host's check cache (docs/contracts/host-families.md, "The
- *  check cache"), as the engine handed it: the host keeps it whole, hands it
- *  back to a later run of the same text, and reads none of it. */
+ *  check cache"), as the engine handed it: the host keeps it whole and hands
+ *  it back to a later run of the same text. Of its content a host reads only
+ *  `systems`, to know which connected systems a run of the text uses. */
 export interface CheckCacheEntry {
   key: string;
   zones: string[];
+  /** Each connected system's description the check looked up; only these
+   *  are part of the key. Absent: the check read every one. */
+  systems?: CheckedSystem[];
   answer: Record<string, unknown>;
+}
+
+/** One description a check looked up: the module, the connection it is
+ *  reached by (empty for none), and the schema looked for. */
+export interface CheckedSystem {
+  adapter: string;
+  connection: string;
+  schema: string;
+}
+
+function isCheckedSystem(value: unknown): value is CheckedSystem {
+  return isRecord(value) && typeof value.adapter === 'string' && typeof value.connection === 'string' && typeof value.schema === 'string';
 }
 
 /** Whether `value` has the shape of a check cache entry (a host reads one
@@ -302,6 +318,7 @@ export function isCheckCacheEntry(value: unknown): value is CheckCacheEntry {
     typeof value.key === 'string' &&
     Array.isArray(value.zones) &&
     value.zones.every((zone) => typeof zone === 'string') &&
+    (value.systems === undefined || (Array.isArray(value.systems) && value.systems.every(isCheckedSystem))) &&
     isRecord(value.answer)
   );
 }

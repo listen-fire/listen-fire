@@ -114,12 +114,17 @@ export function checkPinnedInRust(input: CheckInput): Diagnostic[] {
  * program on the same catalog is not checked before its segment, and its
  * segment is handed the answer: the engine checks only when the answer's
  * key, which it computes itself, does not match, and then hands back a fresh
- * answer, which replaces the kept one. Only a pass is kept: a program that
+ * answer, which replaces the kept one. A segment on a catalog whose connected
+ * systems' descriptions changed since is handed the last answer kept for its
+ * text: the engine's key covers only the descriptions that check read, so a
+ * system the text does not use costs no check. Only a pass is kept: a program that
  * fails is checked, and refused, every time. Up to `limit` passes are kept;
  * the oldest goes first. A cache lost costs a check, never a different run.
  */
 export class KeptChecks {
   readonly #kept = new Map<string, CheckCacheEntry | null>();
+  // The last entry kept for each text, by everything but the connected systems' descriptions.
+  readonly #byText = new Map<string, CheckCacheEntry>();
   readonly #limit: number;
 
   constructor(options: { limit: number }) {
@@ -150,16 +155,20 @@ export class KeptChecks {
     const key = checkKeyOf(input);
     const kept = this.#kept.get(key) ?? checkCacheEntryOf(input);
     if (kept === undefined) return undefined;
-    this.#set(key, kept);
+    this.#set(key, kept, textKeyOf(input));
     return checkAnswerOf(kept.answer);
   }
 
   /** What a segment of `input` is handed of this cache, and how it hands a
-   *  fresh answer back. */
+   *  fresh answer back. With none kept for `input`'s exact catalog, the
+   *  last kept for the same text on a catalog that differs at most in its
+   *  connected systems' descriptions: its key covers only those the check
+   *  read, so a system the text does not use, described again, costs no
+   *  check. The engine decides by the key. */
   slotFor(input: CheckInput): CheckCacheSlot {
     const key = checkKeyOf(input);
-    const kept = this.#kept.get(key) ?? undefined;
-    return { ...(kept !== undefined ? { kept } : {}), keep: (fresh) => this.#set(key, fresh) };
+    const kept = this.#kept.get(key) ?? this.#byText.get(textKeyOf(input));
+    return { ...(kept !== undefined ? { kept } : {}), keep: (fresh) => this.#set(key, fresh, textKeyOf(input)) };
   }
 
   /** The kept answer of `input`'s check, if one is kept. */
@@ -170,13 +179,17 @@ export class KeptChecks {
   /** Keep `entry` as the answer of `input`'s check (one read back from a
    *  store, or a check made again in the background). */
   keep(input: CheckInput, entry: CheckCacheEntry): void {
-    this.#set(checkKeyOf(input), entry);
+    this.#set(checkKeyOf(input), entry, textKeyOf(input));
   }
 
-  #set(key: string, entry: CheckCacheEntry | null): void {
+  #set(key: string, entry: CheckCacheEntry | null, textKey?: string): void {
     this.#kept.delete(key);
     if (this.#kept.size >= this.#limit) this.#kept.delete(this.#kept.keys().next().value ?? '');
     this.#kept.set(key, entry);
+    if (entry === null || textKey === undefined) return;
+    this.#byText.delete(textKey);
+    if (this.#byText.size >= this.#limit) this.#byText.delete(this.#byText.keys().next().value ?? '');
+    this.#byText.set(textKey, entry);
   }
 }
 
@@ -207,6 +220,15 @@ function checkKeyOf(input: CheckInput): string {
   return createHash('sha256')
     .update(JSON.stringify([artifactLanguageVersion(), input.source, input.languageVersion ?? LANGUAGE_VERSION, input.upgradingFrom ?? null]))
     .update(JSON.stringify(input.catalog))
+    .digest('hex');
+}
+
+/** `checkKeyOf` without the connected systems' descriptions. */
+function textKeyOf(input: CheckInput): string {
+  const adapters = Object.fromEntries(Object.entries(input.catalog.adapters).map(([name, { schemas: _schemas, ...adapter }]) => [name, adapter]));
+  return createHash('sha256')
+    .update(JSON.stringify([artifactLanguageVersion(), input.source, input.languageVersion ?? LANGUAGE_VERSION, input.upgradingFrom ?? null]))
+    .update(JSON.stringify({ ...input.catalog, adapters }))
     .digest('hex');
 }
 

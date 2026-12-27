@@ -852,9 +852,10 @@ fn checked_answer<'i>(
         Some(resume) => resume_check(input.movement_name.as_deref(), &resume.state, program, catalog),
         None => ResumeCheck::Whole { unsaved: Vec::new() },
     };
-    let answer = native_check(program, catalog, &check, &zones, forgiven)?;
+    let (answer, reads) = movement_parser::catalog::snapshot::noting_schema_reads(|| native_check(program, catalog, &check, &zones, forgiven));
+    let answer = answer?;
     let report = base.map(|base| match check {
-        ResumeCheck::Whole { .. } => CheckReport { made: CheckMade::Whole, fresh: Some(base.entry(&zones.asked(), &answer)) },
+        ResumeCheck::Whole { .. } => CheckReport { made: CheckMade::Whole, fresh: Some(base.entry(&reads, &zones.asked(), &answer)) },
         ResumeCheck::Relaxed(_) => CheckReport { made: CheckMade::StillAhead, fresh: None },
     });
     Ok((std::borrow::Cow::Owned(answer), report))
@@ -893,10 +894,11 @@ pub fn check_cache_entry(request: &str) -> Json {
         Err(_) => return json!({ "error": "the snapshot's models do not read" }),
     };
     let zones = crate::check_cache::NotedZones::new(&crate::env_services::EnvZones);
-    match native_check(&root.program, &checked_against, &ResumeCheck::Whole { unsaved: Vec::new() }, &zones, &mut Vec::new()) {
+    let (checked, reads) = movement_parser::catalog::snapshot::noting_schema_reads(|| native_check(&root.program, &checked_against, &ResumeCheck::Whole { unsaved: Vec::new() }, &zones, &mut Vec::new()));
+    match checked {
         Ok(answer) => {
             let base = crate::check_cache::KeyBase::new(crate::check_cache::ENGINE_BUILD, &request.source, &request.language_version, request.catalog.get(), &checked_against);
-            json!({ "freshCheck": base.entry(&zones.asked(), &answer) })
+            json!({ "freshCheck": base.entry(&reads, &zones.asked(), &answer) })
         }
         Err(_) => json!({ "refused": true }),
     }

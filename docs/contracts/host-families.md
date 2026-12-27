@@ -214,7 +214,12 @@ The segment input of the Rust engine (with `nativeCheck` on) takes one more opti
 
 ```ts
 checkCache?: {
-  kept?: { key: string; zones: string[]; answer: object }; // an entry this engine handed back for an earlier stretch of this text
+  kept?: {                // an entry this engine handed back for an earlier stretch of this text
+    key: string;
+    zones: string[];
+    systems?: { adapter: string; connection: string; schema: string }[];
+    answer: object;
+  };
 }
 ```
 
@@ -223,11 +228,13 @@ checkCache?: {
   - the engine's build: a hash of the code that makes the answer, fixed when the engine is built (the build for speed and the build for size of one source share it, since their answers are the same data);
   - the program's text and its pin (`languageVersion`);
   - the catalog as the check reads it: the stretch's catalog, with a resume's pinned libraries in place of the team's files and the snapshot's own `models` in place of the run's list;
+  - of the connected systems' descriptions (each adapter's `schemas`), only those the check looked up, each as it is now or as absent. The entry lists them in `systems`. A system the text does not use can be described again, changed or not, and the key still matches. An entry without `systems` was made by a check that read every description (one that lists the fields of every system in a message), and its key covers them all;
   - each time zone the check asked about, and whether the host's zone database knows it now.
   - `upgradingFrom` is not in it: the engine's check never reads one.
 - **The key matches `kept.key`:** the engine joins `kept.answer` and runs. It makes no check and no answer. A resume also skips its search of the code still ahead and its narrower check.
 - **The key does not match, or nothing is kept:** the stretch checks exactly as with nothing handed in. A resume keeps its narrower check of the code still ahead, which forgives errors in code the run has passed: that is the case it exists for (the catalog or the engine changed while the run waited).
 - **What `done` carries:** `check`, how the stretch came by its answer (`cached`, `whole`, `stillAhead`, or `host` with `nativeCheck` off). After a check of the whole text, `freshCheck` holds the entry to keep: hand it back as `kept` next time. A resume's narrower check depends on the parked state, so it hands back nothing. Both are set after the result's size is measured: they never make a result too large.
+- **Which systems a run uses:** a host reads `systems[].connection` of the entry it keeps for a text to know which connected systems a run of that text needs described. It reads nothing else of an entry.
 - **What a host hands in** is the entry of its own earlier stretch of this text. The engine recomputes the key; it cannot tell where the answer's content came from. An entry whose key matches but whose answer was altered is run as handed, as a host's answer to `check.program` would be: keeping it unaltered is the host's part.
 - **Without a run:** the engine's `check_cache_entry` export takes `{source, languageVersion, catalog, snapshotModels?}` and answers `{freshCheck}` (the entry a stretch of that input would hand back) or `{refused: true}` (the check refuses the text). A host calls it at save.
 - `check.program` and `nativeCheck` are unchanged.
@@ -236,7 +243,7 @@ What the cache cannot know:
 
 - The key covers the host's description of each connected system (the catalog it hands the stretch), not the system itself. A change in a system is seen only once the host describes it again. A check at every run never saw it sooner, since it read the same description.
 - So the cache goes stale for a system only when the host's description of it changes: a connect, the host being told a schema changed, or the host describing it again. A change the description has not caught is met by the run at the statement that reads it, as before.
-- When each shipped host describes a system again: the embedded host on a connect, on `schemaChanged`, at every save, and when a description is older than the limit for what asks (packages/embed README); the command line tool at every command that checks or runs a program, since each command describes afresh every system it starts for that command (crates/lf/src/runs.rs, `describe_external`).
+- When each shipped host describes a system again: the embedded host on a connect, on `schemaChanged`, at every save, and when a description is older than the limit for what asks; a run, and a delivery's judging, describe again only the systems the programs concerned use (packages/embed README); the command line tool at every command that checks or runs a program, since each command describes afresh every system it starts for that command (crates/lf/src/runs.rs, `describe_external`).
 
 ### Race settlement
 

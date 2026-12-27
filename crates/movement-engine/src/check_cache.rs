@@ -9,8 +9,9 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
+use movement_parser::catalog::snapshot::{SchemaRead, SchemaReads};
 use movement_parser::catalog::types::CatalogSnapshot;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
@@ -37,7 +38,27 @@ pub struct KeptCheck {
     /// answers now are part of the key.
     #[serde(default)]
     pub zones: Vec<String>,
+    /// The connected systems' descriptions the check looked up: only these
+    /// are part of the key. Absent: the check read every one.
+    #[serde(default)]
+    pub systems: Option<Vec<SystemRead>>,
     pub answer: Json,
+}
+
+/// One description a check looked up (`systems` on an entry): a host reads
+/// `connection` to know which systems a run of the text uses.
+#[derive(Deserialize, Serialize, Clone)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SystemRead {
+    pub adapter: String,
+    pub connection: String,
+    pub schema: String,
+}
+
+impl From<&SchemaRead> for SystemRead {
+    fn from(read: &SchemaRead) -> SystemRead {
+        SystemRead { adapter: read.adapter.clone(), connection: read.connection.clone(), schema: read.schema.clone() }
+    }
 }
 
 /// How a stretch came by its check's answer (`check` on its `done`).
@@ -86,6 +107,7 @@ impl CheckReport {
 /// The parts of the key a stretch's input fixes, before any zone is asked.
 pub struct KeyBase {
     digest: Sha256,
+    catalog: Json,
 }
 
 impl KeyBase {
@@ -93,48 +115,84 @@ impl KeyBase {
     /// catalog the check reads, after a resume's pinned libraries and the
     /// snapshot's own models have replaced the catalog's.
     pub fn new(build: &str, source: &str, pin: &str, catalog: &str, checked: &CatalogSnapshot) -> KeyBase {
-        let mut base = KeyBase { digest: Sha256::new() };
-        base.part(b"listen-fire check cache 1");
-        base.part(build.as_bytes());
-        base.part(source.as_bytes());
-        base.part(pin.as_bytes());
-        base.part(canonical_catalog(catalog, checked).as_bytes());
-        base
-    }
-
-    fn part(&mut self, bytes: &[u8]) {
-        self.digest.update((bytes.len() as u64).to_le_bytes());
-        self.digest.update(bytes);
-    }
-
-    /// The key, with each zone the check asked and its answer.
-    pub fn key(&self, zones: &BTreeMap<String, bool>) -> String {
-        let mut base = KeyBase { digest: self.digest.clone() };
-        for (zone, known) in zones {
-            base.part(zone.as_bytes());
-            base.part(if *known { b"1" } else { b"0" });
+        let mut digest = Sha256::new();
+        for bytes in [b"listen-fire check cache 2".as_slice(), build.as_bytes(), source.as_bytes(), pin.as_bytes()] {
+            part(&mut digest, bytes);
         }
-        base.digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+        KeyBase { digest, catalog: canonical_catalog(catalog, checked) }
     }
 
-    /// Whether `kept` was made under this key: its zones asked again now.
+    /// The key, with the descriptions the check looked up (`None`: it read
+    /// every one) and each zone it asked, with its answer. A description
+    /// the check did not look up is not part of it: a change to a system
+    /// the text does not use cannot change the answer.
+    pub fn key(&self, systems: Option<&[SystemRead]>, zones: &BTreeMap<String, bool>) -> String {
+        let mut digest = self.digest.clone();
+        match systems {
+            None => {
+                part(&mut digest, b"every system");
+                part(&mut digest, self.catalog.to_string().as_bytes());
+            }
+            Some(systems) => {
+                part(&mut digest, b"systems read");
+                let mut without = self.catalog.clone();
+                for adapter in without.get_mut("adapters").and_then(Json::as_object_mut).into_iter().flat_map(|adapters| adapters.values_mut()) {
+                    if let Some(adapter) = adapter.as_object_mut() {
+                        adapter.remove("schemas");
+                    }
+                }
+                part(&mut digest, without.to_string().as_bytes());
+                for read in systems {
+                    for bytes in [read.adapter.as_bytes(), read.connection.as_bytes(), read.schema.as_bytes()] {
+                        part(&mut digest, bytes);
+                    }
+                    match self.catalog.get("adapters").and_then(|adapters| adapters.get(&read.adapter)).and_then(|adapter| adapter.get("schemas")).and_then(|schemas| schemas.get(&read.schema)) {
+                        Some(schema) => {
+                            part(&mut digest, b"+");
+                            part(&mut digest, schema.to_string().as_bytes());
+                        }
+                        None => part(&mut digest, b"-"),
+                    }
+                }
+            }
+        }
+        for (zone, known) in zones {
+            part(&mut digest, zone.as_bytes());
+            part(&mut digest, if *known { b"1" } else { b"0" });
+        }
+        digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Whether `kept` was made under this key: its zones asked again now,
+    /// its systems' descriptions read from this stretch's catalog.
     pub fn matches(&self, kept: &KeptCheck, zones: &dyn movement_checker::host::ZoneLookup) -> bool {
         let answers: BTreeMap<String, bool> = kept.zones.iter().map(|zone| (zone.clone(), zones.is_zone(zone))).collect();
-        self.key(&answers) == kept.key
+        self.key(kept.systems.as_deref(), &answers) == kept.key
     }
 
-    /// The entry a host keeps for a whole check whose answer is `answer`.
-    pub fn entry(&self, zones: &BTreeMap<String, bool>, answer: &Json) -> Json {
-        json!({ "key": self.key(zones), "zones": zones.keys().collect::<Vec<_>>(), "answer": answer })
+    /// The entry a host keeps for a whole check whose answer is `answer`,
+    /// which read `reads` of the connected systems' descriptions.
+    pub fn entry(&self, reads: &SchemaReads, zones: &BTreeMap<String, bool>, answer: &Json) -> Json {
+        let systems: Option<Vec<SystemRead>> = (!reads.every).then(|| reads.read.iter().map(SystemRead::from).collect());
+        let mut entry = json!({ "key": self.key(systems.as_deref(), zones), "zones": zones.keys().collect::<Vec<_>>(), "answer": answer });
+        if let Some(systems) = systems {
+            entry["systems"] = json!(systems);
+        }
+        entry
     }
+}
+
+fn part(digest: &mut Sha256, bytes: &[u8]) {
+    digest.update((bytes.len() as u64).to_le_bytes());
+    digest.update(bytes);
 }
 
 /// The catalog as the check reads it, written one way whatever stretch
 /// reads it: the stretch's catalog with its `files` and `models` those the
 /// check read, so a wake whose pinned libraries are the texts the run
 /// started with keys as its start did.
-fn canonical_catalog(raw: &str, checked: &CatalogSnapshot) -> String {
-    let Ok(mut value) = serde_json::from_str::<Json>(raw) else { return raw.to_string() };
+fn canonical_catalog(raw: &str, checked: &CatalogSnapshot) -> Json {
+    let Ok(mut value) = serde_json::from_str::<Json>(raw) else { return Json::String(raw.to_string()) };
     if let Some(object) = value.as_object_mut() {
         let files: BTreeMap<&str, &str> = checked.files.iter().flat_map(|files| files.0.iter()).map(|(path, file)| (path.as_str(), file.source.as_str())).collect();
         if files.is_empty() {
@@ -148,7 +206,7 @@ fn canonical_catalog(raw: &str, checked: &CatalogSnapshot) -> String {
             Some(models) => object.insert("models".into(), json!(models)),
         };
     }
-    value.to_string()
+    value
 }
 
 /// The host's zone database, noting each zone the check asks about.

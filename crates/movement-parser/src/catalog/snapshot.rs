@@ -155,11 +155,12 @@ impl CatalogSnapshot {
     pub fn instantiate(&self, adapter_name: &str, args: &Args) -> Option<&InstanceSchema> {
         let adapter = self.adapters.get(adapter_name)?;
         let position_key = entry_position_key_of(&adapter.spec, Some(args));
+        let looked_up = |credential: Option<&str>, key: String| {
+            note_schema_read(SchemaRead { adapter: adapter_name.to_string(), connection: credential.unwrap_or("").to_string(), schema: key.clone() });
+            adapter.schemas.get(&key)
+        };
         let at = |credential: Option<&str>| {
-            adapter
-                .schemas
-                .get(&instance_schema_key(credential, Some(&position_key)))
-                .or_else(|| adapter.schemas.get(&instance_schema_key(credential, None)))
+            looked_up(credential, instance_schema_key(credential, Some(&position_key))).or_else(|| looked_up(credential, instance_schema_key(credential, None)))
         };
         let credential_arg = credential_arg_of(&adapter.spec);
         if credential_arg.is_none()
@@ -265,6 +266,63 @@ fn missing_record_type<'s>(schema: &'s InstanceSchema, type_: &'s FieldType) -> 
 
 /// A construction call's arguments, by name, as their source text.
 pub type Args = super::types::JsMap<String>;
+
+/// One connected system's description a check looked up: the adapter, the
+/// connection (credential) it is reached by, empty for none, and the key of
+/// the schema looked for, which may be absent.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SchemaRead {
+    pub adapter: String,
+    pub connection: String,
+    pub schema: String,
+}
+
+/// The descriptions a piece of work read (`noting_schema_reads`): those it
+/// looked up, or every one, when it read them all.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SchemaReads {
+    pub every: bool,
+    pub read: std::collections::BTreeSet<SchemaRead>,
+}
+
+thread_local! {
+    static NOTED_READS: std::cell::RefCell<Option<SchemaReads>> = const { std::cell::RefCell::new(None) };
+}
+
+/// `work`'s result, and each connected system's description it read. A
+/// check's answer depends on no other, so a cache of it need not miss when
+/// another changes.
+pub fn noting_schema_reads<R>(work: impl FnOnce() -> R) -> (R, SchemaReads) {
+    let outer = NOTED_READS.with(|noted| noted.borrow_mut().replace(SchemaReads::default()));
+    let result = work();
+    let reads = NOTED_READS.with(|noted| {
+        let reads = noted.borrow_mut().take().unwrap_or_default();
+        if let Some(mut outer) = outer {
+            outer.every |= reads.every;
+            outer.read.extend(reads.read.iter().cloned());
+            *noted.borrow_mut() = Some(outer);
+        }
+        reads
+    });
+    (result, reads)
+}
+
+fn note_schema_read(read: SchemaRead) {
+    NOTED_READS.with(|noted| {
+        if let Some(reads) = noted.borrow_mut().as_mut() {
+            reads.read.insert(read);
+        }
+    });
+}
+
+/// Noted by work that reads every connected system's description at once.
+pub fn note_every_schema_read() {
+    NOTED_READS.with(|noted| {
+        if let Some(reads) = noted.borrow_mut().as_mut() {
+            reads.every = true;
+        }
+    });
+}
 
 /// `instanceSchemaKey({credentialName, positionKey})`: the credential import
 /// name, and `::` and the entry position when one is pinned.
