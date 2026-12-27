@@ -4,6 +4,7 @@
 
 ### Patch Changes
 
+- A connected system that fails to describe is not asked again by a run or while editing for `limits.describedAfterFailureSeconds` (default 60); the run goes on with the description the host has. A save and an editor's load ask again once `limits.describedJustNowSeconds` have passed. Runs and saves that start together share one describe of a system.
 - 1844264: `limits.cancelReadEverySeconds` sets how often, at most, a run's step reads its cancel from the store (default 3, as before). A cancel made in another process that shares the store is noticed up to that late.
 - babb858: The peer floor on `@listen-fire/engine` and `@listen-fire/engine-contracts` is 0.18.3, the release that has the `KeptChecks` the host keeps checks in and the cancel gate (`cancellable`) it hands a run. Beside an older engine the host loads and then fails at the first run that reaches either.
 - 18b33db: A program run again on the same catalog is not checked again before it runs: each run after the first takes about a third less time on the package's benchmark. `checksKept` on the host's options says how many checks the host keeps (1000 by default). Needs the engine release that carries `RunMovementInput.keptChecks`.
