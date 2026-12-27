@@ -1583,7 +1583,7 @@ impl Run<'_> {
             return Ok(plan.into_iter().map(|i| kept[i].clone()).collect());
         }
         let keys = match cardinality.and_then(|c| c.order_by.as_deref()) {
-            Some(key) if crate::call::calls_a_function(key, &|id| matches!(scope.resolve(id), Some(Binding::Movement(_)))) => {
+            Some(key) if crate::call::calls_a_function_in(key, scope) => {
                 let mut keys = Vec::with_capacity(kept.len());
                 for landed in &kept {
                     keys.push(self.order_key(key, step, landed.clone(), scope, span).await?);

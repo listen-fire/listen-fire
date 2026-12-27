@@ -566,6 +566,11 @@ pub(crate) struct Run<'a> {
     /// (crate::call `function_in_expression`): inside one, nothing parks,
     /// as no statement holds the place to come back to.
     pub(crate) in_expression_call: std::cell::Cell<usize>,
+    /// How many wait WHEREs are judging an arrival now (crate::awaits
+    /// `arrival_matches`). A plugin there is asked as it always was: a
+    /// wait judges arrivals again on each wake, so its calls are kept on
+    /// no statement.
+    pub(crate) judging_arrival: std::cell::Cell<usize>,
     /// The `suspendAt` addresses not yet suspended at.
     pub(crate) pending_suspensions: RefCell<Vec<String>>,
     /// The graphs block heads read through, resolved as sources, by
@@ -767,6 +772,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         mutation_context: RefCell::new(mutation_context(&event, now_ms)),
         limit_paused: std::cell::Cell::new(input.limit_paused),
         in_expression_call: std::cell::Cell::new(0),
+        judging_arrival: std::cell::Cell::new(0),
         pending_suspensions: RefCell::new(input.suspend_at.clone()),
         source_reads: RefCell::default(),
         positions: RefCell::default(),
@@ -2568,10 +2574,17 @@ impl Run<'_> {
             // Asked only of a write field's evaluation, which answers it.
             Ask::FieldFunction { id, .. } => Err(Failure::engine("MOVENG_RUNTIME", format!("{id}() was asked of no write field"))),
             Ask::PluginCall { written, args } => {
-                let value = self.expression_call(&written, args, scope).await?;
+                let written = crate::call::called_name(scope, &written);
+                // At a walk's record the call is kept on the walk's
+                // statement (`judging_arrival` says why a wait's is not).
+                let value = match subject.is_some() && self.judging_arrival.get() == 0 {
+                    true => self.plugin_in_expression(&written, args, scope).await?,
+                    false => self.expression_call(&written, args, scope).await?,
+                };
                 Ok(Ok(Evaluated { value, prov: Prov::Built(Trail::default()) }))
             }
             Ask::Call { written, args } => {
+                let written = crate::call::called_name(scope, &written);
                 let value = self.function_in_expression(&written, &args, scope, crate::call::Scoping { subject, span }).await?;
                 Ok(Ok(Evaluated { value, prov: Prov::Built(Trail::default()) }))
             }
@@ -3162,11 +3175,11 @@ impl Reader for Reading<'_, '_> {
     }
 
     fn plugin(&self, id: &str) -> bool {
-        matches!(self.scope.resolve(id), Some(Binding::Plugin(_)))
+        matches!(crate::call::called(self.scope, id), Some(Binding::Plugin(_)))
     }
 
     fn function(&self, id: &str) -> bool {
-        matches!(self.scope.resolve(id), Some(Binding::Movement(_)))
+        matches!(crate::call::called(self.scope, id), Some(Binding::Movement(_)))
     }
 
     fn step(&self) -> Result<(), EvalError> {
@@ -4952,6 +4965,7 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         mutation_context: RefCell::new(Js::Undefined),
         limit_paused: std::cell::Cell::new(false),
         in_expression_call: std::cell::Cell::new(0),
+        judging_arrival: std::cell::Cell::new(0),
         pending_suspensions: RefCell::default(),
         source_reads: RefCell::default(),
         positions: RefCell::default(),

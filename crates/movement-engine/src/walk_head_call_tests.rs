@@ -24,7 +24,7 @@ const CATALOG: &str = r#"{"adapters":{"crm":{"constructionArgs":[],"schemas":{""
     },
     "collections":{"Deals":{"target":"Deal"}},
     "writableRoots":{}}}}},"credentials":{},
-    "plugins":{"fetch_url":{"args":["url"],"requiredArgs":["url"],"priced":true,"output":{"kind":"value","type":"text"}}}}"#;
+    "plugins":{"fetch_url":{"args":["url"],"requiredArgs":["url"],"priced":true,"effects":{"ai":true},"output":{"kind":"value","type":"text"}}}}"#;
 
 /// Four deals; `Amount * Value` orders them beta, gamma, alpha, delta.
 const DEALS: [(&str, f64, f64); 4] = [("alpha", 100.0, 1.0), ("beta", 40.0, 5.0), ("gamma", 60.0, 2.0), ("delta", 10.0, 9.0)];
@@ -67,6 +67,15 @@ fn input(program: &str) -> Json {
     })
 }
 
+/// `input`, checked by the engine itself: a plugin's call in an expression
+/// is the check's to name.
+fn checked_input(program: &str) -> Json {
+    let mut checked = input(program);
+    checked["nativeCheck"] = json!(true);
+    checked["source"] = json!(checked["source"].as_str().unwrap().replace("src = crm()", "src = connect crm"));
+    checked
+}
+
 /// A segment driven to its end.
 #[derive(Default)]
 struct Driven {
@@ -84,11 +93,23 @@ struct Driven {
 /// `input` run to its end; `cancel_at` stamps the cancel once the host has
 /// answered that many field reads.
 fn drive(input: &Json, cancel_at: Option<usize>) -> Driven {
-    drive_over(input, cancel_at, &DEALS)
+    drive_as(input, Fake { cancel_at, deals: &DEALS, newest_first: false })
 }
 
 /// `drive`, the fake CRM answering `deals` for the walk's read.
-fn drive_over(input: &Json, cancel_at: Option<usize>, deals: &[(&str, f64, f64)]) -> Driven {
+fn drive_over(input: &Json, deals: &[(&str, f64, f64)]) -> Driven {
+    drive_as(input, Fake { cancel_at: None, deals, newest_first: false })
+}
+
+/// How the fake host answers: when it stamps the cancel, the deals its CRM
+/// answers, and whether it answers the newest request in flight first.
+struct Fake<'d> {
+    cancel_at: Option<usize>,
+    deals: &'d [(&'d str, f64, f64)],
+    newest_first: bool,
+}
+
+fn drive_as(input: &Json, Fake { cancel_at, deals, newest_first }: Fake<'_>) -> Driven {
     let driven = RefCell::new(Driven::default());
     let reads = std::cell::Cell::new(0);
     let positions: RefCell<std::collections::BTreeMap<u64, Js>> = RefCell::default();
@@ -100,8 +121,9 @@ fn drive_over(input: &Json, cancel_at: Option<usize>, deals: &[(&str, f64, f64)]
         ("clock", "now") => json!({ "value": { "nowIso": "2026-12-27T12:00:00.000Z" } }),
         ("llm.transforms", "invoke") => {
             let config = env::json_of_js(&env::decode(&request.args["config"]).unwrap());
-            driven.borrow_mut().paid.push(config["url"].as_str().unwrap().to_string());
-            let answer = json!({ "text": "page", "cost": [{ "source": "service:test.fetch", "microdollars": 1_000_000 }] });
+            let url = config["url"].as_str().unwrap().to_string();
+            driven.borrow_mut().paid.push(url.clone());
+            let answer = json!({ "text": format!("page {url}"), "cost": [{ "source": "service:test.fetch", "microdollars": 1_000_000 }] });
             json!({ "value": env::encode_plain(&env::js_of_json(&answer)) })
         }
         ("park.sink", method) => {
@@ -142,7 +164,7 @@ fn drive_over(input: &Json, cancel_at: Option<usize>, deals: &[(&str, f64, f64)]
             Step::Done(done) => break done,
             Step::Pending(pending) => {
                 outstanding.extend(pending);
-                let request = outstanding.pop_front().expect("a request to answer");
+                let request = if newest_first { outstanding.pop_back() } else { outstanding.pop_front() }.expect("a request to answer");
                 let answer = crate::read_answer(&serve(&request).to_string()).unwrap();
                 step = segment.answer(request.id, answer).unwrap();
             }
@@ -414,7 +436,7 @@ fn paused_then_resumed_over(deals: &[(&str, f64, f64)]) -> Driven {
     let mut resumed = input(PRICED);
     resumed["spend"] = spend(2_000_000.0, 20_000_000.0);
     resumed["resume"] = json!({ "state": suspension["state"], "reenter": true });
-    drive_over(&resumed, None, deals)
+    drive_over(&resumed, deals)
 }
 
 /// The walk's read is asked of the module again on the comeback, and the
@@ -451,7 +473,7 @@ fn a_comeback_that_pauses_again_keeps_the_answers_it_did_not_reach() {
     let mut again = input(PRICED);
     again["spend"] = spend(2_000_000.0, 1_000_000.0);
     again["resume"] = json!({ "state": suspension(&first), "reenter": true });
-    let second = drive_over(&again, None, &[DEALS[3], DEALS[2], DEALS[1], DEALS[0]]);
+    let second = drive_over(&again, &[DEALS[3], DEALS[2], DEALS[1], DEALS[0]]);
     assert_eq!(second.paid, ["delta"]);
     assert_eq!(second.done["result"]["parked"], json!(true), "{}", second.done);
     let mut last = input(PRICED);
@@ -460,6 +482,61 @@ fn a_comeback_that_pauses_again_keeps_the_answers_it_did_not_reach() {
     let finished = drive(&last, None);
     assert_eq!(finished.paid, ["gamma"]);
     assert_eq!(returned(&finished.done), json!(["beta", "gamma", "alpha", "delta"]), "{}", finished.done);
+}
+
+/// A function named in camel case is called in a walk's head by its name.
+#[test]
+fn a_function_named_in_camel_case_is_called_in_a_walks_order_by() {
+    let program = "function scoreOf(d: <src-[:Deals]->>) {
+  return d.Amount * d.Value
+}
+
+function Go() {
+  ordered = src-[d:Deals ORDER BY scoreOf(d) DESC]-> {
+    return d.Name
+  }
+  return ordered
+}
+";
+    let driven = drive(&input(program), None);
+    assert_eq!(returned(&driven.done), json!(["beta", "gamma", "alpha", "delta"]), "{}", driven.done);
+}
+
+const BY_PLUGIN: &str = "function Go() {
+  ordered = src-[d:Deals ORDER BY fetchUrl(d.Name) DESC]-> {
+    return d.Name
+  }
+  return ordered
+}
+";
+
+/// A plugin in a walk's ORDER BY is called as a declared function is: one
+/// record at a time in the walk's order, so the calls go out in that order
+/// whatever order the host answers in.
+#[test]
+fn a_plugin_in_a_walks_order_by_is_called_one_record_at_a_time_in_the_walks_order() {
+    let driven = drive_as(&checked_input(BY_PLUGIN), Fake { cancel_at: None, deals: &DEALS, newest_first: true });
+    assert_eq!(driven.paid, ["alpha", "beta", "gamma", "delta"]);
+    assert_eq!(returned(&driven.done), json!(["gamma", "delta", "beta", "alpha"]), "{}", driven.done);
+}
+
+/// A plugin's finished calls in a walk's head are kept as a function's are:
+/// a comeback after the cost cap pays only for the records not yet called.
+#[test]
+fn after_a_cost_cap_pause_a_plugin_in_a_walks_head_is_not_paid_again_for_a_finished_call() {
+    let spend = |prior: f64, cap: f64| json!({ "priorMicrodollars": prior, "capBaselineMicrodollars": prior, "capMicrodollars": cap });
+    let mut capped = checked_input(BY_PLUGIN);
+    capped["spend"] = spend(0.0, 2_000_000.0);
+    let paused = drive(&capped, None);
+    assert_eq!(paused.done["result"]["parked"], json!(true), "{}", paused.done);
+    assert_eq!(paused.paid, ["alpha", "beta"]);
+    let (_, suspension) = paused.committed.iter().find(|(method, _)| method == "commitSuspension").expect("a suspension");
+    let mut resumed = checked_input(BY_PLUGIN);
+    resumed["spend"] = spend(2_000_000.0, 20_000_000.0);
+    resumed["resume"] = json!({ "state": suspension["state"], "reenter": true });
+    let finished = drive_over(&resumed, &[DEALS[3], DEALS[2], DEALS[1], DEALS[0]]);
+    assert_eq!(finished.paid, ["delta", "gamma"]);
+    assert_eq!(returned(&finished.done), json!(["gamma", "delta", "beta", "alpha"]), "{}", finished.done);
 }
 
 /// The run's call depth holds inside the body.

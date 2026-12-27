@@ -514,16 +514,32 @@ impl Run<'_> {
         let entered = InExpressionCall::enter(self);
         let answered = self.run_function_in_expression(written, args, scope, &at).await;
         drop(entered);
-        match answered {
-            Ok(value) => Ok(value),
-            Err(Stop::Thrown(failure) | Stop::Failed(failure, _)) => Err(failure),
-            // The statement the walk is in reads the cancel the gate found
-            // and ends the run as cancelled (run.rs `body_from`).
-            Err(Stop::Cancelled) => Err(Failure::engine("MOVENG_RUNTIME", "the run was cancelled inside a function a walk's WHERE or ORDER BY calls".into())),
-            Err(Stop::Parked(address)) => Err(Failure::engine("MOVENG_RUNTIME", format!("the run parked at '{address}' inside a function a walk's WHERE or ORDER BY calls, where no statement holds the place to come back to"))),
-            Err(Stop::Declined(reason)) => Err(Failure::engine("MOVENG_RUNTIME", reason)),
-            Err(Stop::EndedQuietly) => Ok(Js::Null),
+        in_expression_answer(answered)
+    }
+
+    /// A plugin a walk's WHERE or ORDER BY calls, called as a function the
+    /// program declares is there: one record at a time, its answer kept on
+    /// the walk's statement under its key, so a comeback after the cost cap
+    /// hands a finished call's answer back instead of paying for it again.
+    pub(crate) async fn plugin_in_expression(&self, written: &str, args: Vec<Js>, scope: &Rc<Scope>) -> Result<Js, Failure> {
+        let entered = InExpressionCall::enter(self);
+        let answered = self.run_plugin_in_expression(written, args, scope).await;
+        drop(entered);
+        in_expression_answer(answered)
+    }
+
+    async fn run_plugin_in_expression(&self, written: &str, args: Vec<Js>, scope: &Rc<Scope>) -> Result<Js, Stop> {
+        let event = self.begin_keyed_call_event().await?;
+        let bound: Vec<Binding> = args.iter().map(|arg| crate::record::bind_value(arg.clone(), None, false)).collect();
+        let key = self.call_key(&event, written, bound.iter());
+        if let Some(replayed) = self.replayed_by_key(&event, key.as_deref()) {
+            return self.answer_of(written, replayed.value);
         }
+        let value = self.expression_call(written, args, scope).await.map_err(Stop::Thrown)?;
+        if key.is_some() {
+            self.finish_call_keyed(&event, Some(&crate::record::bind_value(value.clone(), None, false)), key);
+        }
+        Ok(value)
     }
 
     async fn run_function_in_expression(&self, written: &str, args: &[movement_parser::lowering::expression::Expression], scope: &Rc<Scope>, at: &Scoping<'_>) -> Result<Js, Stop> {
@@ -615,6 +631,20 @@ impl Run<'_> {
     }
 }
 
+/// What a call a walk's WHERE or ORDER BY made hands the walk.
+fn in_expression_answer(answered: Result<Js, Stop>) -> Result<Js, Failure> {
+    match answered {
+        Ok(value) => Ok(value),
+        Err(Stop::Thrown(failure) | Stop::Failed(failure, _)) => Err(failure),
+        // The statement the walk is in reads the cancel the gate found
+        // and ends the run as cancelled (run.rs `body_from`).
+        Err(Stop::Cancelled) => Err(Failure::engine("MOVENG_RUNTIME", "the run was cancelled inside a function a walk's WHERE or ORDER BY calls".into())),
+        Err(Stop::Parked(address)) => Err(Failure::engine("MOVENG_RUNTIME", format!("the run parked at '{address}' inside a function a walk's WHERE or ORDER BY calls, where no statement holds the place to come back to"))),
+        Err(Stop::Declined(reason)) => Err(Failure::engine("MOVENG_RUNTIME", reason)),
+        Err(Stop::EndedQuietly) => Ok(Js::Null),
+    }
+}
+
 /// While a function a walk's WHERE or ORDER BY calls runs.
 struct InExpressionCall<'r, 'h>(&'r Run<'h>);
 
@@ -628,6 +658,31 @@ impl<'r, 'h> InExpressionCall<'r, 'h> {
 impl Drop for InExpressionCall<'_, '_> {
     fn drop(&mut self) {
         self.0.in_expression_call.set(self.0.in_expression_call.get() - 1);
+    }
+}
+
+/// Whether evaluating `expr` in `scope` calls a function the program
+/// declares or a plugin, which a walk's head calls alike: one record at a
+/// time, in the walk's order, each call kept on the walk's statement.
+pub(crate) fn calls_a_function_in(expr: &movement_parser::lowering::expression::Expression, scope: &Scope) -> bool {
+    calls_a_function(expr, &|id| matches!(called(scope, id), Some(Binding::Movement(_) | Binding::Plugin(_))))
+}
+
+/// What a call written inside an expression names in `scope`: a flat
+/// built-in names only a binding of its own name; any other name is found
+/// as it folds (`Scope::call_name`).
+pub(crate) fn called(scope: &Scope, id: &str) -> Option<Binding> {
+    if crate::stdlib::FLAT.contains(&id) {
+        return scope.resolve(id);
+    }
+    scope.resolve_call(id)
+}
+
+/// The name in `scope` a call written inside an expression as `id` runs by.
+pub(crate) fn called_name(scope: &Scope, id: &str) -> String {
+    match crate::stdlib::FLAT.contains(&id) {
+        true => id.to_string(),
+        false => scope.call_name(id).unwrap_or_else(|| id.to_string()),
     }
 }
 

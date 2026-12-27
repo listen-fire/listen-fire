@@ -342,8 +342,10 @@ impl Run<'_> {
         if let Some(alias) = judge.alias {
             at.declare(alias, landing.clone());
         }
-        let value = self.evaluate_scoped(filter, &at, None, Some(crate::run::Scoped::Landed(landed.clone()))).await?.value;
-        Ok(value.truthy())
+        self.judging_arrival.set(self.judging_arrival.get() + 1);
+        let judged = self.evaluate_scoped(filter, &at, None, Some(crate::run::Scoped::Landed(landed.clone()))).await;
+        self.judging_arrival.set(self.judging_arrival.get() - 1);
+        Ok(judged?.value.truthy())
     }
 
     /// A wait's run woken when something landed while it parked. A re-read

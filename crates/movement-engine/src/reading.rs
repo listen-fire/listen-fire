@@ -30,7 +30,7 @@ fn unsupported(construct: &str) -> Failure {
 
 /// Whether `expr` may call a function the program declares in `scope`.
 fn declared_call_in(expr: &Expression, scope: &Scope) -> bool {
-    crate::call::calls_a_function(expr, &|id| matches!(scope.resolve(id), Some(Binding::Movement(_))))
+    crate::call::calls_a_function_in(expr, scope)
 }
 
 /// A `traverse` expression's parts.

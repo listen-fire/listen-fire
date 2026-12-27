@@ -747,6 +747,29 @@ impl Scope {
         self.parent.as_ref().and_then(|p| p.resolve(name))
     }
 
+    /// The name a call written inside an expression runs by. The lowering
+    /// keeps such a call's name folded (`movement_parser::lowering::call_id`),
+    /// so `scoreOf(d)` arrives as `scoreof`: the name in scope it folds from,
+    /// the exact name first, else the nearest that folds to it.
+    pub fn call_name(&self, id: &str) -> Option<String> {
+        if self.resolve(id).is_some() {
+            return Some(id.to_string());
+        }
+        self.folded(id)
+    }
+
+    fn folded(&self, id: &str) -> Option<String> {
+        if let Some(slot) = self.bindings.borrow().iter().find(|slot| movement_parser::lowering::call_id(&slot.name) == id) {
+            return Some(slot.name.clone());
+        }
+        self.parent.as_ref().and_then(|p| p.folded(id))
+    }
+
+    /// What a call written inside an expression names (`call_name`).
+    pub fn resolve_call(&self, id: &str) -> Option<Binding> {
+        self.call_name(id).and_then(|name| self.resolve(&name))
+    }
+
     /// This scope's own bindings, in declaration order.
     pub fn own_bindings(&self) -> Vec<(String, Binding)> {
         self.bindings.borrow().iter().map(|slot| (slot.name.clone(), slot.binding.clone())).collect()
