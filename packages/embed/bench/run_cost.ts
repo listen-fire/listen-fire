@@ -10,8 +10,9 @@
 //  2. `map`: `map` three deep, the innermost over `--members` members (a
 //     comma list, default 24; the outer two over 24), with a one expression
 //     body, run `--repeats` times (default 5); the time per call, every call
-//     of the three levels counted; then the same on a host that can cancel
-//     a run, with how many times its cancel gate is asked per run.
+//     of the three levels counted, on the host as it is (it can cancel a
+//     run, so its runs are asked); then the same with a cancel gate of the
+//     embedder's own beside the host's, with how many times it is asked per run.
 //
 //   pnpm --filter @listen-fire/embed bench [--only run|map] [--runs 20]
 //     [--repeats 5] [--members 24,48,96]
@@ -278,7 +279,7 @@ async function benchMap(members: number, repeats: number): Promise<void> {
   const run = median(times);
   console.log(`map: 24 x 24 x ${members}, ${calls} calls; median run ${run.toFixed(1)} ms; ${((run * 1000) / calls).toFixed(2)} us per call over ${repeats}`);
 
-  // The same, per call, on a host that can cancel: its gate is asked.
+  // The same, per call, with the embedder's own gate asked after the host's.
   const { gate, cancel } = countingGate();
   const cancellable = await hostWith('grid', nestedMapProgram(members), cancel);
   await runOnce(cancellable, 'grid', 24 * 24 * members);
@@ -287,7 +288,7 @@ async function benchMap(members: number, repeats: number): Promise<void> {
   for (let i = 0; i < repeats; i += 1) cancellableTimes.push(await timed(() => runOnce(cancellable, 'grid')));
   const cancellableRun = median(cancellableTimes);
   console.log(
-    `map, host can cancel: median run ${cancellableRun.toFixed(1)} ms; ${((cancellableRun * 1000) / calls).toFixed(2)} us per call over ${repeats}; ` +
+    `map, with an embedder's gate: median run ${cancellableRun.toFixed(1)} ms; ${((cancellableRun * 1000) / calls).toFixed(2)} us per call over ${repeats}; ` +
       `${askedPerRun} cancel questions per run, one per ${(calls / Math.max(askedPerRun, 1)).toFixed(0)} calls`,
   );
 }
