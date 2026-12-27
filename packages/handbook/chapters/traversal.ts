@@ -54,10 +54,13 @@ if (exists(crm-[c:Companies WHERE List.includes(c.Domains, m.sender_domain)]->))
 
 # Sort by something one hop along — the bracket's alias names the record being ranked:
 crm-[p:People ORDER BY p-[:Company]->?.Name]-> { … }
+
+# Sort by what your own function answers for each record:
+crm-[d:Deals ORDER BY score(d) DESC]-> { … }
 \`\`\`
 
 - \`ORDER BY\` names a field of the records the hop yields, through the alias (backticked only if the name has spaces); \`ASC\` is the default, \`DESC\` reverses. Records with an empty sort field sort last either way.
-- The sort key can be any expression over the record being ranked, not just one of its fields: a short path through a single reference (\`p-[:Company]->?.Name\`), or a value built from its fields. A key that reads a field the source can sort by is done at the source; anything else is read record by record here, and you get a note saying so. A key that answers with several values is refused — a record needs one value to be ranked by.
+- The sort key can be any expression over the record being ranked, not just one of its fields: a short path through a single reference (\`p-[:Company]->?.Name\`), or a value built from its fields. A key that reads a field the source can sort by is done at the source; anything else is read record by record here, and you get a note saying so. A key that answers with several values is refused — a record needs one value to be ranked by. A \`WHERE\` or an \`ORDER BY\` may call your own function, or a plugin, that changes nothing; it runs once per record, so one that may wait, write, link or start a run is refused.
 - \`LIMIT n\` keeps the first n after sorting, so pair it with an \`ORDER BY\` unless the relationship is ordered by nature (see *record-order* below). On a multi-hop path it bounds which records the NEXT hop continues from.
 - A source that can filter, sort, or limit in its own query API does the work there; where it can't, the platform does it over the records the hop yields. The answer is identical either way — what changes is how much the source has to hand over. The one exception is a record missing the field a test reads: run here, \`!=\` keeps it (a missing value is never equal to one that is there), but a source doing the test in its own query may treat a missing field its own way.
 - When part of a \`WHERE\` narrows at the source and part of it doesn't, you get a note saying which test is left over and running here. It is a cost, not a mistake: the records are the same, the fetch is bigger. Move the leftover test onto a field the source can search if the fetch matters. Where *nothing* in the \`WHERE\` narrows at the source, the hop is refused instead — that is the whole collection coming over the wire, which is a different thing.
