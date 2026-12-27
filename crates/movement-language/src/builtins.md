@@ -564,7 +564,7 @@ grown = (Number.pow(1.05, years) ?? 0) * amount
 
 ### Number.random
 
-`Number.random(max)` → `number`, a whole number chosen at random from 0 up to, not including, `max`: `Number.random(6) + 1` rolls a die. It is `Number.floor` of a fraction times `max`, so 0 answers 0, a negative `max` answers from `max` up to 0, and 2.5 answers 0, 1 or 2. A fraction is `Number.random(1000000) / 1000000`.
+`Number.random(max)` → `number`, a whole number chosen at random from 0 up to, not including, `max`: `Number.random(6) + 1` rolls a die. It is `Number.floor` of a fraction times `max`, so 0 answers 0 and 2.5 answers 0, 1 or 2. A fraction is `Number.random(1000000) / 1000000`.
 
 Each run has a seed, which its host makes fresh and keeps with the run. Each draw is fixed by the seed and where the call is in the program, so a run that waits draws as one that never waited, and `listen-fire run --seed <n>` repeats a run. `listen-fire runs show` shows the seed and each draw. These numbers are for choosing at random; they are not for secrets, tokens or anything an attacker must not guess. A listen's filter or an await's `WHERE` cannot draw, as it cannot read the clock.
 
