@@ -6,6 +6,7 @@
 
 - b40e7e8: A host that can cancel a run is asked whether it was cancelled as each segment starts, before a statement that follows 256 statements with no ask between, and before a request the run makes of it, except the first request of a statement whose own ask, made just before it, answered no; before, it was asked before every statement. After a cancel, up to 256 more statements that make no request may run before the run stops; no read, write, link, wait or fire happens after the ask that follows the cancel. `RunMovementInput.cancelCheckEvery` sets another number.
 - 26df400: A run given no `seed` draws from one made from an id its host's `ids.mint` gives as the segment opens, as a run given no `firedAt` is pinned to its host's `clock.now`. The engine reads no randomness of its own, so a recorded run draws the same numbers again.
+- fe8e720: `KeptChecks` keeps the engine's own answer of each passed check and hands it to the run's segment (`RunMovementInput.checkCache`, `ResumeMovementInput.checkCache`), which then checks nothing while its key matches; a segment that checks hands its fresh answer back to the cache. A first run checks once where it checked twice. `KeptChecks.answerOf` answers a check from the cache, making and keeping the engine's answer when none is kept. `rustRunStats.engineChecks` counts how each segment came by its answer.
 
 ## 0.18.2
 
