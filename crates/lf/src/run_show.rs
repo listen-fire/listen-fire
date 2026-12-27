@@ -440,7 +440,7 @@ fn trace_line(entry: &Js, cut: &mut bool) -> String {
         },
         "parked" => "waits here (the run parks)".to_string(),
         // A shuffle's or a sample's answer is the place each member came from.
-        "random" => format!("random {}: {} (seed {}; drew {} after {})", get("call"), value(entry.get("answer").unwrap_or(&Js::Null), cut), get("seed"), get("draws"), get("from")),
+        "random" => format!("random {}: {} (seed {}; at {}, draw {})", get("call"), value(entry.get("answer").unwrap_or(&Js::Null), cut), get("seed"), get("at"), get("draw")),
         "values_left_out" => format!("values left out of {} steps (the run's value budget was spent)", get("steps")),
         "warning" => format!("warning {}: {}", get("code"), get("message")),
         "field_miss" => format!("field miss: {}.{} read null; the record has {}", get("binding"), get("field"), entry.get("available").and_then(Js::as_array).unwrap_or_default().iter().map(plain).collect::<Vec<_>>().join(", ")),
