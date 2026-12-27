@@ -245,7 +245,7 @@ impl Run<'_> {
                 }
                 let next = id_of(at(&frame, "next")).unwrap_or(0) as usize;
                 let journal = self.rehydrate_journal(&items(at(&frame, "journal")), &park).await?;
-                let site = Rc::new(Site { address: stmt_address.clone(), scope: scope.clone(), calls: RefCell::new(crate::flow::Calls { next, completed: journal, replay: Vec::new() }), place: statements.get(index).and_then(|statement| self.recorder.place(&scope.written_in(), statement.span().start)), draws: std::cell::Cell::new(0) });
+                let site = Rc::new(Site { address: stmt_address.clone(), scope: scope.clone(), calls: RefCell::new(crate::flow::Calls { next, completed: journal, ..crate::flow::Calls::default() }), place: statements.get(index).and_then(|statement| self.recorder.place(&scope.written_in(), statement.span().start)), draws: std::cell::Cell::new(0) });
                 segment += 1;
                 let chain = chains.get(segment).cloned().unwrap_or_default();
                 let call_address = stmt_address.call(descent_index);
@@ -694,7 +694,7 @@ impl Run<'_> {
             Flow::Returned => scope.resolve_own(RETURN_SLOT),
             Flow::FellThrough => None,
         };
-        self.rerun_statement(caller, site, *index, CallRecord { value, next: *next }).await.map(Completion::Done)
+        self.rerun_statement(caller, site, *index, CallRecord { value, next: *next, key: None }).await.map(Completion::Done)
     }
 
     /// `rerunStatement`: the calling statement run again, the call a park
@@ -754,7 +754,7 @@ impl Run<'_> {
         let (resumed, answers) = self.resumed_collection_run(run, &frame_address).await?;
         let pending: Vec<usize> = (0..resumed.members.len()).filter(|i| answers[*i].is_none()).collect();
         let value = self.run_members(&resumed, &pending, answers).await?;
-        self.rerun_statement(caller, site, *index, CallRecord { value: Some(value), next: *next }).await.map(Completion::Done)
+        self.rerun_statement(caller, site, *index, CallRecord { value: Some(value), next: *next, key: None }).await.map(Completion::Done)
     }
 
     /// What a member's body handed back as its answer.
@@ -985,7 +985,8 @@ impl Run<'_> {
                 Some(descriptor) => Some(self.rehydrate(descriptor, park).await?),
             };
             let next = id_of(at(event, "next")).unwrap_or(0) as usize;
-            out.push((index, CallRecord { value, next }));
+            let key = text(at(event, "key")).map(str::to_string);
+            out.push((index, CallRecord { value, next, key }));
         }
         Ok(out)
     }

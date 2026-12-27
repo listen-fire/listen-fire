@@ -274,7 +274,7 @@ impl Run<'_> {
         let site = self.call_sites.borrow().last().cloned();
         let Some(site) = site else { return Ok(CallEvent { site: None, index: 0, replayed: None }) };
         let index = site.calls.borrow().next;
-        let replayed = site.calls.borrow().replay.iter().find(|(i, _)| *i == index).map(|(_, r)| r.clone());
+        let replayed = site.calls.borrow().replay.iter().find(|(i, r)| *i == index && r.key.is_none()).map(|(_, r)| r.clone());
         if let Some(replayed) = replayed {
             let mut calls = site.calls.borrow_mut();
             calls.next = replayed.next;
@@ -282,6 +282,20 @@ impl Run<'_> {
             drop(calls);
             return Ok(CallEvent { site: Some(site), index, replayed: Some(replayed) });
         }
+        self.open_call_event(site, index).await
+    }
+
+    /// The running statement's next call, which an earlier run's answer is
+    /// handed back to only by its key (`take_keyed`), once its arguments
+    /// are known.
+    async fn begin_keyed_call_event(&self) -> Result<CallEvent, Stop> {
+        let site = self.call_sites.borrow().last().cloned();
+        let Some(site) = site else { return Ok(CallEvent { site: None, index: 0, replayed: None }) };
+        let index = site.calls.borrow().next;
+        self.open_call_event(site, index).await
+    }
+
+    async fn open_call_event(&self, site: Rc<crate::flow::Site>, index: usize) -> Result<CallEvent, Stop> {
         self.suspend_before_call(&site.address.call(index), &site).await?;
         site.calls.borrow_mut().next += 1;
         Ok(CallEvent { site: Some(site), index, replayed: None })
@@ -289,11 +303,46 @@ impl Run<'_> {
 
     /// `finishCall`: what a call handed back, kept on its statement.
     pub(crate) fn finish_call(&self, event: &CallEvent, value: Option<&Binding>) {
+        self.finish_call_keyed(event, value, None);
+    }
+
+    fn finish_call_keyed(&self, event: &CallEvent, value: Option<&Binding>, key: Option<String>) {
         if let Some(site) = &event.site {
             let mut calls = site.calls.borrow_mut();
             let next = calls.next;
-            calls.complete(event.index, crate::flow::CallRecord { value: value.cloned(), next });
+            calls.complete(event.index, crate::flow::CallRecord { value: value.cloned(), next, key });
         }
+    }
+
+    /// The key a call a walk's WHERE or ORDER BY makes is kept under: its
+    /// callee and what each argument names (a stored record by its
+    /// address, a value or a record the run built by its content), counted
+    /// among the statement's calls of that key. None for an argument it
+    /// cannot name: such a call is made again on a re-run.
+    pub(crate) fn call_key<'a>(&self, event: &CallEvent, written: &str, args: impl Iterator<Item = &'a Binding>) -> Option<String> {
+        use serde_json::Value as Json;
+        let site = event.site.as_ref()?;
+        let mut named = vec![Json::String(written.to_string())];
+        for arg in args {
+            named.push(match arg {
+                Binding::Value(value) => crate::env::json_of_js(&value.value),
+                record => match crate::record::address(record) {
+                    Some(address) => Json::String(address),
+                    None => crate::env::json_of_js(&crate::record::data_object(record)?),
+                },
+            });
+        }
+        Some(site.calls.borrow_mut().key(Json::Array(named).to_string()))
+    }
+
+    /// What an earlier run of the statement's call under `key` handed back.
+    fn replayed_by_key(&self, event: &CallEvent, key: Option<&str>) -> Option<crate::flow::CallRecord> {
+        let (site, key) = (event.site.as_ref()?, key?);
+        let replayed = site.calls.borrow_mut().take_keyed(key)?;
+        let mut calls = site.calls.borrow_mut();
+        let next = calls.next;
+        calls.complete(event.index, crate::flow::CallRecord { next, ..replayed.clone() });
+        Some(replayed)
     }
 
     /// `enterCallee`: `future` run inside the call's body boundary, so a park
@@ -481,12 +530,8 @@ impl Run<'_> {
         let Some(Binding::Movement(declared)) = scope.resolve(written) else {
             return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{written}' is not a function this program declares — the checker should have caught this"))));
         };
-        let event = self.begin_call_event().await?;
-        if let Some(replayed) = &event.replayed {
-            return self.answer_of(written, replayed.value.clone());
-        }
+        let event = self.begin_keyed_call_event().await?;
         let (declaration, body_path) = self.declaration(&declared)?;
-        self.enter_call(&declaration.name)?;
         if !arity_fits(&declaration.params, args.len()) {
             return Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
@@ -502,6 +547,11 @@ impl Run<'_> {
             let bound = self.expression_argument(arg, param, &declared.file, scope, at).await?;
             evaluated.push((param.name.clone(), bound));
         }
+        let key = self.call_key(&event, written, evaluated.iter().map(|(_, bound)| bound));
+        if let Some(replayed) = self.replayed_by_key(&event, key.as_deref()) {
+            return self.answer_of(written, replayed.value);
+        }
+        self.enter_call(&declaration.name)?;
         for ((name, binding), param) in evaluated.iter().cloned().zip(&declaration.params) {
             callee.declare_at(name, binding, Some(crate::bindings::Declared::at(callee.written_in(), param.span.start)));
         }
@@ -517,7 +567,11 @@ impl Run<'_> {
             Err(other) => return Err(other),
         };
         self.trace_return(written, &address, returned.as_ref());
-        self.finish_call(&event, returned.as_ref());
+        // A call with no key is kept for no re-run: by its index alone it
+        // could be handed to another record.
+        if key.is_some() {
+            self.finish_call_keyed(&event, returned.as_ref(), key);
+        }
         self.answer_of(written, returned)
     }
 

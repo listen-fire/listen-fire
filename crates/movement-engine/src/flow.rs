@@ -87,6 +87,11 @@ pub(crate) fn compare_keys(a: &[usize], b: &[usize]) -> std::cmp::Ordering {
 pub(crate) struct CallRecord {
     pub value: Option<Binding>,
     pub next: usize,
+    /// A call a walk's WHERE or ORDER BY makes: the callee and the records
+    /// and values it was called with (`CallKey`). A re-run reads the walk
+    /// again, and its system may answer in another order, so such a call is
+    /// handed back by this key, never by its index.
+    pub key: Option<String>,
 }
 
 /// The calls one statement has made, in order (`StatementCalls`): the next
@@ -97,9 +102,28 @@ pub(crate) struct Calls {
     pub next: usize,
     pub completed: Vec<(usize, CallRecord)>,
     pub replay: Vec<(usize, CallRecord)>,
+    /// How many calls of each key this run of the statement has made, so the
+    /// same call made twice for one record is told apart by its order.
+    pub keyed: std::collections::HashMap<String, usize>,
 }
 
 impl Calls {
+    /// The key of a call a walk's WHERE or ORDER BY makes with `made_with`
+    /// (the callee and its arguments), counted among this run's calls.
+    pub fn key(&mut self, made_with: String) -> String {
+        let count = self.keyed.entry(made_with.clone()).or_insert(0);
+        let key = format!("{made_with}#{count}");
+        *count += 1;
+        key
+    }
+
+    /// The call an earlier run of the statement finished under `key`, taken
+    /// so nothing else is handed it.
+    pub fn take_keyed(&mut self, key: &str) -> Option<CallRecord> {
+        let at = self.replay.iter().position(|(_, record)| record.key.as_deref() == Some(key))?;
+        Some(self.replay.remove(at).1)
+    }
+
     pub fn complete(&mut self, index: usize, record: CallRecord) {
         match self.completed.iter_mut().find(|(i, _)| *i == index) {
             Some(slot) => slot.1 = record,
@@ -110,7 +134,7 @@ impl Calls {
     /// Every call handed back, the ones a re-run had still to replay among
     /// them, by index (`new Map([...replay, ...completed])`, sorted).
     pub fn journal(&self) -> Vec<(usize, CallRecord)> {
-        let mut all: Vec<(usize, CallRecord)> = self.replay.clone();
+        let mut all: Vec<(usize, CallRecord)> = self.replay.iter().filter(|(_, record)| record.key.is_none()).cloned().collect();
         for (index, record) in &self.completed {
             match all.iter_mut().find(|(i, _)| i == index) {
                 Some(slot) => slot.1 = record.clone(),
@@ -118,6 +142,14 @@ impl Calls {
             }
         }
         all.sort_by_key(|(index, _)| *index);
+        // A keyed answer this run has not reached again is still its
+        // record's (a later run may read that record): it is kept, numbered
+        // after every call made, since its index is never what finds it.
+        let mut free = all.last().map_or(0, |(index, _)| index + 1).max(self.next);
+        for (_, record) in self.replay.iter().filter(|(_, record)| record.key.is_some()) {
+            all.push((free, record.clone()));
+            free += 1;
+        }
         all
     }
 
@@ -146,7 +178,7 @@ pub(crate) struct Site {
 
 impl Site {
     pub fn new(address: Address, scope: Rc<Scope>, replay: Vec<(usize, CallRecord)>, place: Option<Place>) -> Rc<Site> {
-        Rc::new(Site { address, scope, calls: RefCell::new(Calls { next: 0, completed: Vec::new(), replay }), place, draws: std::cell::Cell::new(0) })
+        Rc::new(Site { address, scope, calls: RefCell::new(Calls { replay, ..Calls::default() }), place, draws: std::cell::Cell::new(0) })
     }
 
     /// The place of the next draw at random this statement makes.

@@ -36,14 +36,17 @@ fn record(record_type: &str, id: &str, fields: Vec<(&str, Js)>) -> Js {
     env::object_of(vec![("adapterType", Js::str("crm")), ("recordType", Js::str(record_type)), ("identity", identity)])
 }
 
-fn related(field: &str, from: &str) -> Vec<Js> {
+/// What the fake CRM answers: `deals` in the order given, each deal's id
+/// its place in `DEALS` (a deal `DEALS` does not hold is `d9`), so a deal
+/// keeps its id whatever order it is answered in.
+fn related(field: &str, from: &str, deals: &[(&str, f64, f64)]) -> Vec<Js> {
     match field {
-        "Deals" => DEALS
+        "Deals" => deals
             .iter()
-            .enumerate()
-            .map(|(i, (name, amount, value))| {
+            .map(|(name, amount, value)| {
                 let fields = vec![("Name", Js::str(*name)), ("Stage", Js::str("Open")), ("Amount", Js::Number(*amount)), ("Value", Js::Number(*value))];
-                record("Deal", &format!("d{i}"), fields)
+                let id = DEALS.iter().position(|(known, _, _)| known == name).unwrap_or(9);
+                record("Deal", &format!("d{id}"), fields)
             })
             .collect(),
         // Each deal has two values, of 1 and of its index.
@@ -81,6 +84,11 @@ struct Driven {
 /// `input` run to its end; `cancel_at` stamps the cancel once the host has
 /// answered that many field reads.
 fn drive(input: &Json, cancel_at: Option<usize>) -> Driven {
+    drive_over(input, cancel_at, &DEALS)
+}
+
+/// `drive`, the fake CRM answering `deals` for the walk's read.
+fn drive_over(input: &Json, cancel_at: Option<usize>, deals: &[(&str, f64, f64)]) -> Driven {
     let driven = RefCell::new(Driven::default());
     let reads = std::cell::Cell::new(0);
     let positions: RefCell<std::collections::BTreeMap<u64, Js>> = RefCell::default();
@@ -113,7 +121,7 @@ fn drive(input: &Json, cancel_at: Option<usize>) -> Driven {
                 "getRelated" => {
                     driven.borrow_mut().fetched.push(field.clone());
                     let from = crate::traverse::record_id(&position).to_js_string();
-                    Js::array(related(&field, &from).into_iter().map(|p| env::object_of(vec![("position", p)])).collect())
+                    Js::array(related(&field, &from, deals).into_iter().map(|p| env::object_of(vec![("position", p)])).collect())
                 }
                 "getFieldValue" => {
                     reads.set(reads.get() + 1);
@@ -391,6 +399,66 @@ fn a_cost_cap_met_inside_the_heads_function_pauses_the_walks_statement_and_its_r
     resumed["resume"] = json!({ "state": suspension["state"], "reenter": true });
     let finished = drive(&resumed, None);
     assert_eq!(finished.paid, ["gamma", "delta"], "the finished calls are handed back");
+    assert_eq!(returned(&finished.done), json!(["beta", "gamma", "alpha", "delta"]), "{}", finished.done);
+}
+
+/// `PRICED` paused at its cost cap over `DEALS` (alpha and beta paid), then
+/// resumed with more budget while the fake CRM answers `deals`.
+fn paused_then_resumed_over(deals: &[(&str, f64, f64)]) -> Driven {
+    let spend = |prior: f64, cap: f64| json!({ "priorMicrodollars": prior, "capBaselineMicrodollars": prior, "capMicrodollars": cap });
+    let mut capped = input(PRICED);
+    capped["spend"] = spend(0.0, 2_000_000.0);
+    let paused = drive(&capped, None);
+    assert_eq!(paused.paid, ["alpha", "beta"]);
+    let (_, suspension) = paused.committed.iter().find(|(method, _)| method == "commitSuspension").expect("a suspension");
+    let mut resumed = input(PRICED);
+    resumed["spend"] = spend(2_000_000.0, 20_000_000.0);
+    resumed["resume"] = json!({ "state": suspension["state"], "reenter": true });
+    drive_over(&resumed, None, deals)
+}
+
+/// The walk's read is asked of the module again on the comeback, and the
+/// module may answer it in another order: each finished answer goes back
+/// to the record it was made for, not to the record now in its place.
+#[test]
+fn after_a_cost_cap_pause_a_heads_finished_answer_is_used_only_for_its_own_record() {
+    let reversed = [DEALS[3], DEALS[2], DEALS[1], DEALS[0]];
+    let finished = paused_then_resumed_over(&reversed);
+    assert_eq!(finished.fetched.first().map(String::as_str), Some("Deals"), "the walk's read is asked again");
+    assert_eq!(finished.paid, ["delta", "gamma"], "alpha's and beta's answers are handed back, to alpha and beta");
+    assert_eq!(returned(&finished.done), json!(["beta", "gamma", "alpha", "delta"]), "{}", finished.done);
+}
+
+/// A record new since the pause has its call made; a finished answer whose
+/// record is gone is used for no other.
+#[test]
+fn after_a_cost_cap_pause_a_new_record_is_called_and_a_gone_records_answer_is_dropped() {
+    let changed = [("epsilon", 1000.0, 1.0), DEALS[1], DEALS[2], DEALS[3]];
+    let finished = paused_then_resumed_over(&changed);
+    assert_eq!(finished.paid, ["epsilon", "gamma", "delta"], "beta's answer is handed back; alpha's is used for no other");
+    assert_eq!(returned(&finished.done), json!(["epsilon", "beta", "gamma", "delta"]), "{}", finished.done);
+}
+
+/// A comeback that pauses again keeps every answer still unused for its
+/// record: the third segment pays only for the one deal no segment did.
+#[test]
+fn a_comeback_that_pauses_again_keeps_the_answers_it_did_not_reach() {
+    let spend = |prior: f64, cap: f64| json!({ "priorMicrodollars": prior, "capBaselineMicrodollars": prior, "capMicrodollars": cap });
+    let mut capped = input(PRICED);
+    capped["spend"] = spend(0.0, 2_000_000.0);
+    let first = drive(&capped, None);
+    let suspension = |driven: &Driven| driven.committed.iter().find(|(method, _)| method == "commitSuspension").expect("a suspension").1["state"].clone();
+    let mut again = input(PRICED);
+    again["spend"] = spend(2_000_000.0, 1_000_000.0);
+    again["resume"] = json!({ "state": suspension(&first), "reenter": true });
+    let second = drive_over(&again, None, &[DEALS[3], DEALS[2], DEALS[1], DEALS[0]]);
+    assert_eq!(second.paid, ["delta"]);
+    assert_eq!(second.done["result"]["parked"], json!(true), "{}", second.done);
+    let mut last = input(PRICED);
+    last["spend"] = spend(3_000_000.0, 20_000_000.0);
+    last["resume"] = json!({ "state": suspension(&second), "reenter": true });
+    let finished = drive(&last, None);
+    assert_eq!(finished.paid, ["gamma"]);
     assert_eq!(returned(&finished.done), json!(["beta", "gamma", "alpha", "delta"]), "{}", finished.done);
 }
 

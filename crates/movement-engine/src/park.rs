@@ -398,7 +398,11 @@ fn serialize_journal(run: &Run<'_>, journal: &[(usize, CallRecord)], park: &mut 
             Some(binding) => serialize_binding(run, "", binding, park)?,
             None => Js::Null,
         };
-        events.push(object_of(vec![("index", Js::Number(*index as f64)), ("value", value), ("next", Js::Number(record.next as f64))]));
+        let mut event = vec![("index", Js::Number(*index as f64)), ("value", value), ("next", Js::Number(record.next as f64))];
+        if let Some(key) = &record.key {
+            event.push(("key", Js::str(key.clone())));
+        }
+        events.push(object_of(event));
     }
     Ok(Js::array(events))
 }

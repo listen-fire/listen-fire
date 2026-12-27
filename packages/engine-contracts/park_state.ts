@@ -537,6 +537,12 @@ export interface SerializedCallEvent<C extends ParkedCode = CodeAsTree> {
   /** The statement's call count after this call — a replayed call skips the
    *  calls made inside it (its arguments' calls). */
   next: number;
+  /** Added: a call a walk's WHERE or ORDER BY made, by its callee and what
+   *  its arguments name (a stored record by its address), with its order
+   *  among the statement's calls so named. A re-run reads the walk again
+   *  and hands this answer back only to a call under the same key, never by
+   *  `index`. Absent: an ordinary call, handed back by `index`. */
+  key?: string;
 }
 
 /**

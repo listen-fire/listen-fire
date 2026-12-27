@@ -308,7 +308,7 @@ fn same_record(a: &Binding, b: &Binding) -> bool {
 
 /// `recordAddress`: a stable record's `adapterType:recordType:recordId`, a
 /// handle's `adapterType:externalId`; none for a record the run built.
-fn address(binding: &Binding) -> Option<String> {
+pub(crate) fn address(binding: &Binding) -> Option<String> {
     let text = |value: Js| value.to_js_string();
     match binding {
         Binding::Landed(landed) => {
