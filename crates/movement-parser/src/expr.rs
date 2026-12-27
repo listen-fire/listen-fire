@@ -992,6 +992,12 @@ impl<'a> ExpressionParser<'a> {
             Arrow::Full
         } else if self.ch_is(0, '-') {
             self.pos += 1;
+            if direction == Direction::Out && opens_a_hop(self.rest()) {
+                return fail(
+                    "Expected ']->' to close the hop, found ']-' with another hop right after it. Two hops are written one after the other, each closed by '->': a-[:X]->-[:Y]->",
+                    self.pos - 1,
+                );
+            }
             Arrow::Bare
         } else {
             let message = match direction {
@@ -1616,6 +1622,22 @@ fn is_bare_type(s: &[u16]) -> bool {
     expect("]->", &mut i) && i == s.len()
 }
 
+/// Does `rest` open a hop's bracket (`[:Edge` or `[alias:Edge`), as opposed to
+/// an index, so a dash written straight before it was meant as an arrow?
+fn opens_a_hop(rest: &[u16]) -> bool {
+    if rest.first() != Some(&unit('[')) {
+        return false;
+    }
+    let mut i = 1 + space_run(&rest[1..]);
+    let name_start = i;
+    while rest.get(i).is_some_and(|&u| is_ident_char(u)) {
+        i += 1;
+    }
+    let named = i > name_start;
+    i += space_run(&rest[i..]);
+    rest.get(i) == Some(&unit(':')) && (named || i == name_start)
+}
+
 /// `/^ORDER\s+BY\s+/i`: the length of the match.
 fn order_by_clause(rest: &[u16]) -> Option<usize> {
     if !starts_with_ci(rest, "ORDER") {
@@ -1884,6 +1906,15 @@ mod tests {
         assert!(t["params"][1].get("type").is_none());
         assert_eq!(tree("(x) => x + 1")["body"]["expr"]["kind"], "binary");
         assert_eq!(tree("(x)")["kind"], "paren");
+    }
+
+    #[test]
+    fn two_hops_joined_by_a_bare_dash_say_each_hop_closes_with_an_arrow() {
+        let remedy = "Expected ']->' to close the hop, found ']-' with another hop right after it. Two hops are written one after the other, each closed by '->': a-[:X]->-[:Y]->";
+        assert_eq!(error("only(a-[:X]-[:Y]->)").0, remedy);
+        assert_eq!(error("only(a-[e:Engines WHERE e.Name == \"E\"]-[r:Routes]->.Minutes)").0, remedy);
+        // An index after a bare dash is not a second hop.
+        assert!(parse_expression("a-[:X]-[0]").is_ok());
     }
 
     #[test]
