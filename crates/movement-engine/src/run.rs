@@ -205,13 +205,14 @@ pub struct SegmentInput {
     /// the trace as it was before recording existed.
     #[serde(default)]
     pub recording: Option<Recording>,
-    /// Whether anything can cancel the run. A host with no source of
-    /// cancellation says false, and is never asked `control.cancel`: each ask
-    /// is a round trip out of the engine. Absent: true.
+    /// Whether anything can cancel the run; false means `control.cancel` is
+    /// never asked (each ask is a round trip). The shim reads it,
+    /// so the engine reads no environment. Absent: true.
     #[serde(default = "cancellable_by_default")]
     pub cancellable: bool,
-    /// The most statements a run that can be cancelled runs between two asks
-    /// of `control.cancel` (crate::cancel_gate), 1 or more. Absent: 256.
+    /// The most statements run between two asks of `control.cancel`
+    /// (crate::cancel_gate), 1 or more: the shim reads it,
+    /// so the engine reads no environment. Absent: 256.
     #[serde(default = "check_every_by_default")]
     pub cancel_check_every: u32,
 }
