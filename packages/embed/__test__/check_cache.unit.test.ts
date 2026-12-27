@@ -241,8 +241,30 @@ describe('the check cache of the embedded host', () => {
     expect([down.result, down.cached]).toEqual([true, 1]);
     expect(down.describes).toBeGreaterThan(0);
     system.down = false;
+    later(61);
     const back = await counted(system, () => runOk(host, 'a'));
     expect(back.describes).toBeGreaterThan(0);
+  });
+
+  it('after a failed describe, a run asks once, a run 30 seconds on asks nothing, one 61 seconds on asks again, and a save asks at once', async () => {
+    const { host, system, later } = await setup();
+    await host.save('acme', { name: 'a', source: writer('Tag') });
+    system.down = true;
+    later(3_601);
+    const first = await counted(system, () => runOk(host, 'a'));
+    later(30);
+    const soon = await counted(system, () => runOk(host, 'a'));
+    later(31);
+    const past = await counted(system, () => runOk(host, 'a'));
+    // Past the short reuse a just failed describe counts for, a save asks again at once.
+    later(6);
+    const saved = await counted(system, () => host.save('acme', { name: 'b', source: writer('Tag') }));
+    expect([first, soon, past].map(({ result, describes }) => [result, describes])).toEqual([
+      [true, 1],
+      [true, 0],
+      [true, 1],
+    ]);
+    expect(saved.describes).toBe(1);
   });
 
   it('runs started together after the run limit ask the system once', async () => {

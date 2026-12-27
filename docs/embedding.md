@@ -395,7 +395,7 @@ A system's description goes out of date when someone changes the system, so the 
 | an editor checking or offering fields while the author types: `catalog(tenant, { purpose: 'editing' })` | five minutes | `limits.describedForEditingSeconds` |
 | an editor loading, and every save: `catalog(tenant, { purpose: 'now' })` | fetched then | `limits.describedJustNowSeconds` (five seconds), so a burst of saves asks the system once |
 
-An editor you build gets the customer's systems fresh on load, up to five minutes old while editing, and fresh on save. A change made in a system is seen by the next save. If a system cannot be described (its service is down), the host goes on with the description it has and asks again next time.
+An editor you build gets the customer's systems fresh on load, up to five minutes old while editing, and fresh on save. A change made in a system is seen by the next save. If a system cannot be described (its service is down), the host goes on with the description it has. Runs and editing do not ask that system again for a minute (`limits.describedAfterFailureSeconds`); a save or an editor loading asks again once five seconds have passed. Runs that start together share one describe of a system.
 
 A run describes again only the systems its program uses, and a delivery only those of the programs that listen for it. A customer with ten connected systems whose program reads one has that one described, once an hour at most. The host learns which systems a program uses from the check it keeps for the program. Another system described again, even with new fields, does not make that program's runs check again.
 

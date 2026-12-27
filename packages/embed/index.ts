@@ -301,6 +301,11 @@ export interface EmbeddedRunLimits extends SegmentLimits {
   /** A description this young, in seconds, counts as fetched just now
    *  (`{ purpose: 'now' }`, and every save). Default: 5. */
   describedJustNowSeconds?: number;
+  /** How long, in seconds, a connected system that failed to describe is
+   *  not asked again by a run or while editing: the run goes on with the
+   *  description the host has. A save and an editor's load ask again once
+   *  `describedJustNowSeconds` have passed. Default: 60. */
+  describedAfterFailureSeconds?: number;
 }
 
 /**
@@ -734,6 +739,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     describedForRunSeconds = DESCRIBED_FOR_RUN_SECONDS,
     describedForEditingSeconds = DESCRIBED_FOR_EDITING_SECONDS,
     describedJustNowSeconds = DESCRIBED_JUST_NOW_SECONDS,
+    describedAfterFailureSeconds = DESCRIBED_AFTER_FAILURE_SECONDS,
     ...limits
   } = options.limits ?? {};
   /** How old a connected system's description may be when `purpose` asks for the catalog. */
@@ -1058,6 +1064,23 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   type Described = { ok: true; schema: Description } | { ok: false; error: unknown };
   /** A describe under way, by connection key: everyone who asks while it is shares it, whatever they ask for. */
   const describing = new Map<string, Promise<Described>>();
+  /** When each connection's last describe failed, by its key, until one succeeds. */
+  const failedAt = new Map<string, number>();
+
+  /** Whether `read` has the connection under `key` described again: never
+   *  one it does not ask about, unless the host holds no description of it;
+   *  else one older than its purpose allows, unless its last describe failed
+   *  within that age or `describedAfterFailureSeconds`, whichever is less. */
+  const dueAgain = (key: string, name: string, read: CatalogRead): boolean => {
+    const kept = described.get(key);
+    if (kept === undefined || (read.again === true && asksAbout(read, name))) return true;
+    if (!asksAbout(read, name)) return false;
+    const at = now().getTime();
+    const within = describedWithinMs(read.purpose);
+    if (at - kept.fetchedAtMs <= within) return false;
+    const failed = failedAt.get(key);
+    return failed === undefined || at - failed > Math.min(within, describedAfterFailureSeconds * 1000);
+  };
   const describeShared = (tenant: string, connection: StoredConnection, { module, instance }: Loaded): Promise<Described> => {
     const key = connectionKey(tenant, connection.name);
     const going = describing.get(key);
@@ -1066,9 +1089,11 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       try {
         const { schema } = await introspectAdapter(instance.adapter, module.manifest);
         described.set(key, { tenant, name: connection.name, schema, fetchedAtMs: now().getTime() });
+        failedAt.delete(key);
         describedVersion += 1;
         return { ok: true, schema };
       } catch (error) {
+        failedAt.set(key, now().getTime());
         return { ok: false, error };
       } finally {
         describing.delete(key);
@@ -1087,8 +1112,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const { module } = loaded;
     const key = connectionKey(tenant, connection.name);
     const kept = described.get(key);
-    const asked = asksAbout(read, connection.name);
-    if (kept !== undefined && (!asked || (read.again !== true && now().getTime() - kept.fetchedAtMs <= describedWithinMs(read.purpose)))) return { module, schema: kept.schema };
+    if (kept !== undefined && !dueAgain(key, connection.name, read)) return { module, schema: kept.schema };
     const answer = await describeShared(tenant, connection, loaded);
     if (answer.ok) return { module, schema: answer.schema };
     if (kept === undefined) throw answer.error;
@@ -1126,9 +1150,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  what is kept by snapshot (the checks' stamps) stays. */
   const catalogFor = async (tenant: string, read: CatalogRead): Promise<CatalogSnapshot> => {
     const kept = catalogs.get(tenant);
-    const young = (): boolean =>
-      [...described.values()].every((one) => one.tenant !== tenant || !asksAbout(read, one.name) || now().getTime() - one.fetchedAtMs <= describedWithinMs(read.purpose));
-    if (kept !== undefined && kept.builtFrom === describedVersion && read.again !== true && young()) return kept.snapshot;
+    const young = (): boolean => [...described.entries()].every(([key, one]) => one.tenant !== tenant || !dueAgain(key, one.name, read));
+    if (kept !== undefined && kept.builtFrom === describedVersion && young()) return kept.snapshot;
     const snapshot = await buildCatalog(tenant, read);
     const text = JSON.stringify(snapshot);
     const same = kept !== undefined && kept.text === text;
@@ -1163,7 +1186,10 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  fetched again on next use. */
   const forgetDescribed = (tenant: string, name?: string): void => {
     for (const [key, one] of [...described.entries()]) {
-      if (one.tenant === tenant && (name === undefined || one.name === name)) described.delete(key);
+      if (one.tenant === tenant && (name === undefined || one.name === name)) {
+        described.delete(key);
+        failedAt.delete(key);
+      }
     }
     catalogs.delete(tenant);
   };
@@ -2203,6 +2229,11 @@ const DESCRIBED_FOR_EDITING_SECONDS = 300;
 /** A description this young counts as fetched just now, so a burst of saves
  *  or editor loads asks the system once (`describedJustNowSeconds`). */
 const DESCRIBED_JUST_NOW_SECONDS = 5;
+
+/** How long a system that failed to describe is not asked again by a run,
+ *  so a vendor that is down is not asked at every catalog read of every run
+ *  (`describedAfterFailureSeconds`). */
+const DESCRIBED_AFTER_FAILURE_SECONDS = 60;
 
 /** What a saved program reads as: its name (its listens' pipelines name it),
  *  its source, its pin and its plans. */
