@@ -197,9 +197,10 @@ impl Checker<'_> {
             )
         } else {
             format!(
-                "'{}' declares '-[:{edge}]->' on {} neither linkable nor writable, so it cannot be changed from a program: no {verb} joins two records along it, and no write creates one along it",
+                "'{}' declares '-[:{edge}]->' on {} neither linkable nor writable, so it cannot be changed from a program: no {verb} joins two records along it, and no write creates one along it.{}",
                 instance.name,
-                describe_position(from_type)
+                describe_position(from_type),
+                alternatives_to(from_type, (verb, from, edge))
             )
         };
         self.report(codes::LINK_UNSUPPORTED_EDGE, message, span);
@@ -329,6 +330,36 @@ impl Checker<'_> {
             }
         }
     }
+}
+
+/// What a program can use in place of an edge that cannot be linked: the
+/// other edges of the same record that land on the same kind of record, split
+/// into those a `link` takes and those only a write goes along. Only what
+/// the catalog declares writable is named (a write along an edge needs it,
+/// as `edge_it_names` holds it), and the edge itself never is.
+fn alternatives_to(from_type: &Position, (verb, from, edge): (&str, &str, &str)) -> String {
+    let Some(schema) = edges_declared_by(from_type) else { return String::new() };
+    let Some(declared) = schema.edges.get(edge) else { return String::new() };
+    let (mut linkable, mut write_only) = (Vec::new(), Vec::new());
+    for (name, other) in schema.edges.iter() {
+        if name == edge || other.target != declared.target || other.writable != Some(true) {
+            continue;
+        }
+        if other.linkable == Some(false) { write_only.push(name.as_str()) } else { linkable.push(name.as_str()) }
+    }
+    if linkable.is_empty() && write_only.is_empty() {
+        return " The catalog has no other edge to the same kind of record that a program can link or write along.".to_string();
+    }
+    let mut said = String::new();
+    if !linkable.is_empty() {
+        let names = linkable.iter().map(|name| format!("'-[:{name}]->'")).collect::<Vec<_>>().join(" or ");
+        let (pronoun, lands, takes) = if linkable.len() == 1 { ("it", "lands", "takes") } else { ("they", "land", "take") };
+        said.push_str(&format!(" Use {names} instead: {pronoun} {lands} on the same kind of record and {takes} '{verb}'."));
+    }
+    for name in write_only {
+        said.push_str(&format!(" To create a record along '-[:{name}]->', write {from}-[:{name}]-> {{ … }}."));
+    }
+    said
 }
 
 /// `collectUndeclaredDelete`.

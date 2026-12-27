@@ -1019,8 +1019,10 @@ pub fn describe_position(position: &Position) -> String {
         Position::Union(u) if u.variants.is_empty() => "a record kind the branches above already cover".to_string(),
         Position::Closure(closure) if closure.label != "a closure" => closure.label.clone(),
         Position::Handle(h) => {
-            let type_name = spell_name(&display_name_of(&h.instance, h.position.as_deref().unwrap_or(&h.written_type)));
-            if h.position.is_some() { format!("a {type_name} handle") } else { format!("a {type_name} write handle") }
+            let shown = display_name_of(&h.instance, h.position.as_deref().unwrap_or(&h.written_type));
+            let article = crate::families::values::article_for(&shown);
+            let type_name = spell_name(&shown);
+            if h.position.is_some() { format!("{article} {type_name} handle") } else { format!("{article} {type_name} write handle") }
         }
         Position::MaybeEmpty(of) if !names_a_type(of) => format!("{} (which may be empty)", describe_position(of)),
         Position::OneOf(members) if !members.iter().all(names_a_type) => members.iter().map(describe_position).collect::<Vec<_>>().join(" or "),

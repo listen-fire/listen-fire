@@ -752,8 +752,12 @@ pub fn owned_value_error(literal: &str, owned: &crate::types::field::OwnedScalar
 
 /// `noun` after the article its first letter takes: `a Cron`, `an InboxKey`.
 pub fn with_article(noun: &str) -> String {
-    let article = if noun.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']) { "an" } else { "a" };
-    format!("{article} {noun}")
+    format!("{} {noun}", article_for(noun))
+}
+
+/// `an` before a vowel letter, `a` before anything else.
+pub fn article_for(noun: &str) -> &'static str {
+    if noun.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']) { "an" } else { "a" }
 }
 
 /// The two sides of a comparison as written, whether a union on either
