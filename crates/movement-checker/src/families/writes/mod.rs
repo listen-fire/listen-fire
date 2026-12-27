@@ -1462,7 +1462,8 @@ impl Checker<'_> {
             self.report(codes::WRITE_FIELD_TYPE, record_in_field_message(field_name, subject, target, Some(value), &held), span);
             return;
         }
-        let said = format!("'{field_name}' on {subject} is {}, but this expression produces {}", spell_type(target), spell_type(value));
+        let repair = crate::types::declared::text_repair(value, target);
+        let said = format!("'{field_name}' on {subject} is {}, but this expression produces {}{repair}", spell_type(target), spell_type(value));
         if !fit.append
             && let Some(refused) = list_in_field(&said, target, value, written.0, fit, &|member| field_type_compatible(member, target))
         {
@@ -1488,11 +1489,7 @@ impl Checker<'_> {
             }
             None => {}
         }
-        self.report(
-            codes::WRITE_FIELD_TYPE,
-            format!("'{field_name}' on {subject} is {}, but this expression produces {}", spell_type(target), spell_type(value)),
-            span,
-        );
+        self.report(codes::WRITE_FIELD_TYPE, said, span);
     }
 
     // ── match ──

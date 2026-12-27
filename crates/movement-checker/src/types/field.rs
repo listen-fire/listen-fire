@@ -1821,7 +1821,9 @@ fn base_kind_writable(v: BaseKind, t: BaseKind) -> bool {
     if v == K::Json {
         return false;
     }
-    t == K::Text || v == t || (v == K::Text && t == K::Date)
+    // A text field takes text only: a number is written as text by the
+    // program (`Number.toText`), never by the engine or the module.
+    v == t || (v == K::Text && t == K::Date)
 }
 
 fn closure_of_record(ty: &Ty) -> Option<&ClosureType> {

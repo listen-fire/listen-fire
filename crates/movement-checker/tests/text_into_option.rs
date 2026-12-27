@@ -91,8 +91,10 @@ fn a_number_into_an_option_is_refused() {
     assert_eq!(found[0].1, "'Stage' on Company is \"Seed\" | \"Series A\", but this expression produces number");
     assert_eq!(codes("Tags: [n]"), ["MOV_WRITE_FIELD_TYPE"]);
     assert_eq!(codes("Tags +: [n]"), ["MOV_WRITE_FIELD_TYPE"]);
-    assert_eq!(codes("Source: n"), CLEAN);
-    assert_eq!(codes("Name: n"), CLEAN);
+    // An option that may hold more choices takes text, and a number is no
+    // text (the owner's ruling of 2026-12-26), as a text field refuses one.
+    assert_eq!(codes("Source: n"), ["MOV_WRITE_FIELD_TYPE"]);
+    assert_eq!(codes("Name: n"), ["MOV_WRITE_FIELD_TYPE"]);
 }
 
 #[test]

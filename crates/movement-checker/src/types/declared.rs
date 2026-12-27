@@ -342,7 +342,7 @@ fn misfit_at(supplied: Option<&Surface>, instance: &InstanceRef, position: &str,
     None
 }
 
-/// `textRepair`: how to write the text a number or a yes/no should be.
+/// `textRepair`: how to write the text a number, a yes/no or a date should be.
 pub fn text_repair(have: &Ty, want: &Ty) -> String {
     if !matches!(strip_absent(want), Ty::Text) {
         return String::new();
@@ -353,6 +353,8 @@ pub fn text_repair(have: &Ty, want: &Ty) -> String {
             " — write the text it should be: `{}`",
             movement_parser::surface::phrase::spell_code("IF … THEN \"Yes\" ELSE \"No\" END")
         ),
+        Ty::Date => " — write the text it should be: `Date.format(…, \"YYYY-MM-DD\")`".to_string(),
+        Ty::Datetime => " — write the text it should be: `DateTime.toIso(…)`".to_string(),
         _ => String::new(),
     }
 }

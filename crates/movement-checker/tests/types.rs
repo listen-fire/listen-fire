@@ -60,7 +60,7 @@ fn fit() {
     assert!(field_assignable(&Ty::Date, &Ty::Datetime));
     assert!(!field_assignable(&tuple(vec![Ty::Text, Ty::Number]), &Ty::list(Ty::Text)), "a tuple whose members share no type is a list of their union");
     assert!(!field_assignable(&Ty::Union(Rc::new(vec![Ty::Number, Ty::Text])), &Ty::Text));
-    assert!(field_type_compatible(&Ty::Number, &Ty::Text));
+    assert!(!field_type_compatible(&Ty::Number, &Ty::Text), "a number is no text");
     assert!(!field_type_compatible(&Ty::Text, &Ty::Date), "from 0.17 text is no date");
     assert!(!field_type_compatible(&Ty::Text, &en(&["a", "b"])), "from 0.17 text is no option");
     assert!(field_type_compatible(&en(&["a"]), &en(&["a", "b"])));
