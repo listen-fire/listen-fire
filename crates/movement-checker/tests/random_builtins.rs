@@ -1,5 +1,5 @@
-//! The random built ins: `Number.random(max)` answers a whole number or,
-//! for a most that draws nothing, absent; `List.shuffle` and `List.sample`
+//! The random built ins: `Number.random(max)` answers a number for every
+//! `max`, so it needs no handling of absent; `List.shuffle` and `List.sample`
 //! are typed by the list they are given, a shuffle in an order and a sample in
 //! none. A count with a fraction is refused where it is written, and a most
 //! that may be absent is refused as `Number.abs` refuses one.
@@ -45,7 +45,7 @@ fn type_of(body: &str, name: &str) -> String {
 
 #[test]
 fn each_random_built_in_checks_clean_and_is_typed() {
-    for (call, typed) in [("Number.random(6)", "number | null"), ("List.shuffle(ys)", "text[]"), ("List.sample(ys, 2)", "text[]"), ("List.shuffle([1, 2])", "number[]")] {
+    for (call, typed) in [("Number.random(6)", "number"), ("Number.random(6) + 1", "number"),("List.shuffle(ys)", "text[]"), ("List.sample(ys, 2)", "text[]"), ("List.shuffle([1, 2])", "number[]")] {
         let body = format!("  v = {call}");
         assert_eq!(codes(&body), Vec::<String>::new(), "{call}");
         assert_eq!(type_of(&body, "v"), typed, "{call}");
