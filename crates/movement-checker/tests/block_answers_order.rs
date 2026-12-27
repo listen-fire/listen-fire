@@ -41,6 +41,21 @@ fn the_values_a_block_answers_come_in_no_order() {
 }
 
 #[test]
+fn first_and_last_over_an_unordered_collection_name_the_walk_that_takes_the_best_one() {
+    for body in [
+        "  ns = c-[p:People]-> { return p }\n  return first(ns)?.Name",
+        "  return last(c-[:People]->)?.Name",
+    ] {
+        let found = check(body);
+        let message = &found.iter().find(|d| d.code == "MOV_FOLD_NEEDS_ORDER").expect(body).message;
+        assert!(
+            message.contains("To take the best of several, sort in the walk with ORDER BY … DESC and LIMIT 1."),
+            "{body}: {message}"
+        );
+    }
+}
+
+#[test]
 fn an_ordered_walk_or_a_sort_gives_them_an_order() {
     for body in [
         "  ns = c-[p:People ORDER BY p.Name]-> { return p }\n  return first(ns)?.Name",

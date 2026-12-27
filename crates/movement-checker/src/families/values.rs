@@ -1521,7 +1521,7 @@ fn check_fold_order(typing: &mut Typing, fold: Fold, argument: &Expression, posi
         }
     };
     let only_fix = if matches!(which, "first" | "last") {
-        " If you mean the one that matched, write ONLY(…) — it answers that one and fails the run if there turns out to be more than one."
+        " If you mean the one that matched, write ONLY(…) — it answers that one and fails the run if there turns out to be more than one. To take the best of several, sort in the walk with ORDER BY … DESC and LIMIT 1."
     } else {
         ""
     };

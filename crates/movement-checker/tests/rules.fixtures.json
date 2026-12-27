@@ -1728,7 +1728,7 @@
    "snapshot": "plug",
    "source": "import { attio } from adapters\nimport { crm_cred } from credentials\nimport { summarise, relay, tag, ocr, score } from plugins\n\ncrm = connect attio using crm_cred\nfunction m() {\n  org = write crm-[:companies]-> { name: \"Acme Inc.\" }\n  f = File.from(\"contents\", \"text\")\n  c = first(crm-[:companies]->)\n  s = summarise(c)\n}",
    "expected": [
-    "MOV_FOLD_NEEDS_ORDER 9:7-9:32 first takes the first of a sequence, and 'companies' comes back in no particular order — so there is no first. If you mean the one that matched, write only(…) — it answers that one and fails the run if there turns out to be more than one. Order the hop (`-[:companies ORDER BY `…` DESC]->`), or reach for a relationship the source keeps in order.",
+    "MOV_FOLD_NEEDS_ORDER 9:7-9:32 first takes the first of a sequence, and 'companies' comes back in no particular order — so there is no first. If you mean the one that matched, write only(…) — it answers that one and fails the run if there turns out to be more than one. To take the best of several, sort in the walk with ORDER BY … DESC and LIMIT 1. Order the hop (`-[:companies ORDER BY `…` DESC]->`), or reach for a relationship the source keeps in order.",
     "MOV_CALL_ARG_TYPE 10:17-10:18 'summarise' takes every field of the record it is given as 'data', and this is company, whose fields are read from its system one at a time. Pass a dict of the fields it needs in its place ('{ name: r.name, … }')"
    ]
   },
