@@ -212,17 +212,15 @@ fn a_pure_call_checks_in_a_wait_where() {
     assert_eq!(codes(&found), Vec::<&str>::new(), "{found:#?}");
 }
 
-/// A function the program declares, or a plugin, in a walk's WHERE or ORDER
-/// BY is refused once, naming the form that works: the call in the walk's
-/// block, and the sort or filter after the walk. The walk's alias handed to
-/// the function is the record, never a field of it.
+/// A function the program declares, or a plugin, that changes nothing is
+/// taken in a walk's WHERE or ORDER BY (tests/walk_head_calls.rs has the
+/// refusals). The walk's alias handed to the function is the record, never
+/// a field of it.
 #[test]
-fn a_function_of_the_walks_record_in_its_where_or_order_by_is_refused_once_naming_what_works() {
+fn a_function_of_the_walks_record_that_changes_nothing_is_taken_in_its_where_or_order_by() {
     for walk in ["s-[m:Messages WHERE f(m) == \"a\"]->", "s-[m:Messages ORDER BY f(m)]->", "s-[m:Messages WHERE t.isMember(m.`User Email`)]->"] {
         let found = errors_of(&format!("function go() {{\n  xs = {walk} {{\n    return m.Name\n  }}\n  return xs\n}}\n"));
-        assert_eq!(codes(&found), ["MOV_CALL_NESTED"], "{walk}: {found:#?}");
-        assert!(found[0].message.contains("(…)' is not run inside a walk's WHERE or ORDER BY, which are read once per record. Call it in the walk's block instead"), "{}", found[0].message);
-        assert!(found[0].message.ends_with("`Number.sort(list, (x) => x.s)`, `filter(list, (x) => …)`"), "{}", found[0].message);
+        assert_eq!(codes(&found), Vec::<&str>::new(), "{walk}: {found:#?}");
     }
 }
 
@@ -235,16 +233,18 @@ fn a_function_that_can_wait_in_a_walks_order_by_is_refused_as_one_that_may_wait(
 }
 
 #[test]
-fn a_call_outside_a_filter_still_binds_first() {
-    // A run's walk reads its WHERE once per landing, so a call there is
-    // bound first, pure or not.
+fn a_call_outside_a_filter_is_judged_by_what_it_does() {
+    // A run's walk reads its WHERE once per landing: a plugin that declares
+    // it changes nothing is taken there.
     let found = errors_of("function go() {\n  xs = s-[m:Messages WHERE t.isMember(m.`User Email`)]->\n  return xs\n}\n");
-    assert_eq!(codes(&found), ["MOV_CALL_NESTED"], "{found:#?}");
+    assert_eq!(codes(&found), Vec::<&str>::new(), "{found:#?}");
     let found = errors_of("function go() {\n  xs = s-[m:Messages WHERE m.Channel == \"C1\"]->-[x:Replies WHERE t.isMember(x.`User Email`)]->\n  return xs\n}\n");
-    assert!(codes(&found).contains(&"MOV_CALL_NESTED"), "{found:#?}");
-    // A wait judges only the hop it waits on.
-    let found = errors_of("function go(c: <s-[:Message]->>) {\n  r = await new c-[x:Replies WHERE x.Name == \"y\"]->\n  xs = s-[m:Messages WHERE t.isMember(m.`User Email`)]->\n  return xs\n}\n");
-    assert_eq!(codes(&found), ["MOV_CALL_NESTED"], "{found:#?}");
+    assert!(!codes(&found).contains(&"MOV_CALL_NESTED"), "{found:#?}");
+    // A wait judges only the hop it waits on: the walk after it takes a
+    // plugin that declares it changes nothing, pure or not, as the engine
+    // runs it there.
+    let found = errors_of("function go(c: <s-[:Message]->>) {\n  r = await new c-[x:Replies WHERE x.Name == \"y\"]->\n  xs = s-[m:Messages WHERE t.isGuest(m.`User Email`)]->\n  return xs\n}\n");
+    assert_eq!(codes(&found), Vec::<&str>::new(), "{found:#?}");
     // A call in a value's expression is run first and its answer read in
     // its place, as before.
     let found = errors_of("function go(e: <text & Brand<\"claim:email/address\">>) {\n  x = t.isMember(e) == true\n  return x\n}\n");
@@ -370,9 +370,11 @@ fn a_field_of_an_answer_is_judged_as_the_call_is() {
     // The read is the call's: an impure plugin stays refused.
     let found = errors_of("listen to s-[m:Messages WHERE t.isGuest(m.`User Email`) == true AND t.userFor(m.`User Email`)?.Level == \"admin\"]-> fire f\n");
     assert_eq!(codes(&found), ["MOV_LISTEN_IMPURE_WHERE"], "{found:#?}");
-    // A run's walk still binds a call first.
+    // A run's walk takes the call, its answer's field read as anywhere.
     let found = errors_of("function go() {\n  xs = s-[m:Messages WHERE t.userFor(m.`User Email`)?.Level == \"admin\"]->\n  return xs\n}\n");
-    assert_eq!(codes(&found), ["MOV_CALL_NESTED"], "{found:#?}");
+    assert_eq!(codes(&found), Vec::<&str>::new(), "{found:#?}");
+    let found = errors_of("function go() {\n  xs = s-[m:Messages WHERE t.userFor(m.`User Email`)?.Rank == \"admin\"]->\n  return xs\n}\n");
+    assert_eq!(codes(&found), ["MOV_UNKNOWN_PROPERTY"], "{found:#?}");
     // The plan names the plugin by its key and reads the field off its answer.
     let plans = plans_of("m.`User Email` != null AND t.userFor(m.`User Email`)?.Level == \"admin\"");
     let hop = &plans[0].hops[0];
