@@ -128,3 +128,16 @@ fn a_plugin_that_declares_no_effects_is_refused_as_one_not_known() {
     assert_eq!(codes(&found), ["MOV_CALL_NESTED"], "{found:#?}");
     assert!(found[0].message.starts_with("'guess(…)' may do more than the check can see"), "{}", found[0].message);
 }
+
+/// The check judges such a call once its one walk is over: every finding of
+/// the program is said once, in the walk's order, with the call's after them.
+#[test]
+fn each_finding_of_a_program_with_such_a_call_is_said_once() {
+    let program = format!(
+        "function noted(d: <crm-[:Deals]->>) {{\n  write crm-[:Deals]-> {{ Name: d.Name }}\n  return d.Amount\n}}\n\nfunction early() {{\n  return missing_one\n}}\n\n{}\nfunction late() {{\n  return missing_two\n}}\n",
+        walking("WHERE score(d) > 1 ORDER BY noted(d)")
+    );
+    let found = errors_in(&program);
+    let said: Vec<(&str, usize)> = found.iter().map(|d| (d.code.as_str(), d.span.start.line)).collect();
+    assert_eq!(said, [("MOV_NAME_UNRESOLVED", 15), ("MOV_NAME_UNRESOLVED", 26), ("MOV_CALL_NESTED", 19)], "{found:#?}");
+}

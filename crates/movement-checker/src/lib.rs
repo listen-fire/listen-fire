@@ -68,8 +68,6 @@ pub(crate) fn run_check<'c>(program: &Program, catalog: &'c CatalogSnapshot, opt
 /// and what a resumed run knows, when it is one.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Noting<'r> {
-    /// The story's recording (crate::story).
-    pub story: bool,
     /// Each function's walks from a connection (crate::walk_list).
     pub walks: bool,
     /// Each name declared, with its written type (crate::written_type).
@@ -89,7 +87,10 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
     let problems = link.as_mut().map(|l| std::mem::take(&mut l.problems)).unwrap_or_default();
     let mut checker = checker::Checker::new(catalog, &options, resolves_files);
     checker.imports = families::imports::ImportState::new(link);
-    checker.story = noting.story.then(Box::default);
+    // The story's recording is kept on every check: a call a walk's WHERE or
+    // ORDER BY makes is judged by it once the walk is over, and which program
+    // makes one is known only once the walk has passed it.
+    checker.story = Some(Box::default());
     checker.walks = noting.walks.then(Vec::new);
     checker.declared = noting.bindings.then(Default::default);
     checker.resume = noting.resume.map(|view| Box::new(resume_view::Resume::of(view)));
@@ -100,12 +101,9 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
     });
     checker.run(&program.statements);
     // A call a walk's WHERE or ORDER BY makes is judged by what its function
-    // does, read off the story's recording: a check that kept none checks
-    // again keeping one, only for such a program.
+    // does, the functions it calls included, as the function list reads it.
     if !checker.per_record.is_empty() {
-        let Some(recording) = checker.story.as_deref() else {
-            return run_check_with(program, catalog, options, Noting { story: true, ..noting });
-        };
+        let recording = checker.story.as_deref().expect("every check keeps its story");
         let rows = story::movement_rows(&checker, recording, story::Rows::FunctionList);
         checker.judge_per_record_calls(&rows);
     }

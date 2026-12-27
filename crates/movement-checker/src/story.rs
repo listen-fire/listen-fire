@@ -615,7 +615,7 @@ pub fn refused_story_analysis(pin: &str) -> Option<Json> {
 
 /// Checks `program` with the recorder on, and answers what the walk recorded.
 pub fn analyze_story(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions) -> StoryAnalysis {
-    let (diagnostics, checker) = crate::run_check_with(program, catalog, options, crate::Noting { story: true, ..crate::Noting::default() });
+    let (diagnostics, checker) = crate::run_check_with(program, catalog, options, crate::Noting::default());
     StoryAnalysis::written(diagnostics, &checker, program)
 }
 

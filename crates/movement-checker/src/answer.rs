@@ -325,7 +325,6 @@ pub struct Asked<'r> {
     /// Each diagnostic raised in past code says `past`.
     pub resume: Option<&'r crate::resume_view::ResumeView>,
     /// Each top level function, with what it may do (crate::functions).
-    /// Turns the story's recorder on for the check.
     pub functions: bool,
 }
 
@@ -351,7 +350,7 @@ pub(crate) struct Ran<'c> {
 
 impl<'c> Ran<'c> {
     pub(crate) fn of(program: &Program, catalog: &'c CatalogSnapshot, options: CheckOptions<'c>, asked: Asked<'_>) -> Ran<'c> {
-        let noting = crate::Noting { story: asked.functions, walks: true, bindings: asked.bindings, resume: asked.resume, fires: None };
+        let noting = crate::Noting { walks: true, bindings: asked.bindings, resume: asked.resume, fires: None };
         let (diagnostics, checker) = crate::run_check_with(program, catalog, options, noting);
         Ran { diagnostics, checker }
     }

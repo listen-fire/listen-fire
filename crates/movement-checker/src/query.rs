@@ -75,7 +75,7 @@ pub fn analyze(program: &Program, catalog: &CatalogSnapshot, options: CheckOptio
 /// `function_values` holds every function declared at the file's top level,
 /// read as a value or not: `analyze` types only those a program reads as one.
 pub fn analyze_with_story(program: &Program, catalog: &CatalogSnapshot, options: CheckOptions) -> (Analysis, crate::story::StoryAnalysis) {
-    let (diagnostics, mut checker) = crate::run_check_with(program, catalog, options, crate::Noting { story: true, ..crate::Noting::default() });
+    let (diagnostics, mut checker) = crate::run_check_with(program, catalog, options, crate::Noting::default());
     let story = crate::story::StoryAnalysis::written(diagnostics.clone(), &checker, program);
     let functions: Vec<SymbolId> = checker.scopes.scope(ScopeId(0)).declared.iter().copied().filter(|id| checker.scopes.symbol(*id).kind == SymbolKind::Movement).collect();
     for id in functions {
