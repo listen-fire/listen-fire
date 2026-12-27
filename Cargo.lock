@@ -1243,6 +1243,7 @@ dependencies = [
 name = "listen-fire-engine"
 version = "0.18.2"
 dependencies = [
+ "getrandom 0.4.3",
  "icu_normalizer",
  "jiff",
  "jiff-tzdb",

@@ -664,6 +664,11 @@ pub struct RunInput {
     /// What the trace records ([`Recording`]); none: the trace as it was
     /// before recording existed.
     pub recording: Option<Recording>,
+    /// What the run draws at random from (`Number.random`, `List.shuffle`),
+    /// a whole number from 0 to 2^53 - 1: pass one to repeat a run's draws.
+    /// None: each run draws from a fresh one. A resume draws from the seed
+    /// its parked state kept, whatever this says.
+    pub seed: Option<u64>,
 }
 
 impl RunInput {
@@ -680,7 +685,12 @@ impl RunInput {
             cost_cap_microdollars: None,
             trigger_mark: None,
             recording: None,
+            seed: None,
         }
+    }
+    pub fn seed(mut self, seed: u64) -> RunInput {
+        self.seed = Some(seed);
+        self
     }
     pub fn function(mut self, function: impl Into<String>) -> RunInput {
         self.function = Some(function.into());
@@ -923,6 +933,22 @@ fn input_text(serves: &[&str], input: &RunInput, entry: &Entry<'_>, credential_i
     with_catalog(input_head(serves, input, entry, credential_ids, segment_id), input)
 }
 
+/// A fresh seed for a run given none, from the system's own source of
+/// randomness, as the command line tool makes one; none where there is no
+/// such source, and the run then fails at its first draw, naming the seed.
+#[cfg(not(target_arch = "wasm32"))]
+fn fresh_seed() -> Option<u64> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).ok()?;
+    Some(u64::from_le_bytes(bytes) & ((1 << 53) - 1))
+}
+
+// A wasm host passes the seed in the segment input itself.
+#[cfg(target_arch = "wasm32")]
+fn fresh_seed() -> Option<u64> {
+    None
+}
+
 fn input_head(serves: &[&str], input: &RunInput, entry: &Entry<'_>, credential_ids: serde_json::Map<String, Json>, segment_id: &str) -> Json {
     let mut spend = json!({ "priorMicrodollars": 0, "capBaselineMicrodollars": 0 });
     if let Some(cap) = input.cost_cap_microdollars {
@@ -947,6 +973,9 @@ fn input_head(serves: &[&str], input: &RunInput, entry: &Entry<'_>, credential_i
     if let Some(args) = &input.args {
         head["event"] = Json::Null;
         head["args"] = json!(args);
+    }
+    if let Some(seed) = input.seed.or_else(fresh_seed) {
+        head["seed"] = json!(seed);
     }
     if input.dry_run {
         head["dryRun"] = json!(true);

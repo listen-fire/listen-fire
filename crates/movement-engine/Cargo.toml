@@ -56,6 +56,10 @@ native-env = ["dep:jiff", "dep:jiff-tzdb", "dep:icu_normalizer"]
 # More stack on demand as a movement's calls nest (src/deep.rs). Natively only:
 # wasm has no stack of its own to switch, and its calls are bounded by its depth.
 stacker = "0.1.25"
+# A fresh seed for an embedded run given none (src/embed), from the system's
+# own source of randomness, as the command line tool makes one. Natively only:
+# a wasm host passes the seed in the segment input.
+getrandom = "0.4"
 # The zone database bundled rather than read from the system, so every
 # machine answers alike. Held at 0.2.16, the last release that accepts the
 # jiff-tzdb pin below.

@@ -2408,6 +2408,27 @@ fn a_failure_is_placed_once_at_the_innermost_statement() {
     assert_eq!(failures(Recording::values()), vec![valued]);
 }
 
+/// What a run drew, carried out as its failure's text.
+fn drawn(input: &RunInput) -> String {
+    let mut world = World::default();
+    match block_on(run(&mut Hosts::new().adapters(&mut world), input)).unwrap() {
+        Outcome::Failed(failure) => failure.message,
+        other => panic!("not failed: {other:?}"),
+    }
+}
+
+#[test]
+fn an_embedded_run_draws_from_a_fresh_seed_or_the_one_it_is_given() {
+    let source = movement("", "  fail(\"${Number.random(1000000000)}\")\n");
+    assert_eq!(errors(&source), vec![]);
+    let fresh = (drawn(&input(&source)), drawn(&input(&source)));
+    assert!(fresh.0.parse::<f64>().is_ok(), "a run with no seed given draws: {}", fresh.0);
+    assert_ne!(fresh.0, fresh.1, "each run draws from a fresh seed");
+    let seeded = || input(&source).seed(42);
+    assert_eq!(drawn(&seeded()), drawn(&seeded()), "one seed, one draw");
+    assert_ne!(drawn(&seeded()), drawn(&input(&source).seed(43)));
+}
+
 /// What the fired function's entry spends of the value budget: its
 /// argument, the event's fields.
 const ENTERED_WITH: usize = r#"{"Name":"Dragon","Slayer":"Ada"}"#.len();
