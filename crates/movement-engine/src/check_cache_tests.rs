@@ -282,6 +282,49 @@ fn a_zone_whose_standing_changed_misses_the_key() {
     assert_eq!(drive(&again).0["check"], json!("cached"));
 }
 
+/// The corpora's proof in small: each program of a fixed set run, and each
+/// park woken, with nothing kept, with an empty cache, and handed the entry
+/// the first stretch made; every `done` the same but for the cache's own two
+/// members. The whole corpora are proved by a scratch run of the same kind.
+#[test]
+fn a_run_and_a_wake_handed_the_entry_end_as_one_that_checks() {
+    let loops = "function Go() {\n  n = 2\n  label = n > 1 ? \"many\" : \"one\"\n  await sleep(1h)\n  return label\n}\n";
+    let mut refused = catalog();
+    refused["plugins"] = json!({});
+    let cases = [(SOURCE, catalog()), (ONE_SYSTEM, two_systems()), (READS_A_ZONE, catalog()), (loops, catalog()), (SOURCE, refused)];
+    let mut entries = 0;
+    for (source, catalog) in cases {
+        let mut today = input(catalog, None);
+        today["source"] = json!(source);
+        let (plain, _) = drive(&today);
+        let mut empty = today.clone();
+        empty["checkCache"] = json!({});
+        let (whole, parked) = drive(&empty);
+        assert_eq!(without_check_members(whole.clone()), plain, "{source}");
+        let Some(fresh) = whole.get("freshCheck").cloned() else { continue };
+        entries += 1;
+        let mut handed = today.clone();
+        handed["checkCache"] = json!({ "kept": fresh });
+        let (cached, _) = drive(&handed);
+        assert_eq!(cached["check"], json!("cached"), "{source}");
+        assert_eq!(without_check_members(cached), plain, "{source}");
+        if let Some(state) = parked {
+            let woken = |cache: Option<Json>| {
+                let mut wake = today.clone();
+                wake["resume"] = json!({ "state": state.clone() });
+                if let Some(cache) = cache {
+                    wake["checkCache"] = cache;
+                }
+                drive(&wake).0
+            };
+            let wake = woken(None);
+            assert_eq!(without_check_members(woken(Some(json!({})))), wake, "{source}");
+            assert_eq!(without_check_members(woken(Some(handed["checkCache"].clone()))), wake, "{source}");
+        }
+    }
+    assert_eq!(entries, 4, "every program but the refused one made an entry");
+}
+
 #[test]
 fn a_field_the_program_reads_gone_from_the_catalog_is_refused_as_today() {
     let (_, fresh, _) = first_run();
