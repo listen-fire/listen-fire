@@ -1,0 +1,295 @@
+// What the embedded host costs per run and per call of a function handed to
+// `map`, on fixed programs and a notes system faked in process (no network).
+// Tooling, not a test: in no test set and not in CI. Run it with
+// `pnpm --filter @listen-fire/embed bench` on a quiet machine; it prints
+// medians.
+//
+//  1. `run`: one unchanged program of about 130 lines, run through the
+//     host's run entry `--runs` times (default 20); the time per run after
+//     the first.
+//  2. `map`: `map` three deep, the innermost over `--members` members (a
+//     comma list, default 24; the outer two over 24), with a one expression
+//     body, run `--repeats` times (default 5); the time per call, every call
+//     of the three levels counted.
+//
+//   pnpm --filter @listen-fire/embed bench [--only run|map] [--runs 20]
+//     [--repeats 5] [--members 24,48,96]
+
+import type { Adapter } from 'movement-engine/public/adapter';
+import { BASE_RUNTIME_CAPABILITIES } from 'engine-contracts';
+import { defineModule, type AdapterModuleMethods, type ModuleContext } from 'module-kit';
+
+import { createEmbeddedHost, type EmbeddedHost } from '..';
+
+const TENANT = 'bench';
+
+/** Notes faked in process: `Note` with a title, a score and a tag; every write kept. */
+function notesModule(written: unknown[]) {
+  const fields = [
+    ...['Title', 'Tag'].map((name) => ({ fieldId: name, displayName: name, kind: 'string' as const, writable: true, required: false })),
+    { fieldId: 'Score', displayName: 'Score', kind: 'number' as const, writable: true, required: false },
+  ];
+  const create = (_ctx: ModuleContext): AdapterModuleMethods => {
+    const adapter: Adapter = {
+      adapterType: 'notes',
+      supportedTriggers: ['webhook'],
+      runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
+      listEntryPoints: async () => [{ typeId: 'Note', displayName: 'Note', readable: true, writable: true }],
+      describe: async (typeId) => (typeId === 'Note' ? { typeId, displayName: 'Note', fields, references: [] } : null),
+      resolveEntity: async () => ({ candidates: [] }),
+      getFieldValue: async () => null,
+      getRelated: async () => [],
+      createRecord: async ({ recordType, fields: given }) => {
+        written.push(given);
+        return { adapterType: 'notes', externalId: `note-${written.length}`, recordType, data: { ...given } };
+      },
+      updateRecord: async () => {
+        throw new Error('not used');
+      },
+      deleteRecord: async () => {
+        throw new Error('not used');
+      },
+    };
+    return adapter;
+  };
+  return defineModule({
+    kind: 'adapter',
+    name: '@bench/notes',
+    manifest: {
+      adapterType: 'notes',
+      displayName: 'Notes',
+      description: 'A notes service, faked.',
+      supportedTriggers: ['webhook'],
+      methods: ['listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated', 'createRecord'],
+      declaredCredentials: ['notes'],
+      introspectedSchema: true,
+    },
+    credentials: [{ name: 'notes', kind: 'static', fields: [{ name: 'book' }] }],
+    create,
+  });
+}
+
+/** About 130 lines: helpers of text and number, branches, a small `map`, two writes. */
+export const LONG_PROGRAM = `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function clamp(value: <number>, low: <number>, high: <number>): <number> {
+  if (value < low) { return low }
+  if (value > high) { return high }
+  return value
+}
+
+function grade(score: <number>): <text> {
+  if (score >= 90) { return "A" }
+  if (score >= 80) { return "B" }
+  if (score >= 70) { return "C" }
+  if (score >= 60) { return "D" }
+  return "F"
+}
+
+function weight(tag: <text>): <number> {
+  if (tag == "urgent") { return 3 }
+  if (tag == "soon") { return 2 }
+  if (tag == "later") { return 1 }
+  return 0
+}
+
+function label(title: <text>, tag: <text>): <text> {
+  shown = Text.trim(title)
+  if (Text.length(shown) == 0) { return "[\${tag}] untitled" }
+  return "[\${tag}] \${shown}"
+}
+
+function scoreOf(base: <number>, tag: <text>): <number> {
+  boosted = base + weight(tag) * 5
+  return clamp(boosted, 0, 100)
+}
+
+function summary(a: <number>, b: <number>, c: <number>, d: <number>): <text> {
+  total = a + b + c + d
+  mean = total / 4
+  return "mean \${mean} over 4"
+}
+
+function initials(name: <text>): <text> {
+  parts = Text.split(name, " ")
+  firsts = map(parts, (p) => Text.slice(p, 0, 1))
+  return Text.join(firsts, "")
+}
+
+function banner(who: <text>, when: <text>): <text> {
+  letters = initials(who)
+  line = "\${letters} at \${when}"
+  if (Text.length(line) > 40) {
+    return Text.slice(line, 0, 40)
+  }
+  return line
+}
+
+function noteOf(best: <number>): <text> {
+  if (best > 50) {
+    return "best \${best}"
+  } else {
+    return "none past fifty"
+  }
+}
+
+function parity(n: <number>): <text> {
+  if (n % 2 == 0) { return "even" }
+  return "odd"
+}
+
+function band(n: <number>): <text> {
+  if (n < 10) { return "low" }
+  if (n < 50) { return "middle" }
+  return "high"
+}
+
+function describeNumber(n: <number>): <text> {
+  return "\${n} is \${parity(n)} and \${band(n)}"
+}
+
+function tagOf(n: <number>): <text> {
+  if (n % 3 == 0) { return "urgent" }
+  if (n % 3 == 1) { return "soon" }
+  return "later"
+}
+
+function titleOf(n: <number>, who: <text>): <text> {
+  return label("note \${n} for \${who}", tagOf(n))
+}
+
+function spread(a: <number>, b: <number>): <number> {
+  if (a > b) { return a - b }
+  return b - a
+}
+
+function verdict(gap: <number>): <text> {
+  if (gap == 0) { return "level" }
+  if (gap < 20) { return "close" }
+  return "apart"
+}
+
+function report(run: <manual-[:Invocations]->>) {
+  who = "Ada Lovelace"
+  when = "Monday"
+  head = banner(who, when)
+  one = scoreOf(72, "urgent")
+  two = scoreOf(55, "soon")
+  three = scoreOf(91, "later")
+  four = scoreOf(40, "none")
+  scores = [one, two, three, four]
+  grades = map(scores, (s) => grade(s))
+  line = summary(one, two, three, four)
+  a = describeNumber(one)
+  b = describeNumber(two)
+  c = describeNumber(three)
+  d = describeNumber(four)
+  t1 = titleOf(1, who)
+  t2 = titleOf(2, who)
+  t3 = titleOf(3, who)
+  best = clamp(one, two, three)
+  note = noteOf(best)
+  gap = verdict(spread(one, four))
+  joined = Text.join(grades, ",")
+  write book-[:Note]-> { Title: t1, Tag: tagOf(1), Score: one }
+  write book-[:Note]-> { Title: t2, Tag: tagOf(2), Score: two }
+  return "\${head}; \${line}; \${joined}; \${a}; \${b}; \${c}; \${d}; \${t3}; \${note}; \${gap}"
+}
+
+listen to manual-[:Invocations]-> fire report
+`;
+
+/** `[0, 1, …, n - 1]` as program text. */
+function numbersTo(n: number): string {
+  return `[${Array.from({ length: n }, (_, i) => i).join(', ')}]`;
+}
+
+/** `map` three deep: 24 by 24 by `members`, a one expression body. */
+export function nestedMapProgram(members: number): string {
+  return `function grid(run: <manual-[:Invocations]->>) {
+  outer = ${numbersTo(24)}
+  inner = ${numbersTo(members)}
+  cube = map(outer, (a) => map(outer, (b) => map(inner, (c) => a * b + c)))
+  return count(cube) * count(outer) * count(inner)
+}
+
+listen to manual-[:Invocations]-> fire grid
+`;
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((x, y) => x - y);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? (sorted[middle] ?? 0) : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2;
+}
+
+async function timed(work: () => Promise<void>): Promise<number> {
+  const started = process.hrtime.bigint();
+  await work();
+  return Number(process.hrtime.bigint() - started) / 1e6;
+}
+
+async function hostWith(name: string, source: string): Promise<EmbeddedHost> {
+  const notes = notesModule([]);
+  const host = createEmbeddedHost({ modules: [notes] });
+  await host.connect(TENANT, { name: 'north', module: notes, credential: { book: 'bench' } });
+  const saved = await host.save(TENANT, { name, source });
+  if (!('saved' in saved) || saved.saved !== true) throw new Error(`${name} did not save: ${JSON.stringify(saved)}`);
+  return host;
+}
+
+/** One run of `program`, refused unless it succeeds and returns `returns` when given. */
+async function runOnce(host: EmbeddedHost, program: string, returns?: unknown): Promise<void> {
+  const outcomes = await host.run(TENANT, { program, seed: 1, readsReturned: returns !== undefined });
+  const [only] = outcomes;
+  if (outcomes.length !== 1 || only === undefined || !only.outcome.ok) throw new Error(`${program} failed: ${JSON.stringify(outcomes)}`);
+  if (returns !== undefined && only.outcome.returned !== returns) throw new Error(`${program} returned ${JSON.stringify(only.outcome.returned)}, not ${JSON.stringify(returns)}`);
+}
+
+async function benchRun(runs: number): Promise<void> {
+  const host = await hostWith('report', LONG_PROGRAM);
+  const first = await timed(() => runOnce(host, 'report'));
+  const after: number[] = [];
+  for (let i = 1; i < runs; i += 1) after.push(await timed(() => runOnce(host, 'report')));
+  console.log(`run: ${LONG_PROGRAM.split('\n').length} lines; first ${first.toFixed(2)} ms; median after the first ${median(after).toFixed(2)} ms over ${after.length}`);
+}
+
+async function benchMap(members: number, repeats: number): Promise<void> {
+  const host = await hostWith('grid', nestedMapProgram(members));
+  const calls = 24 + 24 * 24 + 24 * 24 * members;
+  // The ranges are as long as the count of calls says.
+  await runOnce(host, 'grid', 24 * 24 * members);
+  const times: number[] = [];
+  for (let i = 0; i < repeats; i += 1) times.push(await timed(() => runOnce(host, 'grid')));
+  const run = median(times);
+  console.log(`map: 24 x 24 x ${members}, ${calls} calls; median run ${run.toFixed(1)} ms; ${((run * 1000) / calls).toFixed(2)} us per call over ${repeats}`);
+}
+
+function readOptions(argv: string[]) {
+  const value = (flag: string): string | undefined => {
+    const at = argv.indexOf(flag);
+    return at === -1 ? undefined : argv[at + 1];
+  };
+  const only = value('--only');
+  if (only !== undefined && only !== 'run' && only !== 'map') throw new Error(`--only takes run or map, not ${only}`);
+  return {
+    only,
+    runs: Number(value('--runs') ?? 20),
+    repeats: Number(value('--repeats') ?? 5),
+    members: (value('--members') ?? '24').split(',').map(Number),
+  };
+}
+
+async function main(): Promise<void> {
+  const options = readOptions(process.argv.slice(2));
+  if (options.only !== 'map') await benchRun(options.runs);
+  if (options.only !== 'run') for (const members of options.members) await benchMap(members, options.repeats);
+}
+
+main().catch((error: unknown) => {
+  console.error(error);
+  process.exit(1);
+});

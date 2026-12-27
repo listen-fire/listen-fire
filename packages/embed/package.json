@@ -9,6 +9,7 @@
   "scripts": {
     "code:type-check": "tsc --pretty --noEmit",
     "test": "jest --config jest.config.cjs",
+    "bench": "node --require ../module-kit/node_modules/tsx/dist/cjs/index.cjs bench/run_cost.ts",
     "prepack": "node ../../scripts/build-packages.cjs .",
     "postpack": "node ../../scripts/build-packages.cjs --restore ."
   },
