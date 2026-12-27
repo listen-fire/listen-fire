@@ -7,7 +7,7 @@
 //! "poll after each answer" is the whole scheduler.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
@@ -75,6 +75,13 @@ enum Slot {
 struct Table {
     next_id: u32,
     slots: BTreeMap<u32, Slot>,
+    /// The issued requests not yet handed to the shim, in issue order: a
+    /// request dropped before it was sent leaves its id here, passed over
+    /// when the queue drains.
+    unsent: VecDeque<u32>,
+    /// The slots in flight or answered and unread: what `awaits_anything`
+    /// asks, kept as the slots change rather than counted from them.
+    awaited: usize,
     /// Who to wake when a request in flight is answered: the future that
     /// awaits it, as the waker it was last polled with.
     wakers: BTreeMap<u32, Waker>,
@@ -97,6 +104,7 @@ impl Host {
         let id = table.next_id;
         let pending = PendingRequest { id, family: request.family.as_str(), method: request.method, args: request.args };
         table.slots.insert(id, Slot::Unsent(pending));
+        table.unsent.push_back(id);
         id
     }
 
@@ -105,6 +113,7 @@ impl Host {
         match table.slots.remove(&id) {
             Some(Slot::Answered(answer)) => {
                 table.wakers.remove(&id);
+                table.awaited -= 1;
                 Some(answer)
             }
             Some(other) => {
@@ -121,8 +130,13 @@ impl Host {
         table.wakers.remove(&id);
         match table.slots.remove(&id) {
             // Never seen by the shim, so nothing will answer it.
-            Some(Slot::Unsent(_)) | Some(Slot::Answered(_)) | None => {}
-            Some(Slot::InFlight) | Some(Slot::Abandoned) => {
+            Some(Slot::Unsent(_)) | None => {}
+            Some(Slot::Answered(_)) => table.awaited -= 1,
+            Some(Slot::InFlight) => {
+                table.awaited -= 1;
+                table.slots.insert(id, Slot::Abandoned);
+            }
+            Some(Slot::Abandoned) => {
                 table.slots.insert(id, Slot::Abandoned);
             }
         }
@@ -154,10 +168,13 @@ impl Host {
     /// Moves every issued request to in flight, in issue order.
     fn drain_unsent(&self) -> Vec<PendingRequest> {
         let mut table = self.table.borrow_mut();
+        let table = &mut *table;
         let mut sent = Vec::new();
-        for slot in table.slots.values_mut() {
-            if let Slot::Unsent(_) = slot {
+        while let Some(id) = table.unsent.pop_front() {
+            passed_over(1);
+            if let Some(slot @ Slot::Unsent(_)) = table.slots.get_mut(&id) {
                 let Slot::Unsent(request) = std::mem::replace(slot, Slot::InFlight) else { unreachable!() };
+                table.awaited += 1;
                 sent.push(request);
             }
         }
@@ -167,9 +184,24 @@ impl Host {
     /// Whether anything is still awaited: an answer can still arrive that a
     /// live future will read.
     fn awaits_anything(&self) -> bool {
-        self.table.borrow().slots.values().any(|slot| matches!(slot, Slot::InFlight | Slot::Answered(_)))
+        self.table.borrow().awaited > 0
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: the requests and joined futures the segment looked at to
+    /// find the ones it acts on (list_scaling_tests).
+    pub(crate) static PASSED_OVER: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn passed_over(count: usize) {
+    PASSED_OVER.with(|passed| passed.set(passed.get() + count));
+}
+
+#[cfg(not(test))]
+fn passed_over(_count: usize) {}
 
 enum CallState {
     Unissued(Request),
@@ -316,7 +348,8 @@ pub fn ready<F: Future>(future: F) -> F::Output {
 pub async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
     let ready = Arc::new(ReadySet::default());
     let wakers = (0..futures.len()).map(|index| Waker::from(Arc::new(ChildWaker { index, ready: ready.clone() }))).collect();
-    JoinAll { futures: futures.into_iter().map(|f| Joined::Running(Box::pin(f))).collect(), wakers, ready, started: false }.await
+    let running = futures.len();
+    JoinAll { futures: futures.into_iter().map(|f| Joined::Running(Box::pin(f))).collect(), wakers, ready, started: false, running }.await
 }
 
 /// `job` over `items`, at most `width` at a time, each worker taking the next
@@ -362,6 +395,9 @@ struct JoinAll<F: Future> {
     wakers: Vec<Waker>,
     ready: Arc<ReadySet>,
     started: bool,
+    /// The futures still running: a join learns it is done without looking
+    /// at every future on every poll.
+    running: usize,
 }
 
 /// The futures of one join woken since its last poll, and the join's own
@@ -414,13 +450,15 @@ impl<F: Future> Future for JoinAll<F> {
                 && let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&this.wakers[index]))
             {
                 this.futures[index] = Joined::Done(Some(output));
+                this.running -= 1;
             }
+            passed_over(1);
         }
         // A future woken while this pass ran is polled on the next.
         if !this.ready.woken.lock().expect("a segment is single-threaded").is_empty() {
             cx.waker().wake_by_ref();
         }
-        if this.futures.iter().any(|joined| matches!(joined, Joined::Running(_))) {
+        if this.running > 0 {
             return Poll::Pending;
         }
         Poll::Ready(

@@ -129,3 +129,22 @@ fn a_fold_member_reads_only_the_answer_before_it() {
         assert!(answers_read(&range, members) <= members, "{range}");
     }
 }
+
+/// The requests and joined futures the segment looked at while a run of
+/// `body` against `deals` records ran.
+fn passed_over(body: &str, deals: usize) -> usize {
+    crate::executor::PASSED_OVER.with(|passed| passed.set(0));
+    run(&input(body), deals);
+    crate::executor::PASSED_OVER.with(|passed| passed.get())
+}
+
+/// An ORDER BY reads every record's key at once. Each answer looked at
+/// every request still in flight; now the work stays in proportion to the
+/// records.
+#[test]
+fn a_walk_with_every_read_in_flight_looks_at_each_request_a_few_times() {
+    for deals in [200, 400] {
+        let passed = passed_over("  return first(src-[d:Deals ORDER BY d.Amount DESC]->.Amount) ?? 0\n", deals);
+        assert!(passed <= 8 * deals, "ORDER BY over {deals}: {passed}");
+    }
+}
