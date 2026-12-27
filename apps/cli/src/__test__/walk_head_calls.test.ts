@@ -90,3 +90,29 @@ test("a plugin in a walk's ORDER BY is called once for each record in all, acros
   assert.deepEqual(returned(dir, id), ['Vireo', 'Osprey', 'Kestrel']);
 });
 
+const BY_CAMEL_CASE = `crm = connect #crm
+
+function scoreOf(d: <crm-[:Deals]->>) {
+  return d.Amount * 2
+}
+
+function heads(run: <manual-[:Invocations]->>) {
+  ordered = crm-[d:Deals WHERE scoreOf(d) > 4 ORDER BY scoreOf(d) DESC]-> {
+    return d.Name
+  }
+  return ordered
+}
+
+listen to manual-[:Invocations]-> fire heads
+`;
+
+// The lowering folds a call's name to lower case: the check and the engine each find the function by the name it folds from.
+test("a function named in camel case is called in a walk's WHERE and ORDER BY", () => {
+  const dir = dealsProject(BY_CAMEL_CASE);
+  const checked = lf(dir, 'check');
+  assert.equal(checked.code, 0, checked.out);
+  const ran = lf(dir, 'run', 'heads');
+  assert.equal(ran.code, 0, ran.out);
+  assert.deepEqual(returned(dir, runId(ran.out)), ['Osprey', 'Kestrel']);
+});
+

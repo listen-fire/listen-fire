@@ -77,6 +77,16 @@ impl ScopeEnv<'_> {
         }
     }
 
+    /// The symbol a lowered call names. The lowering folds a call's name to
+    /// lower case, so a function written `scoreOf` is called `scoreof` here:
+    /// the name as written first, else the function it folds from.
+    fn called(&self, name: &str) -> Option<crate::scope::SymbolId> {
+        match self.scopes.resolve(self.scope, name) {
+            Resolution::Found(id) => Some(id),
+            _ => self.scopes.resolve_function(self.scope, name),
+        }
+    }
+
     /// `root[index]` by its structure, `root` resolved here.
     pub fn entry_read(&self, root: &str, index: &StaticValue) -> Option<EntryRead> {
         let Resolution::Found(id) = self.scopes.resolve(self.scope, root) else { return None };
@@ -127,21 +137,19 @@ impl TypeEnv for ScopeEnv<'_> {
     }
 
     fn plugin(&self, name: &str) -> Option<movement_parser::catalog::types::PluginSpec> {
-        let Resolution::Found(id) = self.scopes.resolve(self.scope, name) else { return None };
-        let symbol = self.scopes.symbol(id);
+        let symbol = self.scopes.symbol(self.called(name)?);
         if symbol.kind != crate::scope::SymbolKind::Plugin {
             return None;
         }
-        self.catalog?.plugin(symbol.imported_name.as_deref().unwrap_or(name)).cloned()
+        self.catalog?.plugin(symbol.imported_name.as_deref().unwrap_or(&symbol.name)).cloned()
     }
 
     fn declares_function(&self, name: &str) -> bool {
-        let Resolution::Found(id) = self.scopes.resolve(self.scope, name) else { return false };
-        self.scopes.symbol(id).kind == crate::scope::SymbolKind::Movement
+        self.called(name).is_some_and(|id| self.scopes.symbol(id).kind == crate::scope::SymbolKind::Movement)
     }
 
     fn declared_function(&self, name: &str) -> Option<super::position::ClosureType> {
-        let Resolution::Found(id) = self.scopes.resolve(self.scope, name) else { return None };
+        let id = self.called(name)?;
         self.called_per_record.contains(&id).then(|| self.function_values.get(&id).cloned()).flatten()
     }
 
