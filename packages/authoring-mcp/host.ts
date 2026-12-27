@@ -85,8 +85,14 @@ export interface TenantCatalog {
   connections: Array<{ name: string; system: string }>;
 }
 
-/** `fresh`: read the systems again rather than serve a cached copy, so a
- *  field the user has just added shows (describeConnection asks for it). */
+/**
+ * The tenant's catalog. `fresh: true`: the systems described then (the
+ * embedded host's `catalog(tenant, { purpose: 'now' })`). `fresh: false`: a
+ * description up to the editing limit old (`{ purpose: 'editing' }`, five
+ * minutes by default). The tools ask `fresh` for a session's first call
+ * (getStarted), for every save, and for describeConnection when the agent
+ * passes `fetchAgain`; every other read and check asks `fresh: false`.
+ */
 export type CatalogSource = (options: { fresh: boolean }) => Promise<TenantCatalog>;
 
 // ── Optional: the check ─────────────────────────────────────────────────────

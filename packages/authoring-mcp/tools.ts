@@ -126,7 +126,8 @@ async function saveChecked(
   const name = input.name ?? input.existing?.name;
   if (name === undefined || name.trim() === '') return refuse('Pass a name for a new automation.');
   let remaining: AuthoringDiagnostic[] = [];
-  const { snapshot } = await tenant.catalog({ fresh: false });
+  // A save checks against the systems as they are now.
+  const { snapshot } = await tenant.catalog({ fresh: true });
   if (input.acknowledgeErrors !== true) {
     const check = tenant.check ?? checkProgram;
     const result = await check({ source: input.source, catalog: snapshot, ...(input.existing !== undefined ? { program: input.existing } : {}) });
@@ -190,7 +191,8 @@ export function registerAuthoringTools(server: McpServer, ctx: ToolContext): voi
       inputSchema: {},
     },
     async () => {
-      const catalog = await tenant.catalog({ fresh: false });
+      // A session's first call: the systems as they are now.
+      const catalog = await tenant.catalog({ fresh: true });
       return text(['## Systems', renderConnectionsDigest(catalog), EXTRACT_CACHE_TIP, renderFrontPage()].join('\n\n'));
     },
   );
@@ -257,7 +259,7 @@ export function registerAuthoringTools(server: McpServer, ctx: ToolContext): voi
     {
       title: 'Describe a connected system',
       description:
-        "The live shape of one connected system, ONE PLACE AT A TIME, as compact text in getStarted's notation. Every call re-reads the system's live schema, so it's safe to call again right after adding a field in the external workspace; the field names you write must match it exactly. Omit `position` and you stand at the system's ROOT: how to construct it, what it fires on, and every edge leaving the connection with the fields where it lands. Pass a `position` and you get that place's fields and every edge leaving it, each with the fields where it lands, one level deep — enough to author a read or write with no further call. The notation is a program's, as `listen-fire catalog` writes it: an edge as a walk hops it, then what it lands on (``-[:`Linked Users`]-> Linked User``); a plain edge only reads, any other lists what it can do (`[w]` a write along it creates, `[u]` what it lands on can be changed in place with `write r { … }`, `[fires]` a listen can start on it, `[r w u fires]`), then `→` the edges leaving where it lands; field marks `!` required to create, `*` identifies the record (a `unique by` candidate), `~` read only, `(write only)` written but never read back; a type as a program writes it, an enum as `\"a\" | \"b\" | …+N` (the first options, then how many more); `…+N` after a field list counts the fields left out; a `backticked` name keeps its backticks in code. `detail: \"full\"` returns the full JSON instead: the system's declarations and the raw schema — needed rarely, and many times larger. Also useful BEFORE anything is connected: the root still says what the system is and what a listen fires on — ground scope and capability claims to the user in these.",
+        "The shape of one connected system, ONE PLACE AT A TIME, as compact text in getStarted's notation. It answers from the system's schema as last fetched, a few minutes old at most; the field names you write must match it exactly. When the person says a connected system just changed, or a check names a field the person says exists, pass `fetchAgain: true` once to fetch the schema again first; never fetch again otherwise, and never in a loop. Omit `position` and you stand at the system's ROOT: how to construct it, what it fires on, and every edge leaving the connection with the fields where it lands. Pass a `position` and you get that place's fields and every edge leaving it, each with the fields where it lands, one level deep — enough to author a read or write with no further call. The notation is a program's, as `listen-fire catalog` writes it: an edge as a walk hops it, then what it lands on (``-[:`Linked Users`]-> Linked User``); a plain edge only reads, any other lists what it can do (`[w]` a write along it creates, `[u]` what it lands on can be changed in place with `write r { … }`, `[fires]` a listen can start on it, `[r w u fires]`), then `→` the edges leaving where it lands; field marks `!` required to create, `*` identifies the record (a `unique by` candidate), `~` read only, `(write only)` written but never read back; a type as a program writes it, an enum as `\"a\" | \"b\" | …+N` (the first options, then how many more); `…+N` after a field list counts the fields left out; a `backticked` name keeps its backticks in code. `detail: \"full\"` returns the full JSON instead: the system's declarations and the raw schema — needed rarely, and many times larger. Also useful BEFORE anything is connected: the root still says what the system is and what a listen fires on — ground scope and capability claims to the user in these.",
       annotations: { readOnlyHint: true },
       inputSchema: {
         system: z
@@ -278,6 +280,12 @@ export function registerAuthoringTools(server: McpServer, ctx: ToolContext): voi
           .enum(['compact', 'full'])
           .optional()
           .describe('How much to say. Omit for the compact text (what you author against). "full" returns the JSON, at many times the size.'),
+        fetchAgain: z
+          .boolean()
+          .optional()
+          .describe(
+            'Fetch the connected systems again before answering. Pass it only when the person says a connected system just changed (a field added or renamed), or when a check names a field the person says exists. Each fetch asks the system itself: never pass it in a loop.',
+          ),
       },
     },
     async (input) => {
@@ -285,7 +293,7 @@ export function registerAuthoringTools(server: McpServer, ctx: ToolContext): voi
       const systems = Array.isArray(input.system) ? input.system : [input.system];
       // Scoping by connection, position or types is for one system at a time.
       const scoped = !Array.isArray(input.system);
-      const catalog = await tenant.catalog({ fresh: true });
+      const catalog = await tenant.catalog({ fresh: input.fetchAgain === true });
       const answers = await Promise.all(
         systems.map(async (system) => {
           const request = {

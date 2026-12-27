@@ -25,9 +25,21 @@ const acmeRuns = scriptedRuns(({ text }) => ({
 }));
 const acme = memoryTenantHost({ catalog: CATALOG, runs: acmeRuns });
 const globex = memoryTenantHost({ catalog: CATALOG });
+// Each `fresh` its tools ask the catalog for, in order.
+const freshAsked: boolean[] = [];
+const initech = (() => {
+  const inner = memoryTenantHost({ catalog: CATALOG });
+  return {
+    ...inner,
+    catalog: (options: { fresh: boolean }) => {
+      freshAsked.push(options.fresh);
+      return inner.catalog(options);
+    },
+  };
+})();
 
 const host = memoryAuthoringHost({
-  tenants: { 'acme-key': acme, 'globex-key': globex },
+  tenants: { 'acme-key': acme, 'globex-key': globex, 'initech-key': initech },
   instructions: 'This host is a test.',
   tools: {
     whoAmI: {
@@ -174,6 +186,21 @@ describe('the authoring tools over MCP', () => {
     expect((await call(client, 'describeConnection', { system: 'crm', position: '-[:Company]->' })).value).toContain('Company: Name! text');
     expect((await call(client, 'describeConnection', { system: ['crm', 'manual'] })).value).toMatch(/### crm[\s\S]*### manual/);
     expect((await call(client, 'describeConnection', { system: 'crm', detail: 'full' })).value).toMatchObject({ system: 'crm', schema: { collections: { Company: {} } } });
+  });
+
+  it('asks for the systems fresh at a session start, at a save and when asked to fetch again; never otherwise', async () => {
+    const client = await connect('initech-key');
+    const asked = async (name: string, args: Record<string, unknown> = {}): Promise<boolean[]> => {
+      const from = freshAsked.length;
+      await call(client, name, args);
+      return freshAsked.slice(from);
+    };
+    expect(await asked('getStarted')).toEqual([true]);
+    expect(await asked('listConnections')).toEqual([false]);
+    expect(await asked('describeConnection', { system: 'crm' })).toEqual([false]);
+    for (let i = 0; i < 3; i++) expect(await asked('validateAutomation', { source: fileAs('Lead') })).toEqual([false]);
+    expect(await asked('describeConnection', { system: 'crm', fetchAgain: true })).toEqual([true]);
+    expect(await asked('saveAutomation', { name: 'File leads', source: fileAs('Lead') })).toEqual([true]);
   });
 
   it('refuses a host tool named like one of its own', () => {

@@ -219,10 +219,10 @@ export function authoringTenant(input: {
   };
   return {
     catalog: async ({ fresh }) => {
-      // A describe asks for the schema as it is now: a field the customer just added shows.
-      if (fresh) host.schemaChanged(tenant);
+      // Fresh: the schema as it is now, so a field the customer just added shows. Else up to five minutes old.
       const connections = await store.connections.list(tenant);
-      return { snapshot: await host.catalog(tenant), connections: connections.map(({ name, adapterType }) => ({ name, system: adapterType })) };
+      const snapshot = await host.catalog(tenant, { purpose: fresh ? 'now' : 'editing' });
+      return { snapshot, connections: connections.map(({ name, adapterType }) => ({ name, system: adapterType })) };
     },
     programs: programStore,
     runs: runSource,
