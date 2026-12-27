@@ -21,8 +21,8 @@
     "yaml": "2.5.0"
   },
   "peerDependencies": {
-    "@listen-fire/engine": ">=0.18.1 <1.0.0",
-    "@listen-fire/engine-contracts": ">=0.18.1 <1.0.0",
+    "@listen-fire/engine": ">=0.18.3 <1.0.0",
+    "@listen-fire/engine-contracts": ">=0.18.3 <1.0.0",
     "@listen-fire/movement-lang": ">=0.14.2 <1.0.0"
   },
   "devDependencies": {
