@@ -50,7 +50,7 @@ use serde_json::Value as Json;
 use crate::address::Address;
 use crate::bindings::{Binding, Handle, InstanceBinding, Landed, Scope};
 use crate::carried::{Carried, FieldReads};
-use crate::env::{self, Trail};
+use crate::env::{self, OriginsOnce, Trail};
 use crate::eval::{ErrorClass, EvalError, Evaluated, Prov};
 use crate::executor::join_all;
 use crate::host::{self, Instance, ResolveAdapter, Role};
@@ -1815,16 +1815,14 @@ impl Run<'_> {
     /// The reads of a walk that holds many records: their list, in the
     /// walk's order (empty for none), their trails unioned.
     pub(crate) fn listed(&self, results: Vec<Evaluated>) -> Evaluated {
-        let mut origins: Vec<u32> = Vec::new();
+        let mut origins = OriginsOnce::default();
         for result in &results {
             let Prov::Built(trail) = &result.prov else { unreachable!("a walk's reads build their trails") };
             for &origin in &trail.origins {
-                if !origins.contains(&origin) {
-                    origins.push(origin);
-                }
+                origins.add(origin);
             }
         }
-        Evaluated { value: Js::array(results.into_iter().map(|r| r.value).collect()), prov: Prov::Built(Trail { origins, direct: None }) }
+        Evaluated { value: Js::array(results.into_iter().map(|r| r.value).collect()), prov: Prov::Built(Trail { origins: origins.into_list(), direct: None }) }
     }
 
     /// `hopOrderKeyReader`: the hop's ORDER BY key over one landed record.
@@ -2042,17 +2040,15 @@ pub(crate) fn block_value(returned: Vec<Binding>) -> Binding {
         returned.iter().map(|b| if let Binding::Value(v) = b { Some(v.clone()) } else { None }).collect();
     match values {
         Some(values) if !values.is_empty() => {
-            let mut origins: Vec<u32> = Vec::new();
+            let mut origins = OriginsOnce::default();
             for value in &values {
                 for &origin in value.trail.as_ref().map_or(&[][..], |t| &t.origins[..]) {
-                    if !origins.contains(&origin) {
-                        origins.push(origin);
-                    }
+                    origins.add(origin);
                 }
             }
             Binding::Value(crate::env::ValueBinding {
                 value: Js::array(values.into_iter().map(|v| v.value).collect()),
-                trail: Some(crate::env::Trail { origins, direct: None }),
+                trail: Some(crate::env::Trail { origins: origins.into_list(), direct: None }),
                 many: false,
             })
         }

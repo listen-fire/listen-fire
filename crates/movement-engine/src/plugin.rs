@@ -17,7 +17,7 @@ use movement_parser::catalog::plugin_signature::{EXTRACTED_RECORD_PARAM, Signatu
 use movement_parser::catalog::types::{Composite, FieldType, JsMap, PluginOutput, PluginSpec, Scalar, SchemaFieldType};
 
 use crate::bindings::{Binding, Node, Scope, WrittenType};
-use crate::env::{Trail, ValueBinding};
+use crate::env::{OriginsOnce, Trail, ValueBinding};
 use crate::js::{Js, JsObject};
 use movement_parser::ast::{CallArg, CallStatement, ClosureExpression, ExprSlot, MovementParam, RValue, ReturnStatement, Span, Statement};
 use serde_json::Value as Json;
@@ -191,7 +191,7 @@ impl Run<'_> {
         // stage handed it as the extracted context; a call hands it the record as its argument, on the same wire.
         let fed_record = self.plugin_spec(&registered).is_some_and(|spec| spec.fed_by_extraction == Some(true));
         let mut extracted_context = JsObject::new();
-        let mut origins: Vec<u32> = Vec::new();
+        let mut origins = OriginsOnce::default();
         for (name, (value, trail)) in named {
             if fed_record && name == EXTRACTED_RECORD_PARAM {
                 if let Js::Object(record) = &value {
@@ -201,14 +201,12 @@ impl Run<'_> {
                 config.set(name, value);
             }
             for origin in trail.origins {
-                if !origins.contains(&origin) {
-                    origins.push(origin);
-                }
+                origins.add(origin);
             }
         }
         // What the plugin brought back is no longer justified by the quote
         // that pointed at it: the origins survive, the direct citation not.
-        let trail = Trail { origins, direct: None };
+        let trail = Trail { origins: origins.into_list(), direct: None };
         let started = self.clock_now().await.map_err(Stop::Thrown)?;
         let result = self.invoke(&registered, &config, &extracted_context).await.map_err(Stop::Thrown)?;
         let duration = self.clock_now().await.map_err(Stop::Thrown)? - started;

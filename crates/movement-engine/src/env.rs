@@ -23,7 +23,7 @@
 //! the evaluation minted, one per literal evaluated.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use serde_json::{Map, Value as Json, json};
@@ -37,6 +37,50 @@ pub struct Trail {
     pub origins: Vec<u32>,
     pub direct: Option<u32>,
 }
+
+/// Origin ids, each kept once in the order first seen: what a union of
+/// trails holds. The set answers whether one is held already, where
+/// looking through the list made a union of many records' trails grow
+/// with their square.
+#[derive(Default)]
+pub(crate) struct OriginsOnce {
+    order: Vec<u32>,
+    seen: HashSet<u32>,
+}
+
+impl OriginsOnce {
+    /// Starting from `origins` as they stand, a repeat among them kept.
+    pub(crate) fn from_list(origins: Vec<u32>) -> OriginsOnce {
+        let seen = origins.iter().copied().collect();
+        OriginsOnce { order: origins, seen }
+    }
+
+    pub(crate) fn add(&mut self, origin: u32) {
+        origins_looked_at(1);
+        if self.seen.insert(origin) {
+            self.order.push(origin);
+        }
+    }
+
+    pub(crate) fn into_list(self) -> Vec<u32> {
+        self.order
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: the origin ids a union looked at to learn whether it
+    /// already held one (list_scaling_tests).
+    pub(crate) static ORIGINS_LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn origins_looked_at(count: usize) {
+    ORIGINS_LOOKED_AT.with(|looked| looked.set(looked.get() + count));
+}
+
+#[cfg(not(test))]
+fn origins_looked_at(_count: usize) {}
 
 #[derive(Debug, Clone)]
 pub struct ValueBinding {

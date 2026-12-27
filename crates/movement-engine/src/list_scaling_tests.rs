@@ -149,6 +149,29 @@ fn a_walk_with_every_read_in_flight_looks_at_each_request_a_few_times() {
     }
 }
 
+/// The origin ids a union looked at to learn whether it held one, while a
+/// run of `body` against `deals` records ran.
+fn origins_looked_at(body: &str, deals: usize) -> usize {
+    crate::env::ORIGINS_LOOKED_AT.with(|looked| looked.set(0));
+    run(&input(body), deals);
+    crate::env::ORIGINS_LOOKED_AT.with(|looked| looked.get())
+}
+
+/// A list read off many records cites each record's origin once. To learn
+/// whether it held one already, it looked at every origin it held.
+#[test]
+fn a_list_read_off_many_records_looks_at_each_origin_a_few_times() {
+    for body in [
+        "  return first(src-[d:Deals ORDER BY d.Amount DESC]->.Amount) ?? 0\n",
+        "  vs = src-[d:Deals]-> { return d.Amount }\n  return count(vs)\n",
+    ] {
+        for deals in [200, 400] {
+            let looked = origins_looked_at(body, deals);
+            assert!(looked <= 8 * deals, "{body} over {deals}: {looked}");
+        }
+    }
+}
+
 /// The most members' answers one op held once its members had all run,
 /// over a run of `call` on `members` numbers.
 fn answers_held(call: &str, members: usize) -> usize {

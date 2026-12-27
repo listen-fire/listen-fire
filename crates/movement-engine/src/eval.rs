@@ -27,7 +27,7 @@ use movement_parser::lowering::expression::{
 };
 
 use crate::bindings::Binding;
-use crate::env::{Env, Trail, ValueBinding};
+use crate::env::{Env, OriginsOnce, Trail, ValueBinding};
 use crate::executor::HostError;
 #[cfg(test)]
 use crate::executor::ready;
@@ -970,13 +970,11 @@ impl<'a> Evaluator<'a> {
             Js::Undefined => Ok(Evaluated { value: Js::Null, prov: self.union(&[&file.prov]) }),
             text => {
                 let Prov::Built(origin) = read.prov else { unreachable!("a read's text carries its file origin") };
-                let mut origins = self.trail_origins(&file.prov);
-                for id in &origin.origins {
-                    if !origins.contains(id) {
-                        origins.push(*id);
-                    }
+                let mut origins = OriginsOnce::from_list(self.trail_origins(&file.prov));
+                for &id in &origin.origins {
+                    origins.add(id);
                 }
-                Ok(Evaluated { value: text, prov: Prov::Built(Trail { origins, direct: origin.direct }) })
+                Ok(Evaluated { value: text, prov: Prov::Built(Trail { origins: origins.into_list(), direct: origin.direct }) })
             }
         }
     }
@@ -1039,19 +1037,21 @@ impl<'a> Evaluator<'a> {
     }
 
     fn union(&self, parts: &[&Prov]) -> Prov {
-        let mut origins: Vec<u32> = Vec::new();
+        let mut origins = OriginsOnce::default();
         for part in parts {
+            let bound;
             let trail = match part {
-                Prov::Built(trail) => Some(trail.clone()),
-                Prov::Binding(name) => self.env.value(name).and_then(|b| b.trail),
-            };
-            for &origin in trail.as_ref().map_or(&[][..], |t| &t.origins[..]) {
-                if !origins.contains(&origin) {
-                    origins.push(origin);
+                Prov::Built(trail) => Some(trail),
+                Prov::Binding(name) => {
+                    bound = self.env.value(name).and_then(|b| b.trail);
+                    bound.as_ref()
                 }
+            };
+            for &origin in trail.map_or(&[][..], |t| &t.origins[..]) {
+                origins.add(origin);
             }
         }
-        Prov::Built(Trail { origins, direct: None })
+        Prov::Built(Trail { origins: origins.into_list(), direct: None })
     }
 }
 

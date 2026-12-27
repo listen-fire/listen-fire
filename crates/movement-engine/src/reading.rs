@@ -14,7 +14,7 @@ use movement_parser::lowering::expression::{EdgeDirection, EdgeStep, Expression,
 
 use crate::bindings::{Binding, Handle, Identity, Landed, Scope, ShapePosition};
 use crate::edge_count::WalkHolds;
-use crate::env::Trail;
+use crate::env::{OriginsOnce, Trail};
 use crate::eval::{Evaluated, Prov, field_terminal};
 use crate::executor::join_all;
 use crate::js::Js;
@@ -203,15 +203,13 @@ impl Run<'_> {
             },
             Binding::Extracted { emission, .. } => emission.origin.into_iter().collect(),
             Binding::Node(node) => {
-                let mut origins: Vec<u32> = Vec::new();
+                let mut origins = OriginsOnce::default();
                 for (_, trail) in &node.borrow().field_provenance {
-                    for origin in &trail.origins {
-                        if !origins.contains(origin) {
-                            origins.push(*origin);
-                        }
+                    for &origin in &trail.origins {
+                        origins.add(origin);
                     }
                 }
-                origins
+                origins.into_list()
             }
             Binding::Value(value) => value.trail.as_ref().map_or_else(Vec::new, |t| t.origins.clone()),
             Binding::Positions(landings) => {
@@ -230,17 +228,15 @@ impl Run<'_> {
             }
             Binding::ShapePosition(position) => {
                 // `Object.values(binding.fieldProvenance)`.
-                let mut origins: Vec<u32> = Vec::new();
+                let mut origins = OriginsOnce::default();
                 if let Js::Object(provenance) = &position.field_provenance {
                     for (_, trail) in provenance.entries() {
                         for origin in self.trail_of_provenance(trail).origins {
-                            if !origins.contains(&origin) {
-                                origins.push(origin);
-                            }
+                            origins.add(origin);
                         }
                     }
                 }
-                origins
+                origins.into_list()
             }
             Binding::Resource(resource) => vec![self.mint_origin(resource_origin(resource, None))],
             _ => Vec::new(),
