@@ -266,7 +266,8 @@ listen to manual-[:Invocations]-> fire draws
 `;
 
 test('a run that waits between two draws, resumed by another process, draws as one with the same seed that never waited', () => {
-  const straight = dealsProject(WAITS(''));
+  // A statement in the wait's place, so every draw is at the same address.
+  const straight = dealsProject(WAITS('  waited = 0'));
   const ran = lf(straight, 'run', 'draws', '--seed', '1234');
   assert.equal(ran.code, 0, ran.out);
   const never = shown(straight, runId(ran.out));
@@ -285,6 +286,7 @@ test('a run that waits between two draws, resumed by another process, draws as o
   assert.deepEqual(waited.returned.value, never.returned.value);
   assert.equal(waited.seed, 1234);
 });
+
 
 test('a run given no seed gets a fresh one from the host, kept with the run', () => {
   const dir = dealsProject(WAITS(''));
