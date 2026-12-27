@@ -669,6 +669,13 @@ pub struct RunInput {
     /// None: each run draws from a fresh one. A resume draws from the seed
     /// its parked state kept, whatever this says.
     pub seed: Option<u64>,
+    /// The check cache (docs/contracts/host-families.md, "The check
+    /// cache"): `Some` asks the run to hand back the answer of any whole
+    /// check it makes ([`RunResult::fresh_check`]); `Some(Some(entry))`
+    /// hands in the entry an earlier run of this text handed back, which
+    /// the engine uses only when its key matches this run's. None: the run
+    /// checks as it always has.
+    pub check_cache: Option<Option<Json>>,
 }
 
 impl RunInput {
@@ -686,7 +693,14 @@ impl RunInput {
             trigger_mark: None,
             recording: None,
             seed: None,
+            check_cache: None,
         }
+    }
+    /// Keep the run's check as a cache: hand in `kept` (an earlier run's
+    /// [`RunResult::fresh_check`] of this text), or None to ask for one.
+    pub fn check_cache(mut self, kept: Option<Json>) -> RunInput {
+        self.check_cache = Some(kept);
+        self
     }
     pub fn seed(mut self, seed: u64) -> RunInput {
         self.seed = Some(seed);
@@ -730,6 +744,9 @@ pub struct RunResult {
     pub parked_address: Option<String>,
     /// What it spent, by who charged it.
     pub cost: Vec<Cost>,
+    /// With [`RunInput::check_cache`]: the entry to keep for the next run
+    /// of this text, when this run checked the whole text.
+    pub fresh_check: Option<Json>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -986,6 +1003,12 @@ fn input_head(serves: &[&str], input: &RunInput, entry: &Entry<'_>, credential_i
     if let Some(recording) = &input.recording {
         head["recording"] = json!(recording);
     }
+    if let Some(kept) = &input.check_cache {
+        head["checkCache"] = match kept {
+            Some(kept) => json!({ "kept": kept }),
+            None => json!({}),
+        };
+    }
     match entry {
         Entry::Run => {}
         Entry::Resume { state, reenter } => {
@@ -1027,6 +1050,7 @@ pub(crate) fn outcome(done: &Json, failures: &[HostFailure]) -> Outcome {
         writes,
         parked_address: result.get("parkedAddress").and_then(Json::as_str).map(str::to_string),
         cost,
+        fresh_check: done.get("freshCheck").cloned(),
     };
     if result.get("cancelled") == Some(&json!(true)) {
         Outcome::Cancelled(ran)
@@ -1187,5 +1211,15 @@ mod tests {
         let state = timers.0[0].state.clone();
         let outcome = block_on(resume(&mut Hosts::new().adapters(&mut inbox).store(&mut timers), &input(), &state, Wake::Timer)).unwrap();
         assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+        // Kept as a cache: the first run hands its check back, and the run
+        // and the wake handed it make none.
+        let Outcome::Parked(first) = block_on(run(&mut Hosts::new().adapters(&mut inbox).store(&mut timers), &input().check_cache(None))).unwrap() else { panic!() };
+        let kept = first.fresh_check.clone().expect("the first run hands back its check");
+        let Outcome::Parked(again) = block_on(run(&mut Hosts::new().adapters(&mut inbox).store(&mut timers), &input().check_cache(Some(kept.clone())))).unwrap() else { panic!() };
+        assert_eq!(again.fresh_check, None, "no check, so nothing fresh");
+        assert_eq!(RunResult { fresh_check: None, ..first }, again);
+        let state = timers.0.last().unwrap().state.clone();
+        let outcome = block_on(resume(&mut Hosts::new().adapters(&mut inbox).store(&mut timers), &input().check_cache(Some(kept)), &state, Wake::Timer)).unwrap();
+        assert!(matches!(&outcome, Outcome::Finished(ran) if ran.fresh_check.is_none()), "{outcome:?}");
     }
 }
