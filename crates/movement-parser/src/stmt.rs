@@ -1220,6 +1220,12 @@ impl Parser {
             return self.parse_identifier_led_statement(name, start, true);
         }
         let Some(word) = self.peek_ident() else {
+            if self.is('?') || self.is(':') {
+                return self.fail(format!(
+                    "Unexpected {} — expected a statement. A statement ends at the end of its line, so a conditional 'c ? a : b' continues on the next lines only inside brackets: '(c ? a : b)'.",
+                    self.describe_here()
+                ));
+            }
             return self.fail(format!("Unexpected {} — expected a statement", self.describe_here()));
         };
         if self.at_extract_call() {
@@ -5826,6 +5832,18 @@ mod tests {
             error("delete `🌍` extra"),
             json!({ "message": "Unexpected 'extra' — expected the end of the statement", "loc": { "line": 1, "col": 13 } })
         );
+    }
+
+    #[test]
+    fn a_conditional_continued_on_a_line_starting_with_a_question_mark_or_colon_says_to_bracket_it() {
+        let remedy = |found: &str| {
+            format!(
+                "Unexpected {found} — expected a statement. A statement ends at the end of its line, so a conditional 'c ? a : b' continues on the next lines only inside brackets: '(c ? a : b)'."
+            )
+        };
+        assert_eq!(error("x = t > 5 ? 1\n    : 2")["message"], json!(remedy("':'")));
+        assert_eq!(error("x = t > 5\n    ? 1 : 2")["message"], json!(remedy("'?'")));
+        assert!(crate::parse_program("x = (t > 5\n    ? 1\n    : 2)").is_ok());
     }
 
     #[test]
