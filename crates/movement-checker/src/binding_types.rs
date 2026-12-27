@@ -63,6 +63,7 @@ impl Checker<'_> {
             nodes: &self.nodes,
             upgrading_from: self.upgrading_from,
             function_values: &self.function_values,
+            called_per_record: &self.per_record.taken,
             entry_reads: &self.entry_reads,
             catalog: Some(self.catalog),
         }

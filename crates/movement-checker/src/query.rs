@@ -281,6 +281,7 @@ impl Analysis {
                 nodes: &self.nodes,
                 upgrading_from: None,
                 function_values: &self.function_values,
+                called_per_record: &[],
                 entry_reads: &self.entry_reads,
                 catalog: None,
             },

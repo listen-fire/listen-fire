@@ -83,6 +83,8 @@ pub(crate) struct PendingPluginCall {
     /// The members as written of a record literal that is its one argument.
     lone_members: Option<MemberTexts>,
     seed: crate::types::infer::TypingSeed,
+    /// Typed in a walk's WHERE or ORDER BY (`Typing::in_hop_head`).
+    pub(crate) in_hop_head: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -122,13 +124,29 @@ impl Drop for PendingPluginCalls {
 /// typing is done (`judge_plugin_calls`); its value is what the plugin
 /// declares it hands back.
 pub fn type_plugin_call(typing: &mut crate::types::infer::Typing, (callee, spec): (&str, &PluginSpec), (args, operands): (&[Expression], &[Option<Ty>]), position: Option<&Position>) -> Option<Ty> {
+    type_called(typing, callee, (args, operands), position);
+    answer_of(plugin_returns(callee, spec))
+}
+
+/// A function the program declares, called in a walk's WHERE or ORDER BY
+/// (the one place the check takes such a call inside an expression): judged
+/// as a plugin's call is, its value what the function hands back.
+pub fn type_function_call(typing: &mut crate::types::infer::Typing, (callee, function): (&str, &ClosureType), (args, operands): (&[Expression], &[Option<Ty>]), position: Option<&Position>) -> Option<Ty> {
+    type_called(typing, callee, (args, operands), position);
+    answer_of(function.returns.clone())
+}
+
+fn type_called(typing: &mut crate::types::infer::Typing, callee: &str, (args, operands): (&[Expression], &[Option<Ty>]), position: Option<&Position>) {
     let lone_members = match args {
         [only] => typing.lone_record_written(only),
         _ => None,
     };
     let args = args.iter().zip(operands).map(|(written, value)| PendingArg { written: written.clone(), value: value.clone(), may_hold: typing.may_hold_type(written) }).collect();
-    typing.plugin_calls.push(PendingPluginCall { callee: callee.to_string(), args, lone_members, seed: typing.seed(position) });
-    let returns = plugin_returns(callee, spec);
+    let in_hop_head = typing.in_hop_head > 0;
+    typing.plugin_calls.push(PendingPluginCall { callee: callee.to_string(), args, lone_members, seed: typing.seed(position), in_hop_head });
+}
+
+fn answer_of(returns: ReturnShape) -> Option<Ty> {
     returns.plane.field.or_else(|| returns.plane.pos.map(|pos| Ty::record(Some(*pos))))
 }
 
@@ -155,7 +173,12 @@ impl Checker<'_> {
     pub(crate) fn judge_plugin_calls(&mut self, pending: Vec<PendingPluginCall>, scope: crate::scope::ScopeId, span: Span) {
         for call in pending {
             let crate::scope::Resolution::Found(id) = self.scopes.resolve(scope, &call.callee) else { continue };
-            let Some(function) = self.plugin_function(id, &call.callee) else { continue };
+            // A declared function's value crosses no wire.
+            let (function, wire) = match self.scopes.symbol(id).kind {
+                crate::scope::SymbolKind::Movement => (self.function_as_value(id), false),
+                _ => (self.plugin_function(id, &call.callee), true),
+            };
+            let Some(function) = function else { continue };
             let lone = match call.args.as_slice() {
                 [only] => Some(LoneArg { written: &only.written, ty: only.value.as_ref(), members: call.lone_members.as_deref() }),
                 _ => None,
@@ -165,7 +188,7 @@ impl Checker<'_> {
             }
             self.report_missing_arguments(&call.callee, &function.params, call.args.len(), span);
             for (index, arg) in call.args.into_iter().enumerate() {
-                let fit = ArgFit { callee: &call.callee, param: function.params.get(index), index, positional: true, wire: true, caller: None };
+                let fit = ArgFit { callee: &call.callee, param: function.params.get(index), index, positional: true, wire, caller: None };
                 let raw = crate::families::filter_split::spell(&arg.written, call.seed.hop_alias());
                 let parsed = crate::families::plain_text::ParsedValue { e: arg.written, raw, scope, at: span, seed: Some(call.seed.clone()) };
                 let record = crate::types::field::record_in(arg.value.as_ref()).flatten();

@@ -99,6 +99,16 @@ pub(crate) fn run_check_with<'c>(program: &Program, catalog: &'c CatalogSnapshot
         _ => None,
     });
     checker.run(&program.statements);
+    // A call a walk's WHERE or ORDER BY makes is judged by what its function
+    // does, read off the story's recording: a check that kept none checks
+    // again keeping one, only for such a program.
+    if !checker.per_record.is_empty() {
+        let Some(recording) = checker.story.as_deref() else {
+            return run_check_with(program, catalog, options, Noting { story: true, ..noting });
+        };
+        let rows = story::movement_rows(&checker, recording, story::Rows::FunctionList);
+        checker.judge_per_record_calls(&rows);
+    }
     let found = std::mem::take(&mut checker.diagnostics);
     let spelling: Vec<Diagnostic> = program
         .spelling

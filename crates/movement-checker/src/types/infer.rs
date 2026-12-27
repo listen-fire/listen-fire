@@ -68,6 +68,12 @@ pub trait TypeEnv {
     fn declares_function(&self, _name: &str) -> bool {
         false
     }
+    /// The function a call of `name` runs, as its signature says, where the
+    /// check took the call in a walk's WHERE or ORDER BY and typed the
+    /// function before this typing.
+    fn declared_function(&self, _name: &str) -> Option<super::position::ClosureType> {
+        None
+    }
     /// The variables in scope, innermost first: what a bare name in a hop's
     /// WHERE may have meant (the did-you-mean).
     fn value_names_in_scope(&self) -> Vec<String> {
@@ -367,6 +373,9 @@ pub struct Typing<'a> {
     /// Each plugin called inside the expression (a listen's filter, a
     /// wait's WHERE), for the checker to check as a call of its function is.
     pub(crate) plugin_calls: crate::families::plugin_calls::PendingPluginCalls,
+    /// How deep the typing is in a hop's WHERE or ORDER BY: a call there is
+    /// one the walk runs per record, judged wherever the walk is checked.
+    pub(crate) in_hop_head: u32,
     /// Each record literal the text typed hands a call as its only argument,
     /// its members as written (`lone_record_arguments`): what a message
     /// about a plugin's call shows of it. Empty where the text is not known.
@@ -460,6 +469,7 @@ impl<'a> Typing<'a> {
             written: None,
             hoisted: HashMap::new(),
             plugin_calls: Default::default(),
+            in_hop_head: 0,
             lone_records: Vec::new(),
             seeded_position: None,
         }
@@ -473,6 +483,13 @@ impl<'a> Typing<'a> {
     /// bound first. Each caller says which.
     pub(crate) fn drop_plugin_calls(&mut self) {
         drop(self.plugin_calls.drain());
+    }
+
+    /// A slot's own check: the calls a walk's WHERE or ORDER BY in it makes,
+    /// which the walk takes, for the checker to judge as calls; every other
+    /// call nested in the slot is refused (`MOV_CALL_NESTED`) and dropped.
+    pub(crate) fn take_hop_calls(&mut self) -> Vec<crate::families::plugin_calls::PendingPluginCall> {
+        self.plugin_calls.drain().into_iter().filter(|call| call.in_hop_head).collect()
     }
 
     /// The members as written of the record literal `written`, where the text
@@ -883,7 +900,9 @@ impl<'a> Typing<'a> {
         }
         if let Some(filter) = &edge.expression_filter {
             let outer = self.hop_where.replace(HopWhere { alias: edge.alias.clone() });
+            self.in_hop_head += 1;
             let condition = self.infer_at(filter, landing);
+            self.in_hop_head -= 1;
             crate::families::values::refuse_list_condition(self, filter, condition.as_ref());
             self.hop_where = outer;
         }
@@ -1127,7 +1146,9 @@ impl<'a> Typing<'a> {
                     crate::families::walks::observe_hop_order(self, edge, hop_order);
                     self.hop_landing(edge, next.as_ref());
                     if let Some(order_by) = edge.cardinality.as_ref().and_then(|c| c.order_by.as_deref()) {
+                        self.in_hop_head += 1;
                         let key_ty = self.infer_at(order_by, next.as_ref());
+                        self.in_hop_head -= 1;
                         crate::families::values::ordering_key(self, order_by, key_ty.as_ref(), &format!("ORDER BY on '{}'", edge.edge_type_id));
                     }
                     crate::families::walks::observe_hop(self, from.as_ref(), edge, next.as_ref(), !unfetched.contains(&index));
@@ -1847,6 +1868,11 @@ impl<'a> Typing<'a> {
                     // A plugin's argument keeps its brand: only an operation drops one.
                     let types: Vec<Option<Ty>> = args.iter().map(|a| self.call_argument(a, position)).collect();
                     let ty = crate::families::plugin_calls::type_plugin_call(self, (fn_, &spec), (args, &types), position);
+                    return (ty, types);
+                }
+                if let Some(function) = self.env.declared_function(fn_) {
+                    let types: Vec<Option<Ty>> = args.iter().map(|a| self.call_argument(a, position)).collect();
+                    let ty = crate::families::plugin_calls::type_function_call(self, (fn_, &function), (args, &types), position);
                     return (ty, types);
                 }
                 let options = crate::families::extraction::options_contract(fn_);

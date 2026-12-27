@@ -1489,17 +1489,75 @@ pub fn nested_message(callee: &str) -> String {
     format!("'{callee}(…)' runs once where it is written, and a walk's WHERE, ORDER BY and settings are read once per landing — bind it first, then use the name: `answer = {callee}(…)`")
 }
 
-/// A function called in a walk's WHERE or ORDER BY: what works is the call
+/// Why a call in a walk's WHERE or ORDER BY is not taken there: the walk
+/// reads those once per record, so only a function that neither waits nor
+/// changes anything runs there.
+enum NotPerRecord {
+    Waits,
+    /// What it changes, said whole: "writes to crm".
+    Changes(String),
+    /// The check cannot tell all it does: the call inside it that it cannot
+    /// follow, where one is the cause.
+    Unknown(Option<String>),
+}
+
+/// A function refused in a walk's WHERE or ORDER BY: what works is the call
 /// in the walk's block and the sort or filter after it.
-fn per_record_message(callee: &str, waits: bool) -> String {
-    let why = if waits {
-        "may wait ('await'), and a walk's WHERE and ORDER BY are read once per record, where a wait has no place to come back to"
-    } else {
-        "is not run inside a walk's WHERE or ORDER BY, which are read once per record"
+fn per_record_message(callee: &str, why: &NotPerRecord) -> String {
+    let why = match why {
+        NotPerRecord::Waits => "may wait ('await'), and a walk's WHERE and ORDER BY are read once per record, where a wait has no place to come back to".to_string(),
+        NotPerRecord::Changes(what) => format!("{what}, and a walk's WHERE and ORDER BY are read once per record, so only a function that changes nothing is taken there"),
+        NotPerRecord::Unknown(Some(inner)) => format!(
+            "calls '{inner}(…)', and the check cannot follow that call to see what it does; a walk's WHERE and ORDER BY are read once per record, so only a function known to neither wait nor change anything is taken there"
+        ),
+        NotPerRecord::Unknown(None) => "may do more than the check can see; a walk's WHERE and ORDER BY are read once per record, so only a function known to neither wait nor change anything is taken there".to_string(),
     };
     format!(
         "'{callee}(…)' {why}. Call it in the walk's block instead, returning each record with its answer (`{{ r: …, s: {callee}(…) }}`), and sort or filter that list after the walk: `Number.sort(list, (x) => x.s)`, `filter(list, (x) => …)`"
     )
+}
+
+/// A call of the program's own function, or of a plugin, that a walk's
+/// WHERE or ORDER BY makes. Whether it is taken turns on what the function
+/// does, the functions it calls included, which is known only once every
+/// body has been walked: each is judged when the check ends.
+#[derive(Debug, Default)]
+pub struct PerRecordCalls {
+    /// The functions called so, which the walk's typing types as calls.
+    pub taken: Vec<SymbolId>,
+    calls: Vec<PerRecordCall>,
+}
+
+#[derive(Debug)]
+struct PerRecordCall {
+    written: String,
+    id: SymbolId,
+    span: Span,
+}
+
+impl PerRecordCalls {
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+    }
+}
+
+/// What a call the function's row says it may do that a walk's WHERE or
+/// ORDER BY does not take, where it does one.
+fn not_per_record(row: &crate::story::Row) -> Option<NotPerRecord> {
+    if row.suspend {
+        return Some(NotPerRecord::Waits);
+    }
+    let on = |names: &[String]| names.join(", ");
+    if !row.changes.is_empty() {
+        return Some(NotPerRecord::Changes(format!("writes to {}", on(&row.changes))));
+    }
+    if !row.links.is_empty() {
+        return Some(NotPerRecord::Changes(format!("links records on {}", on(&row.links))));
+    }
+    if let Some(fired) = row.fires.first() {
+        return Some(NotPerRecord::Changes(format!("starts '{fired}' as a run of its own")));
+    }
+    row.partial.then(|| NotPerRecord::Unknown(row.unfollowed.clone()))
 }
 
 /// `sortKeyNestedMessage`.
@@ -1744,7 +1802,7 @@ impl Checker<'_> {
                     let runs_offered = is_offered(offered, written) && matches!(self.resolve_callee(written, scope), Callee::Unknown);
                     if read_per_record && let Some(id) = self.function_called_per_record(written, scope) {
                         self.note_callee(written, at_.start_of(*at), scope);
-                        self.refuse_call_per_record((written, id), at_.span_of(*at));
+                        self.call_per_record((written, id), at_.span_of(*at));
                     } else if !runs_offered {
                         self.check_call_in_expression(expr, written, args, at_, scope);
                     }
@@ -1752,7 +1810,7 @@ impl Checker<'_> {
                 MExpr::Member { object, property, .. } => match self.package_member_callee(callee, scope) {
                     Some(member) if read_per_record && let Some(id) = self.function_called_per_record(&member, scope) => {
                         self.note_callee(&member, at_.start_of(*at), scope);
-                        self.refuse_call_per_record((&member, id), at_.span_of(*at));
+                        self.call_per_record((&member, id), at_.span_of(*at));
                     }
                     // A pure one is the host's to judge in a WHERE it judges,
                     // and any other is refused there by the purity rule. The
@@ -1847,18 +1905,50 @@ impl Checker<'_> {
         (matches!(symbol.kind, SymbolKind::Movement | SymbolKind::Plugin) && !symbol.listen_handler).then_some(id)
     }
 
-    /// Refused, naming what works: a call that needs the walk's record
-    /// cannot be bound before the walk, so it goes in the walk's block and
-    /// the list is sorted or filtered after it. The engine cannot yet run a
-    /// function's body while it reads a walk.
-    fn refuse_call_per_record(&mut self, (written, id): (&str, SymbolId), span: Span) {
+    /// A call the walk runs once per record. One that may wait is refused
+    /// here, as the walk of its body already says so; any other is typed as
+    /// a call, and judged by what it does when the check ends
+    /// (`judge_per_record_calls`).
+    fn call_per_record(&mut self, (written, id): (&str, SymbolId), span: Span) {
         let waits = match self.scopes.symbol(id).kind {
             SymbolKind::Plugin => self.plugin_function(id, written).is_some_and(|function| {
                 matches!(&function.origin, crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } if effects.suspend == Some(true))
             }),
             _ => self.movement_row(id).suspends,
         };
-        self.report(codes::CALL_NESTED, per_record_message(written, waits), span);
+        if waits {
+            self.report(codes::CALL_NESTED, per_record_message(written, &NotPerRecord::Waits), span);
+            return;
+        }
+        self.function_as_value(id);
+        if !self.per_record.taken.contains(&id) {
+            self.per_record.taken.push(id);
+        }
+        self.per_record.calls.push(PerRecordCall { written: written.to_string(), id, span });
+    }
+
+    /// Each call a walk's WHERE or ORDER BY makes, judged by what its
+    /// function may do, the functions it calls included (`rows`, as the
+    /// function list reads them): taken where it neither waits, writes,
+    /// links nor fires and all it does is known; refused, saying which,
+    /// where not. A plugin does what it declares; one that declares nothing
+    /// is not known.
+    pub(crate) fn judge_per_record_calls(&mut self, rows: &std::collections::HashMap<SymbolId, crate::story::Row>) {
+        for call in std::mem::take(&mut self.per_record.calls) {
+            let why = match self.scopes.symbol(call.id).kind {
+                SymbolKind::Plugin => match self.plugin_function(call.id, &call.written).map(|function| function.origin) {
+                    Some(crate::types::position::ClosureOrigin::Plugin { effects: Some(declared), .. }) => not_per_record(&crate::story::Row::declared(&declared)),
+                    _ => Some(NotPerRecord::Unknown(None)),
+                },
+                _ => match rows.get(&self.declared_id(call.id)) {
+                    Some(row) => not_per_record(row),
+                    None => Some(NotPerRecord::Unknown(None)),
+                },
+            };
+            if let Some(why) = why {
+                self.report(codes::CALL_NESTED, per_record_message(&call.written, &why), call.span);
+            }
+        }
     }
 
     fn is_extract_call(&self, written: &str, scope: ScopeId) -> bool {

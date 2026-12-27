@@ -85,6 +85,9 @@ pub struct Checker<'c> {
     /// Functions declared with a name, typed as the closures they are when
     /// read as values.
     pub function_values: std::collections::HashMap<crate::scope::SymbolId, crate::types::position::ClosureType>,
+    /// The calls of functions a walk's WHERE or ORDER BY makes, judged when
+    /// the check ends.
+    pub per_record: crate::families::calls::PerRecordCalls,
     /// Closures that call themselves by name without declaring what they return.
     pub selves: crate::families::closures::Selves,
     /// Whether each open body may wait, and what each named function does.
@@ -343,6 +346,7 @@ impl<'c> Checker<'c> {
             file_value: None,
             function_returns: Default::default(),
             function_values: Default::default(),
+            per_record: Default::default(),
             aliases: Default::default(),
             addresses: Default::default(),
             param_needs: Default::default(),
@@ -910,7 +914,7 @@ impl<'c> Checker<'c> {
         self.check_slot_expression(slot, scope, offered);
         self.report_block_read_back(&names, scope, slot.span);
         self.type_function_values(names.distinct_refs(), slot.span, scope);
-        let (ty, may_hold, held, diagnostics, watchable, observed) = {
+        let (ty, may_hold, held, diagnostics, watchable, observed, hop_calls) = {
             let env = self.typing_env(scope);
             let mut typing = Typing::new(&env, slot.span);
             typing.observed = self.observing();
@@ -920,10 +924,11 @@ impl<'c> Checker<'c> {
             let may_hold = typing.may_hold_type(&parsed);
             let held = slot_held_walk(held_takes, inspect_held, ty.as_ref().or(may_hold.as_ref()))
                 .and_then(|walk| typing.handle_held_by(&parsed, &walk).or_else(|| crate::types::field::handle_within(ty.as_ref(), &walk)));
-            // A plugin call nested in this slot is refused (`MOV_CALL_NESTED`, `check_slot_expression`); bound first, it is judged as a call.
-            typing.drop_plugin_calls();
-            (ty, may_hold, held, typing.diagnostics, typing.watchable_reads, typing.observed)
+            // A plugin call nested in this slot is refused (`MOV_CALL_NESTED`, `check_slot_expression`), but for one a walk's WHERE or ORDER BY makes; bound first, it is judged as a call.
+            let hop_calls = typing.take_hop_calls();
+            (ty, may_hold, held, typing.diagnostics, typing.watchable_reads, typing.observed, hop_calls)
         };
+        self.judge_plugin_calls(hop_calls, scope, slot.span);
         self.record_observed(slot.span, scope, observed);
         self.effects.note_watchable_reads(&watchable);
         let mut diagnostics = diagnostics;
@@ -1128,7 +1133,7 @@ impl<'c> Checker<'c> {
                     }
                 }
                 self.type_function_values(names.distinct_refs(), slot.span, scope);
-                let (ty, diagnostics, watchable, observed) = {
+                let (ty, diagnostics, watchable, observed, hop_calls) = {
                     let env = self.typing_env(scope);
                     let mut typing = Typing::new(&env, slot.span);
                     typing.observed = self.observing();
@@ -1136,10 +1141,11 @@ impl<'c> Checker<'c> {
                     typing.hoisted = self.nested_call_texts.borrow().clone();
             typing.hoisted = self.nested_call_texts.borrow().clone();
                     let ty = typing.infer(expr);
-                    // A plugin call nested in this slot is refused (`MOV_CALL_NESTED`, `check_slot_expression`); bound first, it is judged as a call.
-                    typing.drop_plugin_calls();
-                    (ty, typing.diagnostics, typing.watchable_reads, typing.observed)
+                    // A plugin call nested in this slot is refused (`MOV_CALL_NESTED`, `check_slot_expression`), but for one a walk's WHERE or ORDER BY makes; bound first, it is judged as a call.
+                    let hop_calls = typing.take_hop_calls();
+                    (ty, typing.diagnostics, typing.watchable_reads, typing.observed, hop_calls)
                 };
+                self.judge_plugin_calls(hop_calls, scope, slot.span);
                 self.record_observed(slot.span, scope, observed);
                 self.effects.note_watchable_reads(&watchable);
                 let mut diagnostics = diagnostics;

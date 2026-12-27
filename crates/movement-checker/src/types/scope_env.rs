@@ -57,6 +57,10 @@ pub struct ScopeEnv<'s> {
     /// Each function declared with a name read as a value
     /// (`functionAsValue`), typed before the typing that reads it.
     pub function_values: &'s std::collections::HashMap<crate::scope::SymbolId, super::position::ClosureType>,
+    /// The functions the check takes a call of in a walk's WHERE or ORDER
+    /// BY (crate::families::calls `PerRecordCalls`), typed among
+    /// `function_values`.
+    pub called_per_record: &'s [crate::scope::SymbolId],
     /// Each index read hoisted out of an expression, by the name it is bound
     /// to: its structure, and its text as written.
     pub entry_reads: &'s std::collections::HashMap<String, (EntryRead, String)>,
@@ -134,6 +138,11 @@ impl TypeEnv for ScopeEnv<'_> {
     fn declares_function(&self, name: &str) -> bool {
         let Resolution::Found(id) = self.scopes.resolve(self.scope, name) else { return false };
         self.scopes.symbol(id).kind == crate::scope::SymbolKind::Movement
+    }
+
+    fn declared_function(&self, name: &str) -> Option<super::position::ClosureType> {
+        let Resolution::Found(id) = self.scopes.resolve(self.scope, name) else { return None };
+        self.called_per_record.contains(&id).then(|| self.function_values.get(&id).cloned()).flatten()
     }
 
     fn undescribed_event(&self, name: &str) -> Option<crate::families::walks::UndescribedEvent> {

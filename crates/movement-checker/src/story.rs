@@ -649,6 +649,10 @@ pub(crate) struct Row {
     pub(crate) now: bool,
     pub(crate) suspend: bool,
     pub(crate) partial: bool,
+    /// The first call that made the row partial, by the name it is called
+    /// by, where a call did: what a message names as the call the check
+    /// cannot follow.
+    pub(crate) unfollowed: Option<String>,
 }
 
 /// How a site touches the system it is in.
@@ -701,11 +705,14 @@ impl Row {
         self.now |= other.now;
         self.suspend |= other.suspend;
         self.partial |= other.partial;
+        if self.unfollowed.is_none() {
+            self.unfollowed.clone_from(&other.unfollowed);
+        }
     }
 
     /// A plugin's declared row: its `writes` cannot say a link from a
     /// create, so each counts as a change.
-    fn declared(declared: &DeclaredEffectRow) -> Row {
+    pub(crate) fn declared(declared: &DeclaredEffectRow) -> Row {
         let mut row = Row { ai: declared.ai == Some(true), now: declared.now == Some(true), suspend: declared.suspend == Some(true), ..Row::default() };
         declared.reads.iter().flatten().for_each(|name| row.note(Touch::Read, name));
         declared.writes.iter().flatten().for_each(|name| row.note(Touch::Change, name));
@@ -1039,6 +1046,11 @@ pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording, rows_f
             }
         }
         for node in recorded.nodes.iter().filter(|n| within(&n.span)) {
+            let was_partial = row.partial;
+            let called = match &node.what {
+                What::Call { callee, .. } | What::Fire { callee, .. } => Some(callee.clone()),
+                _ => None,
+            };
             match &node.what {
                 What::Link { touches, .. } | What::Unlink { touches, .. } => row.touch(Touch::Link, &connections(std::slice::from_ref(touches))),
                 What::Delete { touches, .. } => row.touch(Touch::Change, &connections(std::slice::from_ref(touches))),
@@ -1094,6 +1106,9 @@ pub(crate) fn movement_rows(checker: &Checker<'_>, recording: &Recording, rows_f
                     CalleeRow::Unknown => row.partial = true,
                 },
                 _ => {}
+            }
+            if !was_partial && row.partial {
+                row.unfollowed = called;
             }
         }
         direct.insert(function.id, (row, calls));
