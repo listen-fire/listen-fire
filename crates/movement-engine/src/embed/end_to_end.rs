@@ -4716,3 +4716,38 @@ mod handler_resume {
         assert_eq!(world.calls.len(), before, "nothing was sent: {:?}", &world.calls[before..]);
     }
 }
+
+/// A fold whose answer is its last carried value parks holding that value
+/// alone: the members before it park as answered with nothing kept, which
+/// a resumed fold reads past, as the 0.18.2 engine does too. Woken, it
+/// reaches the answer it reaches without the park.
+#[test]
+fn a_fold_that_parks_keeps_only_its_last_carried_value_and_resumes_to_the_same_answer() {
+    let fold = |sleeps: &str| {
+        movement(
+            "",
+            &format!("  xs = [1, 2, 3, 4, 5]\n  built = reduce(xs, (acc, x) => {{\n{sleeps}    return List.compact(acc, x)\n  }}, [0])\n  total = reduce(built, (acc, x) => acc + x, 0)\n  write game-[:notes]-> {{ Title: \"${{count(built)}} ${{total}}\" }}\n"),
+        )
+    };
+    let mut straight = World::default();
+    finished(block_on(run(&mut Hosts::new().adapters(&mut straight), &input(&fold("")))));
+    assert_eq!(titles(&straight), vec!["6 15"]);
+
+    let parking = fold("    if (x == 2 || x == 4) {\n      await sleep(1h)\n    }\n");
+    let (mut world, mut parks) = (World::default(), Parks::default());
+    let mut outcome = block_on(run(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&parking))).unwrap();
+    let mut kept_at_each_park = Vec::new();
+    while matches!(outcome, Outcome::Parked(_)) {
+        // The fold's park: its members' rows written after its own state.
+        let park = parks.exports.iter().rposition(|(_, export)| export.branch_index == -1).unwrap();
+        let kept = parks.exports[park + 1..].iter().map(|(_, export)| export.exports.0.to_string().contains(r#"["kept",true]"#)).collect::<Vec<_>>();
+        kept_at_each_park.push(kept);
+        let timer = parks.timers.pop().unwrap();
+        outcome = block_on(resume(&mut Hosts::new().adapters(&mut world).store(&mut parks), &input(&parking), &timer.state, Wake::Timer)).unwrap();
+    }
+    assert!(matches!(outcome, Outcome::Finished(_)), "{outcome:?}");
+    assert_eq!(titles(&world), vec!["6 15"]);
+    // Parked at the second member: the first's list is kept. At the fourth:
+    // the third's list is kept, the two before it answered with nothing kept.
+    assert_eq!(kept_at_each_park, vec![vec![true], vec![false, false, true]]);
+}

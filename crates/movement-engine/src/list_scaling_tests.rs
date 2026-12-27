@@ -148,3 +148,30 @@ fn a_walk_with_every_read_in_flight_looks_at_each_request_a_few_times() {
         assert!(passed <= 8 * deals, "ORDER BY over {deals}: {passed}");
     }
 }
+
+/// The most members' answers one op held once its members had all run,
+/// over a run of `call` on `members` numbers.
+fn answers_held(call: &str, members: usize) -> usize {
+    crate::collection::ANSWERS_HELD.with(|held| held.set(0));
+    run(&input(&format!("{}  return count([{call}])\n", numbers(members))), 0);
+    crate::collection::ANSWERS_HELD.with(|held| held.get())
+}
+
+/// A fold whose answer is its last carried value holds that one value, not
+/// every value carried on the way: a fold building a list held each list
+/// it built.
+#[test]
+fn a_fold_whose_answer_is_its_last_carried_value_holds_only_that_value() {
+    for call in [
+        "reduce(xs, (acc, x) => List.compact(acc, x), [0])",
+        "reduce(xs, (acc, x) => acc + x)",
+        "List.indexFold(xs, (acc, x, i) => List.compact(acc, i), [])",
+        "List.reduceRight(xs, (acc, x) => List.compact(acc, x), [])",
+        "List.foldUntil(xs, (acc, x) => { return { value: List.compact(acc, x), done: false } }, [])",
+        "Number.range(0, count(xs), (acc, i) => List.compact(acc, i), [])",
+    ] {
+        for members in [200, 400] {
+            assert_eq!(answers_held(call, members), 1, "{call} over {members}");
+        }
+    }
+}

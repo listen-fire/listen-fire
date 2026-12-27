@@ -549,6 +549,17 @@ impl Run<'_> {
         // resume, the answers it kept say whether one already has.
         let op = run.op.op;
         let stopped = std::cell::Cell::new(answers.iter().flatten().flatten().any(|answer| stops_at(op, answer)));
+        let mut answers = answers;
+        // A resumed fold's members woken from their park answered past the
+        // run below, so what they carried on from is let go here.
+        if answers_only_last(op) {
+            let last = answers.iter().rposition(|answer| matches!(answer, Some(Some(_))));
+            for answer in answers.iter_mut().take(last.unwrap_or(0)) {
+                if let Some(Some(_)) = answer {
+                    *answer = Some(None);
+                }
+            }
+        }
         let answers = RefCell::new(answers);
         let parked: RefCell<Vec<usize>> = RefCell::default();
         let failure: RefCell<Option<(usize, Stop)>> = RefCell::default();
@@ -577,7 +588,8 @@ impl Run<'_> {
                 let state = self.open_flow(fork.branch(index));
                 // Read as the member starts: a fold's members run one after
                 // another, so the answer before it is already in.
-                let carried = op.carries().then(|| carried_before(op, &answers.borrow()[..index], &run.init));
+                let before = op.carries().then(|| carried_before(op, &answers.borrow()[..index], &run.init));
+                let (carried, earlier) = before.map_or((None, None), |(carried, earlier)| (Some(carried), earlier));
                 let (outcome, mut state) = self.in_flow(state, self.member(run, index, carried)).await;
                 let mut held = false;
                 match outcome {
@@ -585,7 +597,17 @@ impl Run<'_> {
                         if stops_at(op, &value) {
                             stopped.set(true);
                         }
-                        answers.borrow_mut()[index] = Some(Some(value));
+                        let mut answers = answers.borrow_mut();
+                        // The fold's answer is read from its last answer
+                        // alone, so the one before is let go: answered, with
+                        // nothing kept, as a park writes it and a resumed
+                        // fold (this engine's or 0.18.2's) reads past it.
+                        if answers_only_last(op)
+                            && let Some(earlier) = earlier
+                        {
+                            answers[earlier] = Some(None);
+                        }
+                        answers[index] = Some(Some(value));
                     }
                     Err(Stop::Parked(_)) => {
                         parked.borrow_mut().push(index);
@@ -648,6 +670,7 @@ impl Run<'_> {
             return Err(stop);
         }
         let answers = answers.into_inner();
+        answers_held(answers.iter().filter(|answer| matches!(answer, Some(Some(_)))).count());
         let parked = parked.into_inner();
         if !parked.is_empty() {
             return Err(self.park_collection_op(run, &answers, parked.len()).await);
@@ -976,6 +999,21 @@ fn answers_read(count: usize) {
 #[cfg(not(test))]
 fn answers_read(_count: usize) {}
 
+#[cfg(test)]
+thread_local! {
+    /// Test only: the most members' answers one op held when its members
+    /// had all run (list_scaling_tests).
+    pub(crate) static ANSWERS_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn answers_held(count: usize) {
+    ANSWERS_HELD.with(|held| held.set(held.get().max(count)));
+}
+
+#[cfg(not(test))]
+fn answers_held(_count: usize) {}
+
 /// `carriedBefore`: the last answer a member kept, or the start.
 fn carried(answers: &[Option<Js>], init: &Js) -> Js {
     answers.iter().rev().flatten().next().cloned().unwrap_or_else(|| init.clone())
@@ -990,15 +1028,37 @@ fn carried_by(op: CollectionOp, answers: &[Option<Js>], init: &Js) -> Js {
 
 /// What the members before one carried, read in place from the last that
 /// answered back: the members left out on the way are passed over, none
-/// copied.
-fn carried_before(op: CollectionOp, answers: &[Option<Option<Js>>], init: &Js) -> Js {
+/// copied. With it, where that member is: none before it answered, none.
+fn carried_before(op: CollectionOp, answers: &[Option<Option<Js>>], init: &Js) -> (Js, Option<usize>) {
     let mut looked = 0;
-    let last = answers.iter().rev().find_map(|answer| {
+    let last = answers.iter().enumerate().rev().find_map(|(index, answer)| {
         looked += 1;
-        answer.as_ref().and_then(Option::as_ref)
+        answer.as_ref().and_then(Option::as_ref).map(|answer| (index, answer))
     });
     answers_read(looked);
-    carried_of(op, last, init)
+    (carried_of(op, last.map(|(_, answer)| answer), init), last.map(|(index, _)| index))
+}
+
+/// Whether an op's answer is read from its last member's answer alone
+/// (`collection_answer`), so an earlier one need not be held.
+fn answers_only_last(op: CollectionOp) -> bool {
+    match op {
+        CollectionOp::Reduce | CollectionOp::IndexFold | CollectionOp::ReduceRight | CollectionOp::Range | CollectionOp::FoldUntil => true,
+        CollectionOp::Map
+        | CollectionOp::Filter
+        | CollectionOp::Groupby
+        | CollectionOp::Keyby
+        | CollectionOp::Sort
+        | CollectionOp::IndexMap
+        | CollectionOp::Map2
+        | CollectionOp::MapFold
+        | CollectionOp::Scan
+        | CollectionOp::TakeWhile
+        | CollectionOp::DropWhile
+        | CollectionOp::SplitWhile
+        | CollectionOp::Chunk
+        | CollectionOp::FlatMap => false,
+    }
 }
 
 fn carried_of(op: CollectionOp, last: Option<&Js>, init: &Js) -> Js {
