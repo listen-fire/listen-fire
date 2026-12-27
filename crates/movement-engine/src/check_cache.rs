@@ -12,6 +12,7 @@ use std::collections::BTreeMap;
 use movement_parser::catalog::snapshot::{SchemaRead, SchemaReads};
 use movement_parser::catalog::types::CatalogSnapshot;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
@@ -124,6 +125,66 @@ impl CheckReport {
 pub struct KeyBase {
     digest: Sha256,
     catalog: Json,
+    /// The catalog's members in the order its text has them; `None` for a
+    /// text that is no object, which keys as its sorted value.
+    ordered: Option<Ordered>,
+}
+
+type Members = Vec<(String, Box<RawValue>)>;
+
+/// A JSON object's members as the text wrote them, each value as its own
+/// text. `serde_json::Value` sorts its keys, and the check does not: it
+/// lists a position's fields as the catalog has them and takes the first
+/// adapter of a package, so a catalog served again with its members
+/// reordered can be answered differently.
+struct Object(Members);
+
+impl<'de> Deserialize<'de> for Object {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Reading;
+        impl<'de> serde::de::Visitor<'de> for Reading {
+            type Value = Object;
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("a JSON object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Object, A::Error> {
+                let mut members = Members::new();
+                while let Some(member) = map.next_entry::<String, Box<RawValue>>()? {
+                    members.push(member);
+                }
+                Ok(Object(members))
+            }
+        }
+        deserializer.deserialize_map(Reading)
+    }
+}
+
+struct Ordered {
+    top: Members,
+    /// Each adapter's members, by the adapter's key.
+    adapters: Vec<(String, Members)>,
+}
+
+impl Ordered {
+    fn of(raw: &str) -> Option<Ordered> {
+        let Object(top) = serde_json::from_str(raw).ok()?;
+        let adapters = match top.iter().find(|(key, _)| key == "adapters") {
+            Some((_, adapters)) => {
+                let Object(adapters) = serde_json::from_str(adapters.get()).ok()?;
+                adapters.into_iter().map(|(key, adapter)| Some((key, serde_json::from_str::<Object>(adapter.get()).ok()?.0))).collect::<Option<Vec<_>>>()?
+            }
+            None => Vec::new(),
+        };
+        Some(Ordered { top, adapters })
+    }
+
+    /// The text of `schema` among `adapter`'s schemas.
+    fn schema(&self, adapter: &str, schema: &str) -> Option<String> {
+        let (_, members) = self.adapters.iter().find(|(key, _)| key == adapter)?;
+        let (_, schemas) = members.iter().find(|(key, _)| key == "schemas")?;
+        let Object(schemas) = serde_json::from_str(schemas.get()).ok()?;
+        schemas.into_iter().find(|(key, _)| key == schema).map(|(_, text)| text.get().to_string())
+    }
 }
 
 impl KeyBase {
@@ -135,7 +196,38 @@ impl KeyBase {
         for bytes in [b"listen-fire check cache 2".as_slice(), build.as_bytes(), source.as_bytes(), pin.as_bytes()] {
             part(&mut digest, bytes);
         }
-        KeyBase { digest, catalog: canonical_catalog(catalog, checked) }
+        KeyBase { digest, catalog: canonical_catalog(catalog, checked), ordered: Ordered::of(catalog) }
+    }
+
+    /// The catalog in its text's order, with each adapter's `schemas` left
+    /// out when `without_schemas`. Its `files` and `models` are the ones the
+    /// check read (`canonical_catalog`), whatever the text held.
+    fn digest_ordered(&self, digest: &mut Sha256, ordered: &Ordered, without_schemas: bool) {
+        for (key, value) in &ordered.top {
+            match key.as_str() {
+                "files" | "models" => {}
+                "adapters" => {
+                    part(digest, key.as_bytes());
+                    for (adapter, members) in &ordered.adapters {
+                        part(digest, adapter.as_bytes());
+                        for (member, value) in members.iter().filter(|(member, _)| !(without_schemas && member == "schemas")) {
+                            part(digest, member.as_bytes());
+                            part(digest, value.get().as_bytes());
+                        }
+                    }
+                }
+                _ => {
+                    part(digest, key.as_bytes());
+                    part(digest, value.get().as_bytes());
+                }
+            }
+        }
+        for key in ["files", "models"] {
+            if let Some(value) = self.catalog.get(key) {
+                part(digest, key.as_bytes());
+                part(digest, value.to_string().as_bytes());
+            }
+        }
     }
 
     /// The key, with the descriptions the check looked up (`None`: it read
@@ -147,25 +239,29 @@ impl KeyBase {
         match systems {
             None => {
                 part(&mut digest, b"every system");
-                part(&mut digest, self.catalog.to_string().as_bytes());
+                match &self.ordered {
+                    Some(ordered) => self.digest_ordered(&mut digest, ordered, false),
+                    None => part(&mut digest, self.catalog.to_string().as_bytes()),
+                }
             }
             Some(systems) => {
                 part(&mut digest, b"systems read");
-                let mut without = self.catalog.clone();
-                for adapter in without.get_mut("adapters").and_then(Json::as_object_mut).into_iter().flat_map(|adapters| adapters.values_mut()) {
-                    if let Some(adapter) = adapter.as_object_mut() {
-                        adapter.remove("schemas");
-                    }
+                match &self.ordered {
+                    Some(ordered) => self.digest_ordered(&mut digest, ordered, true),
+                    None => part(&mut digest, self.catalog.to_string().as_bytes()),
                 }
-                part(&mut digest, without.to_string().as_bytes());
                 for read in systems {
                     for bytes in [read.adapter.as_bytes(), read.connection.as_bytes(), read.schema.as_bytes()] {
                         part(&mut digest, bytes);
                     }
-                    match self.catalog.get("adapters").and_then(|adapters| adapters.get(&read.adapter)).and_then(|adapter| adapter.get("schemas")).and_then(|schemas| schemas.get(&read.schema)) {
+                    let schema = match &self.ordered {
+                        Some(ordered) => ordered.schema(&read.adapter, &read.schema),
+                        None => None,
+                    };
+                    match schema {
                         Some(schema) => {
                             part(&mut digest, b"+");
-                            part(&mut digest, schema.to_string().as_bytes());
+                            part(&mut digest, schema.as_bytes());
                         }
                         None => part(&mut digest, b"-"),
                     }

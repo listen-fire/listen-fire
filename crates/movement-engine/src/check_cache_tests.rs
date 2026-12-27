@@ -270,6 +270,35 @@ fn a_check_that_read_every_system_keys_them_all() {
     assert!(reads.every, "work that reads every description says so");
 }
 
+/// The catalog as text, `team`'s and `other`'s fields in the orders given.
+fn catalog_text(team_fields: &str, other_fields: &str) -> String {
+    let schema = |fields: &str| format!(r#"{{"positions":{{"Company":{{"properties":{{{fields}}},"edges":{{}}}}}},"collections":{{"Companies":{{"target":"Company"}}}},"writableRoots":{{}}}}"#);
+    format!(
+        r#"{{"adapters":{{"chat":{{"constructionArgs":[{{"kind":"credential","name":"credentials","required":true}}],"schemas":{{"team":{},"other":{}}}}}}},"credentials":{{"team":{{"adapters":["chat"]}},"other":{{"adapters":["chat"]}}}},"plugins":{{}}}}"#,
+        schema(team_fields),
+        schema(other_fields)
+    )
+}
+
+/// The check lists a position's fields in the order the catalog has them
+/// ("it has: Name, Stage"), so a catalog served with a system's fields
+/// reordered is another catalog to it: the key reads the text's order.
+#[test]
+fn a_system_described_with_its_fields_in_another_order_is_another_key() {
+    let own = movement_parser::version::LANGUAGE_VERSION;
+    let key = |text: &str, systems: Option<&[crate::check_cache::SystemRead]>| {
+        let checked = movement_parser::catalog::types::CatalogSnapshot::load(text).unwrap();
+        KeyBase::new(engine_build(), ONE_SYSTEM, own, text, &checked).key(systems, &Default::default())
+    };
+    let team = [crate::check_cache::SystemRead { adapter: "chat".into(), connection: "team".into(), schema: "team".into() }];
+    let (name_first, stage_first) = (r#""Name":"text","Stage":"text""#, r#""Stage":"text","Name":"text""#);
+    let base = catalog_text(name_first, name_first);
+    assert_ne!(key(&base, Some(&team)), key(&catalog_text(stage_first, name_first), Some(&team)), "a system the check read, its fields reordered");
+    assert_ne!(key(&base, None), key(&catalog_text(name_first, stage_first), None), "a check that read every system");
+    assert_eq!(key(&base, Some(&team)), key(&catalog_text(name_first, stage_first), Some(&team)), "a system the check did not read stays out of the key, reordered or not");
+    assert_eq!(key(&base, Some(&team)), key(&base, Some(&team)));
+}
+
 /// Reads the date in a time zone, so its check asks the zone database.
 const READS_A_ZONE: &str = "function Go() {\n  today = Date.today(\"Europe/London\")\n  return 1\n}\n";
 
