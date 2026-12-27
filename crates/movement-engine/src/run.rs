@@ -571,6 +571,11 @@ pub(crate) struct Run<'a> {
     /// Where each expression slot is written, by its span (crate::nested
     /// `slot_path`): the program's, and a nested call's once it is read.
     pub(crate) slot_paths: RefCell<std::collections::BTreeMap<crate::program::DeclaringFile, crate::nested::SlotPaths>>,
+    /// Each expression text the run has parsed, and each it has lowered, by
+    /// its text: a function handed to `map` evaluates its body once per
+    /// member, and its text is parsed and lowered once per run.
+    pub(crate) parsed_texts: RefCell<std::collections::HashMap<String, Rc<movement_parser::tree::MExpr>>>,
+    pub(crate) lowered_texts: RefCell<std::collections::HashMap<String, Rc<Expression>>>,
     /// The body boundaries the running flow is inside (`boundaries`).
     pub(crate) boundaries: RefCell<Vec<crate::flow::Boundary>>,
     /// Where the running flow's next write falls in program order.
@@ -739,6 +744,8 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         library_scopes: RefCell::default(),
         call_sites: RefCell::default(),
         slot_paths: RefCell::default(),
+        parsed_texts: RefCell::default(),
+        lowered_texts: RefCell::default(),
         boundaries: RefCell::default(),
         write_order: RefCell::default(),
         held_locks: RefCell::default(),
@@ -2146,9 +2153,8 @@ impl Run<'_> {
         if let Some((staged, scratch)) = self.staged(slot, scope).await? {
             return Box::pin(self.bind_slot_binding_counting(&staged, &scratch, pages)).await;
         }
-        let expr = lowered(slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression")
-            .map_err(Stop::Thrown)?;
-        if let Expression::Property { property_type_id: name, field_only: false } | Expression::AliasRef { name } = &expr
+        let expr = self.lowered_expression(slot).map_err(Stop::Thrown)?;
+        if let Expression::Property { property_type_id: name, field_only: false } | Expression::AliasRef { name } = &*expr
             && let Some(binding) = scope.resolve(name)
             && self.aliases(&binding)
         {
@@ -2186,8 +2192,7 @@ impl Run<'_> {
     async fn bind_slot(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Result<ValueBinding, Stop> {
         // A file-level value holding a call never gets here: the checker
         // refuses it (MOV_FILE_VALUE_RUNS), so nothing stages a nested call.
-        let expr = lowered(slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression")
-            .map_err(Stop::Thrown)?;
+        let expr = self.lowered_expression(slot).map_err(Stop::Thrown)?;
         self.bind_evaluated(&expr, slot, scope).await
     }
 
@@ -2875,6 +2880,26 @@ impl Run<'_> {
             return Ok(false);
         }
         self.ask_bool(request).await
+    }
+
+    /// `parse_expression` of `text`, parsed once per run.
+    pub(crate) fn parsed(&self, text: &str) -> Result<Rc<movement_parser::tree::MExpr>, movement_parser::lexer::SyntaxError> {
+        if let Some(kept) = self.parsed_texts.borrow().get(text) {
+            return Ok(Rc::clone(kept));
+        }
+        let tree = Rc::new(movement_parser::expr::parse_expression(text)?);
+        self.parsed_texts.borrow_mut().insert(text.to_string(), Rc::clone(&tree));
+        Ok(tree)
+    }
+
+    /// `slot` as an expression (`lowered`), parsed and lowered once per run.
+    pub(crate) fn lowered_expression(&self, slot: &ExprSlot) -> Result<Rc<Expression>, Failure> {
+        if let Some(kept) = self.lowered_texts.borrow().get(&slot.raw) {
+            return Ok(Rc::clone(kept));
+        }
+        let expr = Rc::new(lowered(slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression")?);
+        self.lowered_texts.borrow_mut().insert(slot.raw.clone(), Rc::clone(&expr));
+        Ok(expr)
     }
 }
 
@@ -4767,6 +4792,8 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         library_scopes: RefCell::default(),
         call_sites: RefCell::default(),
         slot_paths: RefCell::default(),
+        parsed_texts: RefCell::default(),
+        lowered_texts: RefCell::default(),
         boundaries: RefCell::default(),
         write_order: RefCell::default(),
         held_locks: RefCell::default(),

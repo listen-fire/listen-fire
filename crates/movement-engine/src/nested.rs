@@ -340,7 +340,7 @@ impl Run<'_> {
 
     /// `staged` of `slot`, a part of `origin` starting `offset` units in.
     async fn staged_part(&self, origin: &ExprSlot, slot: &ExprSlot, offset: usize, scope: &Rc<Scope>) -> Result<Option<(ExprSlot, Rc<Scope>)>, Stop> {
-        let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return Ok(None) };
+        let Ok(tree) = self.parsed(&slot.raw) else { return Ok(None) };
         let calls = staged_calls(&tree, &|call| self.runs_as_call(call, scope));
         if calls.is_empty() {
             return Ok(None);
@@ -484,7 +484,7 @@ impl Run<'_> {
     /// run only once the ones before it held.
     pub(crate) async fn staged_condition(&self, at: &crate::run::ConditionAt<'_>, scope: &Rc<Scope>) -> Result<Option<bool>, Stop> {
         let slot = at.slot;
-        let Ok(tree) = movement_parser::expr::parse_expression(&slot.raw) else { return Ok(None) };
+        let Ok(tree) = self.parsed(&slot.raw) else { return Ok(None) };
         if staged_calls(&tree, &|call| self.runs_as_call(call, scope)).is_empty() {
             return Ok(None);
         }

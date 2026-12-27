@@ -1143,7 +1143,7 @@ impl Run<'_> {
             let evaluated = Box::pin(self.evaluate_slot(&staged, &scratch)).await?;
             return Ok(out_of(evaluated, &scratch));
         }
-        let expr = crate::run::lowered(slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression").map_err(thrown)?;
+        let expr = self.lowered_expression(slot).map_err(thrown)?;
         self.evaluate(&expr, scope, slot).await
     }
 
