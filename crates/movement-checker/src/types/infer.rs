@@ -1583,13 +1583,18 @@ impl<'a> Typing<'a> {
     // ── One node ──
 
     fn type_exact_at(&mut self, expr: &Expression, position: Option<&Position>) -> Option<Ty> {
+        let reported_before = self.diagnostics.len();
         let (ty, operands) = self.type_node(expr, position);
         // An operation reads its operands' bases: only an argument check
         // judges a brand, and nothing an operator or a function makes of a
         // value keeps one.
         let operands: Vec<Option<Ty>> = operands.iter().map(|operand| operand.as_ref().map(unbranded)).collect();
         crate::families::values::observe(self, expr, position, &operands, ty.as_ref());
-        ty
+        // An operator is typed by its symbol alone (`+` makes a number), so
+        // one refused for its operands has made no number: a refused value
+        // has no type, and a place that judges it says nothing more.
+        let refused = matches!(expr, Expression::Arithmetic { .. } | Expression::Negate { .. }) && self.diagnostics[reported_before..].iter().any(Diagnostic::is_error);
+        if refused { None } else { ty }
     }
 
     /// One node's type, and its direct operands' types in source order.
