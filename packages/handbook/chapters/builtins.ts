@@ -350,7 +350,7 @@ inbox = connect \`@lf/resend\` using mail
 crm   = connect \`@lf/attio\` using acme
 
 function \`Intake\`(m: <inbox-[:Emails]->>) {
-  roll    = Number.random(6) ?? 0
+  roll    = Number.random(6) + 1
   order   = List.shuffle(["a", "b", "c"])
   picked  = List.sample([m.Subject, m.From], 1)
   write crm-[:Companies]-> {

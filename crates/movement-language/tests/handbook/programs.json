@@ -572,6 +572,6 @@
   {
     "chapter": "builtins",
     "construct": "choosing at random from the run seed: Number.random/List.shuffle/List.sample",
-    "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  roll    = Number.random(6) ?? 0\n  order   = List.shuffle([\"a\", \"b\", \"c\"])\n  picked  = List.sample([m.Subject, m.From], 1)\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name:        \"${order[0] ?? \"\"} ${m.Subject}\"\n    `Team Size`: roll + count(picked)\n  }\n}\n"
+    "source": "\ninbox = connect `@lf/resend` using mail\ncrm   = connect `@lf/attio` using acme\n\nfunction `Intake`(m: <inbox-[:Emails]->>) {\n  roll    = Number.random(6) + 1\n  order   = List.shuffle([\"a\", \"b\", \"c\"])\n  picked  = List.sample([m.Subject, m.From], 1)\n  write crm-[:Companies]-> {\n    unique by (`Name`)\n    Name:        \"${order[0] ?? \"\"} ${m.Subject}\"\n    `Team Size`: roll + count(picked)\n  }\n}\n"
   }
 ]

@@ -674,7 +674,7 @@ Choose at random: a number, an order, or a few members of a list
 search: random randomly pick choose choice shuffle sample dice roll lottery draw raffle assign round robin math random randint seed
 
 ```body
-roll   = Number.random(6) ?? 0
+roll   = Number.random(6) + 1
 order  = List.shuffle([m.Subject, m.From])
 picked = List.sample([m.Subject, m.From], 1)
 ```
