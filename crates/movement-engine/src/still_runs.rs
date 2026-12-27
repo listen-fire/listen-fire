@@ -84,7 +84,14 @@ type Region = (FileKey, String);
 /// the walks below read.
 struct Text<'p> {
     files: BTreeMap<FileKey, (&'p Program, crate::program::File)>,
+    /// Each file's file imports, collected once: every name the check of a
+    /// wake resolves looks among them.
+    imports: BTreeMap<FileKey, Vec<FileImport>>,
 }
+
+/// A file import: the local name, the name in the library, and the
+/// library's path.
+type FileImport = (String, String, String);
 
 impl<'p> Text<'p> {
     fn new(root: &'p Program, libraries: &'p Libraries) -> Text<'p> {
@@ -97,7 +104,15 @@ impl<'p> Text<'p> {
         for (path, program) in libraries {
             files.insert(Some(path.clone()), file(program));
         }
-        Text { files }
+        let imports = files
+            .iter()
+            .map(|(key, (_, parsed))| {
+                let mut imports = Vec::new();
+                file_imports(&parsed.tree, &mut imports);
+                (key.clone(), imports)
+            })
+            .collect();
+        Text { files, imports }
     }
 
     fn statements(&self, file: &FileKey) -> &'p [Statement] {
@@ -115,12 +130,10 @@ impl<'p> Text<'p> {
 
     /// The functions `local` names in `file` through its file imports.
     fn imported(&self, file: &FileKey, local: &str, folded: bool) -> Vec<Function> {
-        let Some((_, parsed)) = self.files.get(file) else { return Vec::new() };
-        let mut imports = Vec::new();
-        file_imports(&parsed.tree, &mut imports);
+        let Some(imports) = self.imports.get(file) else { return Vec::new() };
         let matches = |written: &str| if folded { crate::js::to_lower_case(written) == crate::js::to_lower_case(local) } else { written == local };
-        let found = imports.into_iter().filter(|(written, _, _)| matches(written));
-        found.flat_map(|(_, name, path)| self.functions_named(&Some(path), &name)).collect()
+        let found = imports.iter().filter(|(written, _, _)| matches(written));
+        found.flat_map(|(_, name, path)| self.functions_named(&Some(path.clone()), name)).collect()
     }
 
     /// What a name written in `file` can call: its own function of that
@@ -156,7 +169,7 @@ impl<'p> Text<'p> {
 
 /// Every file import in a file's tree, nested ones included: the local
 /// name, the name in the library, and the library's path.
-fn file_imports(node: &Json, out: &mut Vec<(String, String, String)>) {
+fn file_imports(node: &Json, out: &mut Vec<FileImport>) {
     match node {
         Json::Object(object) => {
             if object.get("kind").and_then(Json::as_str) == Some("import") {
@@ -969,6 +982,21 @@ mod tests {
         let source = format!("{HEAD}import {{ helper }} from \"lib/tools\"\nfunction m(msg: <inbox-[:message]->>) {{\n  a = 1\n  await sleep(1h)\n  c = helper(a)\n}}\n{LISTEN}");
         let past = parked(&source, &[("lib/tools", TOOLS)]).still_runs().past;
         assert_eq!(past, vec![root(5, 3)]);
+    }
+
+    /// Every name the wake resolves is looked up among its file's imports,
+    /// collected once for the file: names a local function binds and a name
+    /// the import binds are each found as before, and a function code ahead
+    /// still reaches (here through `f3`, down to the import) is never past.
+    #[test]
+    fn many_names_and_one_import_resolve_as_written() {
+        let locals: String = (0..12).map(|i| format!("function f{i}(x: <number>) {{\n  return {}\n}}\n", if i == 0 { "helper(x)".to_string() } else { format!("f{}(x)", i - 1) })).collect();
+        let source = format!("{HEAD}import {{ helper }} from \"lib/tools\"\n{locals}function m(msg: <inbox-[:message]->>) {{\n  a = f11(1)\n  b = helper(a)\n  await sleep(1h)\n  c = f3(b)\n}}\n{LISTEN}");
+        let mut past = parked(&source, &[("lib/tools", TOOLS)]).still_runs().past;
+        past.sort();
+        let mut expected: Vec<_> = (4..12).map(|i| root(4 + 3 * i, 1)).chain([root(41, 3), root(42, 3)]).collect();
+        expected.sort();
+        assert_eq!(past, expected);
     }
 
     #[test]
