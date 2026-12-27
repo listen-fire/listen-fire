@@ -163,6 +163,25 @@ pub unsafe extern "C" fn check_answer(
     }
 }
 
+/// The entry a stretch of the request's text would hand back for its host's
+/// check cache (`crate::run::check_cache_entry`): `{freshCheck}`,
+/// `{refused: true}`, or `{error}` and 1.
+///
+/// # Safety
+/// The input range must be readable; the out slots writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn check_cache_entry(request_ptr: *const u8, request_len: u32, out_ptr_ptr: *mut usize, out_len_ptr: *mut usize) -> u32 {
+    install_panic_hook();
+    let answer = match unsafe { utf8(request_ptr, request_len, "request") } {
+        Ok(request) => crate::run::check_cache_entry(request),
+        Err(error) => json!({ "error": error }),
+    };
+    let status = if answer.get("error").is_some() { ERROR } else { OK };
+    let bytes = movement_parser::util::form::external_bytes(to_sorted_json(&answer));
+    unsafe { write_out(bytes, out_ptr_ptr, out_len_ptr) };
+    status
+}
+
 /// The checker's `check.compatible` answer (`movement_checker::abi::check_compatible_with`).
 ///
 /// # Safety

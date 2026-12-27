@@ -79,6 +79,17 @@ fn without_check_members(mut done: Json) -> Json {
 }
 
 #[test]
+fn the_entry_made_without_a_run_is_the_one_a_run_hands_back() {
+    let (_, fresh, _) = first_run();
+    let request = json!({ "source": SOURCE, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "catalog": catalog() });
+    assert_eq!(crate::run::check_cache_entry(&request.to_string()), json!({ "freshCheck": fresh }));
+    let mut refused = catalog();
+    refused["plugins"] = json!({});
+    let request = json!({ "source": SOURCE, "languageVersion": movement_parser::version::LANGUAGE_VERSION, "catalog": refused });
+    assert_eq!(crate::run::check_cache_entry(&request.to_string()), json!({ "refused": true }));
+}
+
+#[test]
 fn a_host_that_keeps_no_check_gets_no_check_members() {
     let (done, _) = drive(&input(catalog(), None));
     assert!(done.get("check").is_none() && done.get("freshCheck").is_none(), "{done}");

@@ -715,15 +715,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
     };
     let mut forgiven = Vec::new();
     let (answer, check_report) = if input.native_check {
-        let snapshot_models = match &input.snapshot_models {
-            None => None,
-            Some(Json::Null) => Some(None),
-            Some(models) => Some(Some(serde_json::from_value::<Vec<String>>(models.clone()).map_err(|_| Stop::Declined("snapshot_models_do_not_read".into()))?)),
-        };
-        let checked_against = match snapshot_models {
-            Some(models) if models != catalog.models => std::borrow::Cow::Owned(CatalogSnapshot { models, ..catalog.clone() }),
-            _ => std::borrow::Cow::Borrowed(&catalog),
-        };
+        let checked_against = checked_catalog(&catalog, &input.snapshot_models)?;
         checked_answer(input, &root.program, &checked_against, &mut forgiven)?
     } else {
         let answer = host
@@ -866,6 +858,63 @@ fn checked_answer<'i>(
         ResumeCheck::Relaxed(_) => CheckReport { made: CheckMade::StillAhead, fresh: None },
     });
     Ok((std::borrow::Cow::Owned(answer), report))
+}
+
+/// What a host asks for to fill its check cache without running anything
+/// (`check_cache_entry`, crate::abi): the parts of a stretch's input the
+/// check reads.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryRequest {
+    source: String,
+    language_version: String,
+    catalog: Box<RawValue>,
+    #[serde(default, deserialize_with = "present")]
+    snapshot_models: Option<Json>,
+}
+
+/// The entry a stretch of `request`'s text would hand back
+/// (`{freshCheck}`), made by the check that stretch makes: a host keeps it
+/// at save and hands it to the first run. `{refused: true}` for a text the
+/// check refuses (the host's own check says why), or `{error}` for a
+/// request that does not read.
+pub fn check_cache_entry(request: &str) -> Json {
+    let request: EntryRequest = match serde_json::from_str(request) {
+        Ok(request) => request,
+        Err(error) => return json!({ "error": format!("the request does not read: {error}") }),
+    };
+    if movement_parser::version::refusal(&request.language_version, movement_parser::version::LANGUAGE_VERSION).is_some() {
+        return json!({ "refused": true });
+    }
+    let Ok(root) = program::parse(&request.source) else { return json!({ "refused": true }) };
+    let Ok(catalog) = CatalogSnapshot::load(request.catalog.get()) else { return json!({ "error": "the catalog does not load" }) };
+    let checked_against = match checked_catalog(&catalog, &request.snapshot_models) {
+        Ok(checked) => checked,
+        Err(_) => return json!({ "error": "the snapshot's models do not read" }),
+    };
+    let zones = crate::check_cache::NotedZones::new(&crate::env_services::EnvZones);
+    match native_check(&root.program, &checked_against, &ResumeCheck::Whole { unsaved: Vec::new() }, &zones, &mut Vec::new()) {
+        Ok(answer) => {
+            let base = crate::check_cache::KeyBase::new(crate::check_cache::ENGINE_BUILD, &request.source, &request.language_version, request.catalog.get(), &checked_against);
+            json!({ "freshCheck": base.entry(&zones.asked(), &answer) })
+        }
+        Err(_) => json!({ "refused": true }),
+    }
+}
+
+/// The catalog a check reads: the stretch's, with the models its snapshot
+/// itself lists when the host sent them and they differ
+/// (`SegmentInput::snapshot_models`).
+fn checked_catalog<'c>(catalog: &'c CatalogSnapshot, snapshot_models: &Option<Json>) -> Result<std::borrow::Cow<'c, CatalogSnapshot>, Stop> {
+    let snapshot_models = match snapshot_models {
+        None => None,
+        Some(Json::Null) => Some(None),
+        Some(models) => Some(Some(serde_json::from_value::<Vec<String>>(models.clone()).map_err(|_| Stop::Declined("snapshot_models_do_not_read".into()))?)),
+    };
+    Ok(match snapshot_models {
+        Some(models) if models != catalog.models => std::borrow::Cow::Owned(CatalogSnapshot { models, ..catalog.clone() }),
+        _ => std::borrow::Cow::Borrowed(catalog),
+    })
 }
 
 /// How much of the text a run's check holds it to.
