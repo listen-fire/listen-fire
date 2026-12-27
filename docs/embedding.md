@@ -378,7 +378,7 @@ for (const run of await host.unfinishedRuns(tenant, 'follow-up')) {
 `host.cancel(tenant, runId)` answers what it did:
 
 - `cancelled`: the run was waiting. It now ends failed with `Cancelled by an operator`, as `listen-fire cancel` leaves a run. No `tick`, report or reply wakes it again. Its text is never read, so you can cancel a run pinned to any release.
-- `cancelRequested`: the run was in a step. It stops before its next read or write, or within `limits.cancelCheckEvery` statements, and ends the same way. A step in another process that shares your store can take up to three seconds longer to notice.
+- `cancelRequested`: the run was in a step. It stops before its next read or write, or within `limits.cancelCheckEvery` statements, and ends the same way. A step in another process that shares your store can take up to `limits.cancelReadEverySeconds` longer to notice (default three seconds).
 - `alreadyFinished` or `noSuchRun`: nothing was done.
 
 A run that the cancelled run started with `fire` is a run of its own, and keeps going.
@@ -617,6 +617,7 @@ limits: {
 - `costCapMicrodollars` is the most a run may spend on model calls and priced plugins. Once it is reached, the engine makes no further priced call: the run stops there, parked, and `tick` doesn't continue it. One call already under way can go over by its own cost. There is no cap unless you set one.
 - `maxSegmentSeconds` is how long one segment of a run, the part between two waits, may take, including the time your modules take (default 900, or `MOVEMENT_MAX_SEGMENT_SECONDS`). The host keeps this clock, since the engine reads none. Past it, the calls already under way finish, nothing more is asked, and the run fails with `MOVENG_LIMIT_WALL_CLOCK`.
 - `cancelCheckEvery` is the most statements a run makes between two checks of whether it was cancelled (default 256). It also checks before every read, write or other call that leaves the run.
+- `cancelReadEverySeconds` is how often, at most, those checks read the cancel from your store (default 3). A cancel made in another process that shares your store is noticed up to that late.
 - Your modules' own calls aren't priced. A module that pays for a service counts against the cap only if it reports the cost.
 - A model ask a module makes is missed by the cap when the module's call then fails or times out, or when the ask is made outside a step; [the models slot](contracts/models-slot.md) says which.
 

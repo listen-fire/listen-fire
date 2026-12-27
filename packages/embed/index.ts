@@ -285,6 +285,10 @@ export interface EmbeddedRunLimits extends SegmentLimits {
    *  was cancelled, a whole number from 1 (docs/contracts/host-families.md,
    *  `control.cancel`). Default: 256. */
   cancelCheckEvery?: number;
+  /** How often, at most, one of those asks reads the run's cancel stamp from
+   *  the store, in seconds: a stamp another process made is seen up to this
+   *  late. Default: 3. */
+  cancelReadEverySeconds?: number;
 }
 
 /**
@@ -664,7 +668,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       module.credentials,
       tokenSettings,
     );
-  const { cancelCheckEvery, ...limits } = options.limits ?? {};
+  const { cancelCheckEvery, cancelReadEverySeconds = STAMP_READ_EVERY_SECONDS, ...limits } = options.limits ?? {};
+  const stampReadEveryMs = cancelReadEverySeconds * 1000;
   // Every segment's, not kept on the run: a host started with another asks by its own.
   const askedEvery = cancelCheckEvery !== undefined ? { cancelCheckEvery } : {};
   // The run host's `manual` unit, unless a module of that type replaces it.
@@ -729,7 +734,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
 
   /** What one segment of a run answers when the engine asks whether it was
    *  cancelled: from memory each time, from the store at most once per
-   *  `STAMP_READ_EVERY_MS` (a stamp made in another process is seen that
+   *  `limits.cancelReadEverySeconds` (a stamp made in another process is seen that
    *  late), and once true, true. A store that keeps no stamps cancels no
    *  run, and its runs are not asked. */
   const cancelGateOf = (runId: string): EngineHost['control']['cancel'] => {
@@ -740,7 +745,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       cancelled: async () => {
         if (cancelled || stampedHere.has(runId)) return (cancelled = true);
         const at = Date.now();
-        if (at - readAt < STAMP_READ_EVERY_MS) return false;
+        if (at - readAt < stampReadEveryMs) return false;
         readAt = at;
         return (cancelled = await stampedInStore(runId));
       },
@@ -1887,9 +1892,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   };
 }
 
-/** How often a run's step reads its stamp from the store: once per three
- *  seconds, as the contract's production host debounces it. */
-const STAMP_READ_EVERY_MS = 3_000;
+/** How often a run's step reads its stamp from the store by default: once per
+ *  three seconds, as the contract's production host debounces it. */
+const STAMP_READ_EVERY_SECONDS = 3;
 
 /** A text by its content: `sha256:` and the hex of its UTF-8 bytes, as a
  *  park names the library texts it pins. */

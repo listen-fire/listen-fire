@@ -271,6 +271,33 @@ describe('the embedded host lists and cancels runs', () => {
     expect(refused.outcome).toMatchObject({ ok: false, error: expect.stringContaining('cancel_check_every_zero') });
   });
 
+  it('reads the stamp from the store at most once per cancelReadEverySeconds, three by default, and a smaller setting is honoured', async () => {
+    const pure = `xs = [${Array.from({ length: 40 }, (_, i) => i + 1).join(', ')}]
+  ys = map(xs, (a) => map(xs, (b) => a * b))
+  `;
+    const readsWith = async (limits: { cancelCheckEvery?: number; cancelReadEverySeconds?: number }) => {
+      const { store } = storeOf();
+      const read = store.runs.cancelRequested;
+      if (read === undefined) throw new Error('the memory store keeps stamps');
+      let reads = 0;
+      store.runs.cancelRequested = async (input) => {
+        reads += 1;
+        return read(input);
+      };
+      const { host } = await connected({ store, limits });
+      await host.save('acme', { name: 'pure', source: copier('Done', pure) });
+      const [outcome] = (await host.dispatch('acme', { adapterType: 'notes', arrivals: [noteArrived('n1')] })).runs;
+      expect(outcome.outcome).toMatchObject({ ok: true, parked: false });
+      return reads;
+    };
+
+    // The step is shorter than three seconds: its first ask reads the store, later ones do not.
+    const byDefault = await readsWith({ cancelCheckEvery: 8 });
+    expect(byDefault).toBeLessThan(5);
+    const everyAsk = await readsWith({ cancelCheckEvery: 8, cancelReadEverySeconds: 0 });
+    expect(everyAsk).toBeGreaterThan(100);
+  });
+
   describe('a cancel and a wake of one waiting run, started together', () => {
     /** A store whose first run lease taken while `holding` is held, taken,
      *  until `let()`: whoever takes it first wins it. */
