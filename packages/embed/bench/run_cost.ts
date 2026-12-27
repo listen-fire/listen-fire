@@ -10,7 +10,8 @@
 //  2. `map`: `map` three deep, the innermost over `--members` members (a
 //     comma list, default 24; the outer two over 24), with a one expression
 //     body, run `--repeats` times (default 5); the time per call, every call
-//     of the three levels counted.
+//     of the three levels counted; then the same on a host that can cancel
+//     a run, with how many times its cancel gate is asked per run.
 //
 //   pnpm --filter @listen-fire/embed bench [--only run|map] [--runs 20]
 //     [--repeats 5] [--members 24,48,96]
@@ -232,9 +233,19 @@ async function timed(work: () => Promise<void>): Promise<number> {
   return Number(process.hrtime.bigint() - started) / 1e6;
 }
 
-async function hostWith(name: string, source: string): Promise<EmbeddedHost> {
+/** A cancel gate that never cancels and counts how often it is asked. */
+function countingGate() {
+  const gate = { asked: 0 };
+  const cancel = {
+    cancelled: async () => (gate.asked += 1, false),
+    cancelledNow: async () => (gate.asked += 1, false),
+  };
+  return { gate, cancel };
+}
+
+async function hostWith(name: string, source: string, cancel?: ReturnType<typeof countingGate>['cancel']): Promise<EmbeddedHost> {
   const notes = notesModule([]);
-  const host = createEmbeddedHost({ modules: [notes] });
+  const host = createEmbeddedHost({ modules: [notes], ...(cancel !== undefined ? { engine: { control: { cancel } } } : {}) });
   await host.connect(TENANT, { name: 'north', module: notes, credential: { book: 'bench' } });
   const saved = await host.save(TENANT, { name, source });
   if (!('saved' in saved) || saved.saved !== true) throw new Error(`${name} did not save: ${JSON.stringify(saved)}`);
@@ -266,6 +277,19 @@ async function benchMap(members: number, repeats: number): Promise<void> {
   for (let i = 0; i < repeats; i += 1) times.push(await timed(() => runOnce(host, 'grid')));
   const run = median(times);
   console.log(`map: 24 x 24 x ${members}, ${calls} calls; median run ${run.toFixed(1)} ms; ${((run * 1000) / calls).toFixed(2)} us per call over ${repeats}`);
+
+  // The same, per call, on a host that can cancel: its gate is asked.
+  const { gate, cancel } = countingGate();
+  const cancellable = await hostWith('grid', nestedMapProgram(members), cancel);
+  await runOnce(cancellable, 'grid', 24 * 24 * members);
+  const askedPerRun = gate.asked;
+  const cancellableTimes: number[] = [];
+  for (let i = 0; i < repeats; i += 1) cancellableTimes.push(await timed(() => runOnce(cancellable, 'grid')));
+  const cancellableRun = median(cancellableTimes);
+  console.log(
+    `map, host can cancel: median run ${cancellableRun.toFixed(1)} ms; ${((cancellableRun * 1000) / calls).toFixed(2)} us per call over ${repeats}; ` +
+      `${askedPerRun} cancel questions per run, one per ${(calls / Math.max(askedPerRun, 1)).toFixed(0)} calls`,
+  );
 }
 
 function readOptions(argv: string[]) {
