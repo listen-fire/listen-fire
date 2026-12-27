@@ -796,6 +796,14 @@ impl<'a> ExpressionParser<'a> {
         }
         self.with_newlines(false, |p| {
             let condition = Box::new(p.parse_coalesce()?);
+            if p.peek_is_punct("{")? {
+                let tok = p.peek()?;
+                let message = format!(
+                    "Expected THEN after the IF condition, got {}. 'if' with braces is a statement; to choose a value write 'c ? a : b'.",
+                    p.describe(&tok)
+                );
+                return p.unexpected(&tok, message);
+            }
             p.expect_keyword("THEN", "after the IF condition")?;
             let then = Box::new(p.parse_coalesce()?);
             if p.peek()?.is_keyword("ELSE") {
@@ -1876,6 +1884,15 @@ mod tests {
         assert!(t["params"][1].get("type").is_none());
         assert_eq!(tree("(x) => x + 1")["body"]["expr"]["kind"], "binary");
         assert_eq!(tree("(x)")["kind"], "paren");
+    }
+
+    #[test]
+    fn a_braced_if_as_a_value_says_if_is_a_statement_and_a_value_is_chosen_with_a_question_mark() {
+        assert_eq!(
+            error("if (c) { 1 } else { 2 }").0,
+            "Expected THEN after the IF condition, got '{'. 'if' with braces is a statement; to choose a value write 'c ? a : b'."
+        );
+        assert_eq!(error("IF c 1 END").0, "Expected THEN after the IF condition, got '1'");
     }
 
     #[test]
