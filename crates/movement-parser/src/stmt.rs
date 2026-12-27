@@ -3173,6 +3173,7 @@ impl Parser {
     fn parse_edge_parts(&mut self) -> SResult<(String, String, String)> {
         self.skip_inline_ws();
         let from = self.read_name("the edge's source — a bound name")?;
+        self.refuse_path_or_index_end("unlink")?;
         self.skip_inline_ws();
         self.expect("-[", "to begin the edge arrow '-[:name]->'")?;
         self.expect(":", "after '-[' in the edge arrow")?;
@@ -3181,7 +3182,20 @@ impl Parser {
         self.expect("->", "to complete the edge arrow")?;
         self.skip_inline_ws();
         let to = self.read_name("the edge's target — a bound name")?;
+        self.refuse_path_or_index_end("unlink")?;
         Ok((from, edge, to))
+    }
+
+    /// `link` and `unlink` take a bound name on each side; a record reached
+    /// by a path or an index has to be bound to a name on a line of its own.
+    fn refuse_path_or_index_end(&mut self, verb: &str) -> SResult<()> {
+        if self.is('.') || self.is('[') {
+            return self.fail(format!(
+                "'{verb}' takes a plain name on each side, but found {}. Bind the record to a name on the line before, for example `dest = best.Dest`, then use `dest`.",
+                self.describe_here()
+            ));
+        }
+        Ok(())
     }
 
     /// After the `link` keyword: `from -[:edge]->`, then a bound name or a
@@ -3190,6 +3204,7 @@ impl Parser {
         self.skip_inline_ws();
         let from_start = self.pos;
         let from = self.read_name("the link's source — a bound name")?;
+        self.refuse_path_or_index_end("link")?;
         self.skip_inline_ws();
         let arrow_start = self.pos;
         self.expect("-[", "to begin the link arrow '-[:name]->'")?;
@@ -3215,6 +3230,7 @@ impl Parser {
                 );
             };
             self.pos = end;
+            self.refuse_path_or_index_end("link")?;
             self.skip_inline_ws();
             if self.is('{') {
                 // `link c -[:e]-> Companies { … }` — a type without brackets.
@@ -5810,6 +5826,22 @@ mod tests {
             error("delete `🌍` extra"),
             json!({ "message": "Unexpected 'extra' — expected the end of the statement", "loc": { "line": 1, "col": 13 } })
         );
+    }
+
+    #[test]
+    fn a_link_end_that_is_a_path_or_an_index_says_to_bind_it_to_a_name_first() {
+        let message = |source: &str| error(source)["message"].as_str().unwrap().to_string();
+        let remedy = |verb: &str, found: &str| {
+            format!(
+                "'{verb}' takes a plain name on each side, but found {found}. Bind the record to a name on the line before, for example `dest = best.Dest`, then use `dest`."
+            )
+        };
+        assert_eq!(message("link e -[:Edge]-> best.Dest"), remedy("link", "'.'"));
+        assert_eq!(message("link e -[:Edge]-> o[0]"), remedy("link", "'['"));
+        assert_eq!(message("link best.Dest -[:Edge]-> d"), remedy("link", "'.'"));
+        assert_eq!(message("link o[0] -[:Edge]-> d"), remedy("link", "'['"));
+        assert_eq!(message("unlink e -[:Edge]-> best.Dest"), remedy("unlink", "'.'"));
+        assert_eq!(message("unlink o[0] -[:Edge]-> d"), remedy("unlink", "'['"));
     }
 
     #[test]
