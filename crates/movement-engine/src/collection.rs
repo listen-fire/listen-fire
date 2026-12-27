@@ -575,7 +575,9 @@ impl Run<'_> {
             async move {
                 let index = indices[position];
                 let state = self.open_flow(fork.branch(index));
-                let snapshot = answers.borrow().clone();
+                // Only a function handed the carried value reads earlier answers.
+                let snapshot = if op.carries() { answers.borrow().clone() } else { Vec::new() };
+                answers_read(snapshot.len());
                 let (outcome, mut state) = self.in_flow(state, self.member(run, index, &snapshot)).await;
                 let mut held = false;
                 match outcome {
@@ -667,6 +669,7 @@ impl Run<'_> {
             .map(|handed| match handed {
                 Handed::Carried => {
                     let before: Vec<Option<Js>> = answers[..index].iter().map(|a| a.clone().flatten()).collect();
+                    answers_read(before.len());
                     carried_by(op, &before, &run.init)
                 }
                 // `List.map2`'s members are the pairs it prepared.
@@ -961,6 +964,21 @@ impl Run<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: the earlier members' answers each member's start read,
+    /// copied or looked through for the carried one (list_scaling_tests).
+    pub(crate) static ANSWERS_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn answers_read(count: usize) {
+    ANSWERS_READ.with(|read| read.set(read.get() + count));
+}
+
+#[cfg(not(test))]
+fn answers_read(_count: usize) {}
 
 /// `carriedBefore`: the last answer a member kept, or the start.
 fn carried(answers: &[Option<Js>], init: &Js) -> Js {

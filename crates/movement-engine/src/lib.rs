@@ -120,6 +120,8 @@ mod union_link_tests;
 mod link_ends_tests;
 #[cfg(test)]
 mod random_place_tests;
+#[cfg(test)]
+mod list_scaling_tests;
 
 use serde_json::Value as Json;
 #[cfg(test)]
