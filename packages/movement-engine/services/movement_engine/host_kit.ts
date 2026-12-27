@@ -10,14 +10,11 @@ import type { CostLine } from '../../lib/run_cost';
 import type { SegmentWriteLocks } from '../write_locks/write_locks';
 import type { MovementTraceEntry } from './run_types';
 import type { EngineHost, SegmentOpening } from './host';
-import type { CancelGate } from './run_types';
 import type { ClockAndIds } from './segment_context';
 
-/** The gate of a run nothing can cancel. */
-export const NEVER_CANCELLED: CancelGate = {
-  cancelled: async () => false,
-  cancelledNow: async () => false,
-};
+// The gate of a run nothing can cancel is the host interface's own, which
+// the engine compares a host's gate with.
+export { NEVER_CANCELLED } from './host';
 
 /** The wall clock, as a host serves `clock`. */
 export const WALL_CLOCK: EngineHost['clock'] = {

@@ -53,6 +53,13 @@ import type {
 } from '../translation_graph/engine/batched_extraction/llm_call';
 import type { CancelGate, FileTextResolution, MovementTraceEntry, ParkSink } from './run_types';
 
+/** The gate of a run nothing can cancel. Compared by identity: the engine
+ *  never asks a host whose gate it is (`cancellable: false`). */
+export const NEVER_CANCELLED: CancelGate = {
+  cancelled: async () => false,
+  cancelledNow: async () => false,
+};
+
 export {
   ADAPTER_METHODS,
   HOST_FAMILIES,
