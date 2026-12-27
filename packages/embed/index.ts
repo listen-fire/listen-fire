@@ -319,10 +319,11 @@ export interface EmbeddedRunLimits extends SegmentLimits {
 export type CatalogPurpose = 'run' | 'editing' | 'now';
 
 /** A read of a tenant's catalog: `purpose` says how old a description it
- *  asks about may be; `uses`, when given, names the connections it asks
- *  about (a run's program's), and every other stays as it is, however old. */
+ *  asks about may be (none: any age, so only a system never described is
+ *  described); `uses`, when given, names the connections it asks about (a
+ *  run's program's), and every other stays as it is, however old. */
 interface CatalogRead {
-  purpose: CatalogPurpose;
+  purpose?: CatalogPurpose;
   uses?: ReadonlySet<string>;
   /** Describe each connection it asks about again, whatever its age (a check in the background). */
   again?: boolean;
@@ -539,8 +540,10 @@ export interface EmbeddedHost {
    *  catalog is rebuilt on next use. A connect or disconnect does this itself. */
   schemaChanged(tenant: string): void;
   /** What the tenant's programs are checked and run against, each connected
-   *  system's description no older than `purpose` allows (default `run`: a
-   *  caller that names none asks its systems no more often than runs do). */
+   *  system's description no older than `purpose` allows. With no purpose,
+   *  a description of any age is used, as before 0.18.3: only a system the
+   *  host has not described since its connect or `schemaChanged` is
+   *  described. */
   catalog(tenant: string, read?: { purpose?: CatalogPurpose }): Promise<CatalogSnapshot>;
   /** Check a program against the tenant's catalog; save it if clean. A
    *  listen this host would not fire as written is refused by name: one whose
@@ -1074,7 +1077,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   const dueAgain = (key: string, name: string, read: CatalogRead): boolean => {
     const kept = described.get(key);
     if (kept === undefined || (read.again === true && asksAbout(read, name))) return true;
-    if (!asksAbout(read, name)) return false;
+    if (!asksAbout(read, name) || read.purpose === undefined) return false;
     const at = now().getTime();
     const within = describedWithinMs(read.purpose);
     if (at - kept.fetchedAtMs <= within) return false;
@@ -1159,7 +1162,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     return same ? kept.snapshot : snapshot;
   };
 
-  const catalog = (tenant: string, read: { purpose?: CatalogPurpose } = {}): Promise<CatalogSnapshot> => catalogFor(tenant, { purpose: read.purpose ?? 'run' });
+  const catalog = (tenant: string, read: { purpose?: CatalogPurpose } = {}): Promise<CatalogSnapshot> => catalogFor(tenant, read.purpose !== undefined ? { purpose: read.purpose } : {});
 
   /** The connections a run of `saved` uses, by the last check of its text
    *  this host kept: undefined (every one) when that check read every

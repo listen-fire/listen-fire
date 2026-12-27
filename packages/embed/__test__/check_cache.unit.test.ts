@@ -218,6 +218,14 @@ describe('the check cache of the embedded host', () => {
     expect(next.describes).toBe(0);
   });
 
+  it('a catalog read with no purpose asks no system again, however old its description', async () => {
+    const { host, system, later } = await setup();
+    await host.catalog('acme');
+    later(7_200);
+    const read = await counted(system, () => host.catalog('acme'));
+    expect(read.describes).toBe(0);
+  });
+
   it('a changed description misses the cache once, and a field it lost is refused as by a fresh check', async () => {
     const { host, system, later } = await setup();
     await host.save('acme', { name: 'a', source: writer('Tag') });
