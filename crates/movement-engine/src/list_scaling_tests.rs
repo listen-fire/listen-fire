@@ -172,6 +172,25 @@ fn a_list_read_off_many_records_looks_at_each_origin_a_few_times() {
     }
 }
 
+/// The keys and members a filing looked at, over a run of `call` on `members` numbers.
+fn filed_looked_at(call: &str, members: usize) -> usize {
+    crate::collection::FILED_LOOKED_AT.with(|looked| looked.set(0));
+    run(&input(&format!("  xs = List.indexMap(List.repeat(2, {members}), (x, i) => i)\n  return count(Dict.keys({call}))\n")), 0);
+    crate::collection::FILED_LOOKED_AT.with(|looked| looked.get())
+}
+
+/// Filing a member under its key looks the key up once. It looked through
+/// every key filed before it, and a group copied all its members to take one more.
+#[test]
+fn filing_a_member_looks_its_key_up_once() {
+    for call in ["List.groupBy(xs, (x) => \"${x}\")", "List.groupBy(xs, (x) => \"one\")", "List.keyBy(xs, (x) => \"${x}\")"] {
+        for members in [200, 400] {
+            let looked = filed_looked_at(call, members);
+            assert!(looked <= 2 * members, "{call} over {members}: {looked}");
+        }
+    }
+}
+
 /// The most members' answers one op held once its members had all run,
 /// over a run of `call` on `members` numbers.
 fn answers_held(call: &str, members: usize) -> usize {

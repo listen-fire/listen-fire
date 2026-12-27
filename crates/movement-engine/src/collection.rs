@@ -21,6 +21,7 @@
 //! `"error"`.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use movement_parser::ast::{self, ArmExpression, CallArg, CallStatement, CollectionOp, CollectionOpExpression, Handed, MembersExpression, MovementParam, Statement};
@@ -909,7 +910,10 @@ impl Run<'_> {
                 value(Js::array(kept), source)
             }
             CollectionOp::Groupby | CollectionOp::Keyby => {
-                let mut filed = JsObject::new();
+                // Each key's place among the filed groups: a map's own lookup
+                // looks through every key filed before it.
+                let mut places: HashMap<String, usize> = HashMap::new();
+                let mut filed: Vec<(String, Vec<Js>)> = Vec::new();
                 for (member, answer) in members.iter().zip(answers) {
                     let Some(key) = answer else { continue };
                     let Js::String(key) = key else {
@@ -923,27 +927,29 @@ impl Run<'_> {
                         };
                         return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", message)));
                     };
-                    if op == CollectionOp::Keyby {
-                        if filed.get(key.as_str()).is_some() {
+                    filed_looked_at(1);
+                    match places.get(key.as_str()) {
+                        Some(_) if op == CollectionOp::Keyby => {
                             return Err(Stop::Thrown(Failure::engine(
                                 "MOVENG_RUNTIME",
                                 format!("KEYBY says each key names one member, and '{key}' names more than one. Use GROUPBY if a key can have several."),
                             )));
                         }
-                        filed.set(key.to_string(), member.clone());
-                        continue;
-                    }
-                    let group = match filed.get(key.as_str()) {
-                        Some(Js::Array(group)) => {
-                            let mut items = group.items().clone();
-                            items.push(member.clone());
-                            items
+                        Some(&at) => filed[at].1.push(member.clone()),
+                        None => {
+                            places.insert(key.to_string(), filed.len());
+                            filed.push((key.to_string(), vec![member.clone()]));
                         }
-                        _ => vec![member.clone()],
-                    };
-                    filed.set(key.to_string(), Js::array(group));
+                    }
                 }
-                value(Js::object(filed), transformed)
+                let entries = filed
+                    .into_iter()
+                    .map(|(key, mut group)| {
+                        let filed_value = if op == CollectionOp::Keyby { group.pop().expect("a KEYBY key names one member") } else { Js::array(group) };
+                        (key, filed_value)
+                    })
+                    .collect();
+                value(Js::object(JsObject::of_distinct_keys(entries)), transformed)
             }
         }
     }
@@ -1013,6 +1019,21 @@ fn answers_held(count: usize) {
 
 #[cfg(not(test))]
 fn answers_held(_count: usize) {}
+
+#[cfg(test)]
+thread_local! {
+    /// Test only: the keys a filing looked at to find a member's group,
+    /// and the members it copied to add one (list_scaling_tests).
+    pub(crate) static FILED_LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn filed_looked_at(count: usize) {
+    FILED_LOOKED_AT.with(|looked| looked.set(looked.get() + count));
+}
+
+#[cfg(not(test))]
+fn filed_looked_at(_count: usize) {}
 
 /// `carriedBefore`: the last answer a member kept, or the start.
 fn carried(answers: &[Option<Js>], init: &Js) -> Js {

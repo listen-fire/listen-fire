@@ -106,6 +106,12 @@ impl JsObject {
         JsObject { entries: other.entries.clone() }
     }
 
+    /// A map of entries whose keys the caller already holds distinct, in
+    /// their order: setting each would look through every key set before it.
+    pub fn of_distinct_keys(entries: Vec<(String, Js)>) -> JsObject {
+        JsObject { entries }
+    }
+
     pub fn get(&self, key: &str) -> Option<&Js> {
         self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
