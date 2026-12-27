@@ -511,9 +511,7 @@ impl Checker<'_> {
                     }
                 }
                 other => {
-                    if let Some(span) = statement_span(other) {
-                        self.report_impure_condition(other.kind(), span);
-                    }
+                    self.report_impure_condition(other.kind(), other.span());
                     impure = true;
                 }
             }
@@ -575,13 +573,6 @@ fn spell_read(read: &Expression) -> Option<String> {
         }
         _ => None,
     }
-}
-
-/// Every statement carries its span under one name; the tree is the one
-/// place that says so for all of them.
-pub(crate) fn statement_span(statement: &Statement) -> Option<Span> {
-    let tree = serde_json::to_value(statement).ok()?;
-    serde_json::from_value(tree.get("span")?.clone()).ok()
 }
 
 /// What a function body may do, as far as parking goes. The rest of the

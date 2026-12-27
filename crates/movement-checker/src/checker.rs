@@ -422,7 +422,7 @@ impl<'c> Checker<'c> {
     /// (`fileStatementSpans`, `fileNames`), for the file now checked; what
     /// they were, to restore when a library's check ends.
     pub(crate) fn enter_file_facts(&mut self, statements: &[Statement]) -> (Vec<Span>, std::collections::HashSet<String>) {
-        let spans = statements.iter().filter_map(crate::families::flow::statement_span).collect();
+        let spans = statements.iter().map(Statement::span).collect();
         let mut names = std::collections::HashSet::new();
         for statement in statements {
             match statement {
