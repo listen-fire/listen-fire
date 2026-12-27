@@ -158,6 +158,29 @@ describe('a run describes again only the systems its program uses', () => {
   });
 });
 
+describe('a check in the background (`recheck`)', () => {
+  it('names a field the system lost, and the next run is refused before it starts', async () => {
+    const { host, system } = await setup();
+    expect((await host.save('acme', { name: 'a', source: writer('Tag') })).saved).toBe(true);
+    const clean = await counted(system, () => host.recheck('acme', { name: 'a' }));
+    // Described again although the description was seconds old.
+    expect(clean.describes).toBeGreaterThan(0);
+    expect(clean.result).toMatchObject({ checks: true });
+    // A check in the background starts no run.
+    expect(await host.unfinishedRuns('acme', 'a')).toEqual([]);
+    system.fields = ['Title'];
+    const lost = await host.recheck('acme', { name: 'a' });
+    expect(lost?.checks).toBe(false);
+    expect(lost?.diagnostics.some((d) => (d.severity ?? 'error') === 'error' && d.message.includes('Tag'))).toBe(true);
+    // The run is refused before it starts, as a fresh check refuses it.
+    const runs = await host.run('acme', { program: 'a' });
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.outcome.ok).toBe(false);
+    expect(JSON.stringify(runs[0]?.outcome)).toContain('Tag');
+    expect(await host.recheck('acme', { name: 'no such program' })).toBeNull();
+  });
+});
+
 describe('the check cache of the embedded host', () => {
   it('checks at save: two runs and a wake then check nothing', async () => {
     const { host, system, later, clock } = await setup();

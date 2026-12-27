@@ -399,6 +399,8 @@ An editor you build gets the customer's systems fresh on load, up to five minute
 
 A run describes again only the systems its program uses, and a delivery only those of the programs that listen for it. A customer with ten connected systems whose program reads one has that one described, once an hour at most. The host learns which systems a program uses from the check it keeps for the program. Another system described again, even with new fields, does not make that program's runs check again.
 
+To tell a customer that a saved program no longer fits their systems before it next runs, call `host.recheck(tenant, { name })` in the background: after you are told a system's schema changed, or on a timer of your own. It describes again the systems the program uses, whatever their age, checks the program, and keeps the new check for its runs. It answers `{ checks, diagnostics }`, every diagnostic of the check, or null for a program the customer has not saved. When `checks` is false, the program's next run is refused before it starts. It starts no run and changes no saved text.
+
 A run that waits is woken against the catalog it started with.
 
 ### Options
@@ -671,10 +673,10 @@ const authoring = createAuthoringHandler({
     return {
       ok: true,
       tenant: {
-        catalog: async ({ fresh }) => {
-          if (fresh) host.schemaChanged(tenant);
-          return { snapshot: await host.catalog(tenant), connections: await connectionsOf(tenant) };
-        },
+        catalog: async ({ fresh }) => ({
+          snapshot: await host.catalog(tenant, { purpose: fresh ? 'now' : 'editing' }),
+          connections: await connectionsOf(tenant),
+        }),
         programs: programStoreFor(tenant),
         runs: runsFor(tenant), // optional: without it, the four run tools are not offered
       },
@@ -687,7 +689,7 @@ http.createServer((req, res) => void authoring(req, res)).listen(3700);
 
 - **The handler** answers Streamable HTTP without sessions: each request is answered on its own. Mount it at any path, for POST, GET and DELETE.
 - **`tenant(request)`** runs first, on every request. Return that customer's functions, or a refusal with a status. A refused request sees no tools. The package only ever gets one customer's functions, so it has no way to reach another customer's.
-- **`catalog({ fresh })`** returns what `host.catalog(tenant)` returns, and the customer's connections, each `{ name, system }`, where `system` is its adapter type. `fresh: true` asks for the fields as they are now, so a field the customer just added shows.
+- **`catalog({ fresh })`** returns what `host.catalog(tenant)` returns, and the customer's connections, each `{ name, system }`, where `system` is its adapter type. `fresh: true` asks for the fields as they are now, so a field the customer just added shows: the tools ask it when the agent starts (getStarted), at every save, and when the agent asks to fetch a system again because the customer says it just changed. `fresh: false` is every other read and check, and may be up to five minutes old (`purpose: 'editing'`), so an agent checking over and over does not call the customer's systems each time.
 - **`programs`** lists, gets (by id or by name), saves and deletes. Each save carries the revision the agent read (`revisionOf`, the sha256 of the text). Refuse the save, in the same atomic step as the write, when the stored text's revision differs, and return the stored program. A save also carries the plan of each listen in the text (`listens`), so you can route arrivals without checking it again.
 - **`runs`** starts a run of a program on text or files, with a request id so a retry returns the first run. It reads a run's status, lists a program's runs, and reads a run's trace. On the embedded host, `host.run(tenant, { program, text })` starts one.
 - **Also optional:** your own checker (the default is this release's), a deeper describe from live module calls (the default answers from the catalog), handbook chapters for your own systems, tools of your own, and one paragraph of instructions for the agent.

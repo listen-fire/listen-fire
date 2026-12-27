@@ -176,6 +176,21 @@ export class KeptChecks {
     return this.#kept.get(checkKeyOf(input)) ?? undefined;
   }
 
+  /** `input` checked afresh by the engine, whatever is kept, as a check in
+   *  the background makes it: a pass replaces the kept answer; a refusal
+   *  keeps nothing, so the next run of the text checks and is refused as a
+   *  fresh check refuses it. Every diagnostic of the check. Throws for a
+   *  pin or a parse it refuses, as `parsePinned`. */
+  checkAgain(input: CheckInput): { checks: boolean; diagnostics: Diagnostic[] } {
+    const entry = checkCacheEntryOf(input);
+    if (entry === undefined) {
+      this.#kept.delete(checkKeyOf(input));
+      return { checks: false, diagnostics: checkSourceInRust(input.source, input.catalog, { languageVersion: input.languageVersion ?? LANGUAGE_VERSION }) };
+    }
+    this.keep(input, entry);
+    return { checks: true, diagnostics: checkAnswerOf(entry.answer).diagnostics };
+  }
+
   /** Keep `entry` as the answer of `input`'s check (one read back from a
    *  store, or a check made again in the background). */
   keep(input: CheckInput, entry: CheckCacheEntry): void {

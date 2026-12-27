@@ -76,6 +76,7 @@ import {
   resumeMovement,
   runMovement,
   settleRaceFrame,
+  type CheckAnswer,
   type CheckCacheSlot,
   type MovementRunResult,
   type MovementWriteRecord,
@@ -318,6 +319,8 @@ export type CatalogPurpose = 'run' | 'editing' | 'now';
 interface CatalogRead {
   purpose: CatalogPurpose;
   uses?: ReadonlySet<string>;
+  /** Describe each connection it asks about again, whatever its age (a check in the background). */
+  again?: boolean;
 }
 
 type CheckCacheEntry = NonNullable<CheckCacheSlot['kept']>;
@@ -412,6 +415,13 @@ export interface TokenDeclaration {
 
 /** What a save answers: saved, or the checker's reasons why not. */
 export type SaveAnswer = { saved: true; listens: number } | { saved: false; problems: string[] };
+
+/** A saved program checked again (`recheck`): whether it still checks, and
+ *  every diagnostic of the check, warnings included. */
+export interface RecheckAnswer {
+  checks: boolean;
+  diagnostics: CheckAnswer['diagnostics'];
+}
 
 /** What one segment of a run came to. `parked`: it waits, and a later `tick`
  *  (or nothing, for a limit pause) steps it on. */
@@ -531,6 +541,14 @@ export interface EmbeddedHost {
    *  listen this host would not fire as written is refused by name: one whose
    *  earlier hop only listen-fire lists. */
   save(tenant: string, program: { name: string; source: string }): Promise<SaveAnswer>;
+  /** Check a saved program again, for a host to call in the background
+   *  (after it is told a system's schema changed, or on a timer of its own):
+   *  the systems the program uses are described again, whatever their age,
+   *  the program is checked, and the kept check is replaced. Every
+   *  diagnostic of the check; `checks: false` when it no longer checks, and
+   *  its next run is then refused before it starts. Starts no run and
+   *  changes no saved text. Null for a program the tenant has not saved. */
+  recheck(tenant: string, program: { name: string }): Promise<RecheckAnswer | null>;
   /** One delivery, kept in one write as listen-fire keeps it: its arrivals
    *  logged for the runs awaiting them, and the waits opened for each run it
    *  starts from the mark before them, so any other arrival of the delivery
@@ -1044,7 +1062,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const { module, instance } = await load(tenant, connection);
     const key = connectionKey(tenant, connection.name);
     const kept = described.get(key);
-    if (kept !== undefined && (!asksAbout(read, connection.name) || now().getTime() - kept.fetchedAtMs <= describedWithinMs(read.purpose))) return { module, schema: kept.schema };
+    const asked = asksAbout(read, connection.name);
+    if (kept !== undefined && (!asked || (read.again !== true && now().getTime() - kept.fetchedAtMs <= describedWithinMs(read.purpose)))) return { module, schema: kept.schema };
     try {
       const { schema } = await introspectAdapter(instance.adapter, module.manifest);
       described.set(key, { tenant, name: connection.name, schema, fetchedAtMs: now().getTime() });
@@ -1089,7 +1108,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     const kept = catalogs.get(tenant);
     const young = (): boolean =>
       [...described.values()].every((one) => one.tenant !== tenant || !asksAbout(read, one.name) || now().getTime() - one.fetchedAtMs <= describedWithinMs(read.purpose));
-    if (kept !== undefined && kept.builtFrom === describedVersion && young()) return kept.snapshot;
+    if (kept !== undefined && kept.builtFrom === describedVersion && read.again !== true && young()) return kept.snapshot;
     const snapshot = await buildCatalog(tenant, read);
     const text = JSON.stringify(snapshot);
     const same = kept !== undefined && kept.text === text;
@@ -2002,6 +2021,18 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       await store.programs.put(tenant, saved);
       noteUses(tenant, saved, keptChecks.entryOf({ source, catalog: snapshot, languageVersion: ENGINE_VERSION }));
       return { saved: true, listens: listens.length };
+    },
+
+    async recheck(tenant, { name }) {
+      const saved = (await store.programs.list(tenant)).find((p) => p.name === name);
+      if (saved === undefined) return null;
+      const uses = await usesOf(tenant, saved);
+      const snapshot = await catalogFor(tenant, { purpose: 'now', again: true, ...(uses !== undefined ? { uses } : {}) });
+      const input = { source: saved.source, catalog: snapshot, languageVersion: saved.languageVersion };
+      const answer = keptChecks.checkAgain(input);
+      const entry = keptChecks.entryOf(input);
+      if (entry !== undefined) noteUses(tenant, saved, entry);
+      return answer;
     },
 
     async dispatch(tenant, delivery) {
