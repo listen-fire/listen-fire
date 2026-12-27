@@ -354,6 +354,35 @@ Call `host.tick(now?)` from a scheduler. It:
 
 If several processes share one store, call `tick` only in the process that calls `dispatch`. A `tick` in another process could forget an arrival that a run in this one was about to wait for.
 
+### Listing and cancelling runs
+
+A run keeps the text it started on. When a customer saves a program again, its waiting runs carry on with the old text. `save` leaves them alone. To stop them, list them and cancel each one:
+
+```ts
+await host.save(tenant, { name: 'follow-up', source: newSource });
+for (const run of await host.unfinishedRuns(tenant, 'follow-up')) {
+  if (run.sourceHash !== sourceHashOf(newSource)) await host.cancel(tenant, run.runId);
+}
+```
+
+`sourceHashOf` is yours: `sha256:` and the hex of the text's UTF-8 bytes.
+
+`host.unfinishedRuns(tenant, program)` lists the program's runs that are waiting or in a step now. It reads your store only. Each entry has:
+
+- `runId`, `program` and `movement`, the function the listen fired;
+- `state`: `waiting` or `running`;
+- `languageVersion`, the release the run is pinned to, and `sourceHash`, the hash of the text it runs;
+- `startedAt`, when it fired;
+- `waitsFor`: each place it waits, with its `reason` (`timer` with its `wakeAt`, `await` for a record to arrive, or `limit` for the cost cap).
+
+`host.cancel(tenant, runId)` answers what it did:
+
+- `cancelled`: the run was waiting. It now ends failed with `Cancelled by an operator`, as `listen-fire cancel` leaves a run. No `tick`, report or reply wakes it again. Its text is never read, so you can cancel a run pinned to any release.
+- `cancelRequested`: the run was in a step. It stops before its next read or write, or within `limits.cancelCheckEvery` statements, and ends the same way. A step in another process that shares your store can take up to three seconds longer to notice.
+- `alreadyFinished` or `noSuchRun`: nothing was done.
+
+A run that the cancelled run started with `fire` is a run of its own, and keeps going.
+
 ### The catalog
 
 A customer's programs are checked and run against their catalog: the record types and fields of the modules they connected. The host builds it by asking each connected module for its record types and describing each one, and keeps it until the customer's connections change. When a customer's fields change some other way, such as a field added in your product, call `host.schemaChanged(tenant)`. `host.catalog(tenant)` returns it.
@@ -549,6 +578,14 @@ The embedded host's `store.runHost` also needs:
 
 The store also keeps library texts, each once under its hash, and reads them back by it (`sources`).
 
+`unfinishedRuns` and `cancel` need three more methods on `store.runs`. A store without them makes those two fail, naming the method; every other entry works as before.
+
+- `list({ tenant, program })`: every run kept of that program.
+- `requestCancel({ runId })`: mark the run as one to cancel. The mark is never removed.
+- `cancelRequested({ runId })`: whether the run is marked. A step asks this, so keep it cheap.
+
+A cancel and a wake of the same waiting run can't both win: both take the run's lease in `runHost` first, and the one that gets it decides.
+
 A run that waits for a new record on a module's listenable edge needs the store's waits: an arrival log, and a wait for each run and record, as `listen-fire`'s run host keeps them ([`park.waits`](contracts/host-families.md)). A store without them fails such a run where the awaited record enters it, not at the `await`.
 
 ### Keys
@@ -579,6 +616,7 @@ limits: {
 - `maxSteps` counts the statements and expressions a run evaluates, which bounds its CPU. `maxTextBytes` is one text's size, `maxCollectionItems` one list's or map's size, and `maxResultBytes` the size of the result. Past one, the run fails with `MOVENG_LIMIT_STEPS`, `MOVENG_LIMIT_TEXT_SIZE`, `MOVENG_LIMIT_COLLECTION_SIZE` or `MOVENG_LIMIT_RESULT_SIZE`, and nothing in the program can catch it. A limit you leave out is the engine's default, which is generous.
 - `costCapMicrodollars` is the most a run may spend on model calls and priced plugins. Once it is reached, the engine makes no further priced call: the run stops there, parked, and `tick` doesn't continue it. One call already under way can go over by its own cost. There is no cap unless you set one.
 - `maxSegmentSeconds` is how long one segment of a run, the part between two waits, may take, including the time your modules take (default 900, or `MOVEMENT_MAX_SEGMENT_SECONDS`). The host keeps this clock, since the engine reads none. Past it, the calls already under way finish, nothing more is asked, and the run fails with `MOVENG_LIMIT_WALL_CLOCK`.
+- `cancelCheckEvery` is the most statements a run makes between two checks of whether it was cancelled (default 256). It also checks before every read, write or other call that leaves the run.
 - Your modules' own calls aren't priced. A module that pays for a service counts against the cap only if it reports the cost.
 - A model ask a module makes is missed by the cap when the module's call then fails or times out, or when the ask is made outside a step; [the models slot](contracts/models-slot.md) says which.
 
