@@ -297,6 +297,9 @@ impl Checker<'_> {
                         self.report_call_returns_nothing(&call.callee, call.span);
                         return self.noting_handed(Handed::default);
                     }
+                    if self.refuse_call_that_may_return_nothing(&call.callee, scope, call.span) {
+                        return self.noting_handed(Handed::default);
+                    }
                     let handed = Handed {
                         record: crate::binding_types::held_record_of(value.plane.pos.as_deref(), value.plane.field.as_ref()),
                         value: value.plane.field.clone(),

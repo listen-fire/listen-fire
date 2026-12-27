@@ -73,6 +73,10 @@ pub struct Checker<'c> {
     /// Whether each function a call can vouch for hands a value back, by its
     /// symbol: a movement's body, or a closure bound to a name.
     pub function_returns: std::collections::HashMap<crate::scope::SymbolId, bool>,
+    /// Of those that hand a value back, each that can also end without one,
+    /// and where: its call's value is refused as a call to one that returns
+    /// nothing is, since the run has no value to bind on that path.
+    pub function_ends_without_value: std::collections::HashMap<crate::scope::SymbolId, crate::families::closures::EndsWithoutValue>,
     /// `type Score = <number | null>`: what each alias names and the scope
     /// it is read in, typed where it is used (an alias may name a record of
     /// a connection bound after it).
@@ -345,6 +349,7 @@ impl<'c> Checker<'c> {
             return_stack: Vec::new(),
             file_value: None,
             function_returns: Default::default(),
+            function_ends_without_value: Default::default(),
             function_values: Default::default(),
             per_record: Default::default(),
             aliases: Default::default(),

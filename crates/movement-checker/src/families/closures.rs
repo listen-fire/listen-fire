@@ -47,6 +47,29 @@ pub fn body_returns(statements: &[Statement]) -> bool {
     })
 }
 
+/// Where a function that returns a value on some path can end without one.
+#[derive(Debug, Clone, Copy)]
+pub enum EndsWithoutValue {
+    /// An `if` holding a `return` that has a path past it.
+    Branch(Span),
+    /// The body's end, reached past every `return` some other way (a write's
+    /// refusal handler that returns).
+    End(Span),
+}
+
+/// `None` where the body never returns (its call returns nothing) or where
+/// every path through it returns or fails.
+pub fn ends_without_value(statements: &[Statement], body_end: Span) -> Option<EndsWithoutValue> {
+    if !body_returns(statements) || crate::checker::terminates(statements) {
+        return None;
+    }
+    let branch = statements.iter().find_map(|statement| match statement {
+        Statement::If(_) if body_returns(std::slice::from_ref(statement)) && !crate::checker::leaves(statement, true) => Some(statement.span()),
+        _ => None,
+    });
+    Some(branch.map_or(EndsWithoutValue::End(body_end), EndsWithoutValue::Branch))
+}
+
 fn handler_returns(write: &movement_parser::ast::WriteExpression) -> bool {
     write.refused.as_ref().is_some_and(|handler| body_returns(&handler.body))
 }
@@ -305,7 +328,18 @@ impl Checker<'_> {
         if let Some(id) = self.scopes.scope(scope).symbols.get(name).copied() {
             let returns = closure.return_type.is_some() || (body_returns(&closure.body) && !self.concise_body_returns_nothing(closure, scope));
             self.function_returns.insert(id, returns);
+            self.note_ends_without_value(id, &closure.body, closure.span);
         }
+    }
+
+    /// Where the function `id` can end without the value it returns
+    /// elsewhere, if it can.
+    pub fn note_ends_without_value(&mut self, id: SymbolId, body: &[Statement], span: Span) {
+        let body_end = Span { start: span.end, end: span.end };
+        match ends_without_value(body, body_end) {
+            Some(ends) => self.function_ends_without_value.insert(id, ends),
+            None => self.function_ends_without_value.remove(&id),
+        };
     }
 
     /// `(k) => g(k)` where `g` returns nothing returns nothing, as

@@ -1319,6 +1319,8 @@ impl Checker<'_> {
                     self.report_plugin_hands_back_nothing(&call.callee, span);
                 } else if self.callee_returns(&call.callee, scope) == Some(false) {
                     self.report_call_returns_nothing(&call.callee, span);
+                } else {
+                    self.refuse_call_that_may_return_nothing(&call.callee, scope, span);
                 }
                 return crate::checker::Bound { returned: Some(returned), ..Default::default() };
             }
@@ -2441,6 +2443,7 @@ impl Checker<'_> {
             self.register_movement(id, movement, scope);
             let returns = movement.return_type.is_some() || crate::families::closures::body_returns(&movement.body);
             self.function_returns.insert(id, returns);
+            self.note_ends_without_value(id, &movement.body, movement.span);
         }
     }
 
@@ -2876,6 +2879,23 @@ impl Checker<'_> {
             return None;
         }
         self.function_returns.get(&id).copied()
+    }
+
+    /// A call whose value is bound or used, where its callee returns nothing
+    /// on some path: refused, the place named. Whether it was.
+    pub fn refuse_call_that_may_return_nothing(&mut self, callee: &str, scope: ScopeId, span: Span) -> bool {
+        let Resolution::Found(id) = self.scopes.resolve(scope, &callee.to_string()) else { return false };
+        let Some(ends) = self.function_ends_without_value.get(&id).copied() else { return false };
+        let place = match ends {
+            crate::families::closures::EndsWithoutValue::Branch(at) => format!("the 'if' on line {} has a path with no 'return'", at.start.line),
+            crate::families::closures::EndsWithoutValue::End(at) => format!("its body can reach its end on line {} with no 'return'", at.start.line),
+        };
+        self.report(
+            codes::CALL_RETURNS_NOTHING,
+            format!("'{callee}' can end without returning a value ({place}), so on that path there is no value to bind. Return a value on that path too, or call '{callee}' as a statement."),
+            span,
+        );
+        true
     }
 
     /// `pluginWithoutOutput`: a plugin whose manifest declares no output runs
