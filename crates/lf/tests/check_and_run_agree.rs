@@ -199,6 +199,55 @@ impl Drop for Project {
     }
 }
 
+/// Each file's error codes, with their lines, as `check --json` lists them.
+fn errors_by_file(checked: &Value) -> std::collections::BTreeMap<String, Vec<(String, u64)>> {
+    let mut by_file = std::collections::BTreeMap::<String, Vec<(String, u64)>>::new();
+    for diagnostic in checked["diagnostics"].as_array().into_iter().flatten().filter(|d| d["severity"] == "error") {
+        let file = std::path::Path::new(diagnostic["file"].as_str().unwrap_or("")).file_stem().unwrap().to_string_lossy().to_string();
+        by_file.entry(file).or_default().push((diagnostic["code"].as_str().unwrap_or("").to_string(), diagnostic["span"]["line"].as_u64().unwrap_or(0)));
+    }
+    by_file
+}
+
+/// A file of `functions` and the function `name`, fired by hand, whose body
+/// is `body`.
+fn program(name: &str, functions: &str, body: &str) -> String {
+    format!("import {{ crm }} from adapters\n\nc = connect crm\n\n{functions}\nfunction {name}(run: <manual-[:Invocations]->>) {{\n{body}}}\n\nlisten to manual-[:Invocations]-> fire {name}\n")
+}
+
+#[test]
+fn a_call_whose_function_can_end_without_a_value_is_refused_where_its_value_is_bound_or_used() {
+    let if_no_else = "function pick(n: <number>) {\n  if (n > 1) {\n    o = first(c-[x:Owners ORDER BY x.Name]->)\n    if (o != null) {\n      return o.Name\n    }\n  }\n}\n";
+    let else_if_no_else = "function pick(n: <number>) {\n  if (n > 1) {\n    return \"big\"\n  } else if (n > 0) {\n    return \"small\"\n  }\n}\n";
+    let both = "function pick(n: <number>) {\n  if (n > 1) {\n    return \"big\"\n  } else {\n    return \"small\"\n  }\n}\n";
+    let fails_after = "function pick(n: <number>) {\n  if (n > 1) {\n    return \"big\"\n  }\n  fail(\"small\")\n}\n";
+    let in_a_block = "function pick(n: <number>) {\n  c-[d:Deals]-> {\n    return d.Name\n  }\n}\n";
+    // (file, its source, the error codes `check` gives it with their lines)
+    let refused = "MOV_CALL_RETURNS_NOTHING".to_string();
+    let files: Vec<(&str, String, Vec<(String, u64)>)> = vec![
+        ("ifNoElse", program("ifNoElse", if_no_else, "  result = pick(0)\n  return result\n"), vec![(refused.clone(), 15)]),
+        ("elseIfNoElse", program("elseIfNoElse", else_if_no_else, "  return pick(0)\n"), vec![(refused.clone(), 14)]),
+        ("usedInCall", program("usedInCall", else_if_no_else, "  return Text.length(pick(0))\n"), vec![(refused.clone(), 14)]),
+        ("closure", program("closure", "", "  pick = (n: <number>) => {\n    if (n > 1) {\n      return \"big\"\n    }\n  }\n  result = pick(0)\n  return result\n"), vec![(refused.clone(), 12)]),
+        ("inABlock", program("inABlock", in_a_block, "  result = pick(0)\n  return result\n"), vec![(refused, 12)]),
+        ("bothReturn", program("bothReturn", both, "  result = pick(0)\n  return result\n"), vec![]),
+        ("failsAfter", program("failsAfter", fails_after, "  result = pick(2)\n  return result\n"), vec![]),
+        ("asStatement", program("asStatement", if_no_else, "  pick(0)\n  return \"ran\"\n"), vec![]),
+    ];
+    let project = Project::new("ends-without-value", serve(Crm::default()), &[]);
+    for (name, source, _) in &files {
+        std::fs::write(project.0.join(format!("movements/{name}.mvt")), source).unwrap();
+    }
+    let json = project.json(&["check"]);
+    let said: Vec<&str> = json["diagnostics"].as_array().unwrap().iter().filter(|d| d["file"].as_str().unwrap_or("").ends_with("ifNoElse.mvt")).filter_map(|d| d["message"].as_str()).collect();
+    assert!(said.iter().any(|message| message.starts_with("'pick' can end without returning a value (the 'if' on line 6 has a path with no 'return')")), "{said:?}");
+    let checked = errors_by_file(&json);
+    let expected: std::collections::BTreeMap<String, Vec<(String, u64)>> =
+        files.iter().filter(|(_, _, errors)| !errors.is_empty()).map(|(name, _, errors)| (name.to_string(), errors.clone())).collect();
+    assert_eq!(checked, expected);
+    project.each_returns(&[("bothReturn", json!("small")), ("failsAfter", json!("big")), ("asStatement", json!("ran"))]);
+}
+
 /// Per deal, a block over the deal's owners whose WHERE keeps `kept`; per
 /// owner, its value.
 fn owners_per_deal(kept: &str) -> String {
