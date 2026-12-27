@@ -47,6 +47,13 @@ pub fn body_returns(statements: &[Statement]) -> bool {
     })
 }
 
+/// Whether a body that hands a value back on some path can also reach its
+/// end: its call then answers absent there, as `c ? a : null` would. The
+/// engine binds that absence by this same test.
+pub fn ends_past_a_return(statements: &[Statement]) -> bool {
+    body_returns(statements) && !crate::checker::terminates(statements)
+}
+
 fn handler_returns(write: &movement_parser::ast::WriteExpression) -> bool {
     write.refused.as_ref().is_some_and(|handler| body_returns(&handler.body))
 }

@@ -130,9 +130,10 @@ impl Run<'_> {
             self.call_stack.borrow_mut().pop();
             let returned = match ran {
                 Ok(Flow::Returned) => callee.resolve_own(crate::run::RETURN_SLOT),
+                Ok(Flow::FellThrough) => fell_through(&declaration.body),
                 // Find-on-missing inside a callee ends the callee's scope;
                 // the caller goes on after the call.
-                Ok(Flow::FellThrough) | Err(Stop::EndedQuietly) => None,
+                Err(Stop::EndedQuietly) => None,
                 Err(other) => return Err(other),
             };
             self.trace_return(&name, &address, returned.as_ref());
@@ -235,9 +236,10 @@ impl Run<'_> {
             let ran = self.within_call(event, &name, &args, self.within_named_call(Some(&name), self.invoke_closure_bound(closure, bound, entries, &address))).await;
             let returned = match ran {
                 Ok((Flow::Returned, child)) => child.resolve_own(crate::run::RETURN_SLOT),
+                Ok((Flow::FellThrough, _)) => fell_through(&closure.code.ast.body),
                 // Find-on-missing inside the closure ends the closure's
                 // scope, as it ends a called movement's.
-                Ok((Flow::FellThrough, _)) | Err(Stop::EndedQuietly) => None,
+                Err(Stop::EndedQuietly) => None,
                 Err(other) => return Err(other),
             };
             self.trace_return(&name, &address, returned.as_ref());
@@ -579,7 +581,8 @@ impl Run<'_> {
         self.call_stack.borrow_mut().pop();
         let returned = match ran {
             Ok(Flow::Returned) => callee.resolve_own(crate::run::RETURN_SLOT),
-            Ok(Flow::FellThrough) | Err(Stop::EndedQuietly) => None,
+            Ok(Flow::FellThrough) => fell_through(&declaration.body),
+            Err(Stop::EndedQuietly) => None,
             Err(other) => return Err(other),
         };
         self.trace_return(written, &address, returned.as_ref());
@@ -629,6 +632,15 @@ impl Run<'_> {
             Some(other) => self.bare(written, other, true).map(|read| read.value).map_err(Stop::Thrown),
         }
     }
+}
+
+/// What a call hands back when its function reached the end of its body:
+/// absent where a `return` elsewhere in the body hands a value back, as the
+/// checker types that end; nothing where none does (its call's value is
+/// refused, `MOV_CALL_RETURNS_NOTHING`), or where the one `return` is a
+/// concise body's call that returned nothing.
+fn fell_through(body: &[Statement]) -> Option<Binding> {
+    movement_checker::families::closures::ends_past_a_return(body).then(|| crate::record::bind_value(Js::Null, None, false))
 }
 
 /// What a call a walk's WHERE or ORDER BY made hands the walk.
