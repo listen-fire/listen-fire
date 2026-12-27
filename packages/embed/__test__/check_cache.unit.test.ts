@@ -1,0 +1,220 @@
+// The embedded host checks a program when it is saved and keeps the
+// engine's answer as a cache: its runs and wakes are handed it and check
+// nothing while it matches. Each connected system's description has an age
+// limit that depends on what asks (a run, editing, now), on a fake clock,
+// against a fake system whose description changes.
+
+import type { Adapter } from 'movement-engine/public/adapter';
+import { rustRunStats } from 'movement-engine/public/movement-engine';
+import { BASE_RUNTIME_CAPABILITIES } from 'engine-contracts';
+import { defineModule, type AdapterModuleMethods, type ModuleContext } from 'module-kit';
+
+import { createEmbeddedHost, type EmbeddedHost } from '..';
+
+/** A notes system: `Note` with the fields `fields` holds now; each
+ *  description of it counted, and failing while `down` says so. */
+function notesSystem() {
+  const system = { fields: ['Title', 'Tag'], describes: 0, down: false };
+  const create = (_ctx: ModuleContext): AdapterModuleMethods => {
+    const adapter: Adapter = {
+      adapterType: 'notes',
+      supportedTriggers: ['webhook'],
+      runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
+      // A description starts here; a write asks `describe` too, as it runs.
+      listEntryPoints: async () => {
+        system.describes += 1;
+        if (system.down) throw new Error('the notes service is down');
+        return [{ typeId: 'Note', displayName: 'Note', readable: true, writable: true }];
+      },
+      describe: async (typeId) => {
+        return typeId === 'Note'
+          ? {
+              typeId,
+              displayName: 'Note',
+              fields: system.fields.map((name) => ({ fieldId: name, displayName: name, kind: 'string' as const, writable: true, required: false })),
+              references: [],
+            }
+          : null;
+      },
+      resolveEntity: async () => ({ candidates: [] }),
+      getFieldValue: async () => null,
+      getRelated: async () => [],
+      createRecord: async ({ recordType, fields }) => ({ adapterType: 'notes', externalId: 'n1', recordType, data: { ...fields } }),
+      updateRecord: async () => {
+        throw new Error('not used');
+      },
+      deleteRecord: async () => {
+        throw new Error('not used');
+      },
+    };
+    return adapter;
+  };
+  const module = defineModule({
+    kind: 'adapter',
+    name: '@test/notes',
+    manifest: {
+      adapterType: 'notes',
+      displayName: 'Notes',
+      description: 'A notes service.',
+      supportedTriggers: ['webhook'],
+      methods: ['listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated', 'createRecord'],
+      declaredCredentials: ['notes'],
+      introspectedSchema: true,
+    },
+    credentials: [{ name: 'notes', kind: 'static', fields: [{ name: 'book' }] }],
+    create,
+  });
+  return { system, module };
+}
+
+/** Writes a note with the field `field`, after waiting `wait` if given. */
+function writer(field: string, wait = ''): string {
+  return `import { notes } from adapters
+import { north } from credentials
+
+book = connect notes using north
+
+function tag(run: <manual-[:Invocations]->>) {
+  ${wait}write book-[:Note]-> { Title: "tagged", ${field}: "x" }
+}
+
+listen to manual-[:Invocations]-> fire tag
+`;
+}
+
+async function setup() {
+  const clock = { now: new Date('2026-12-27T10:00:00.000Z') };
+  const { system, module } = notesSystem();
+  const host = createEmbeddedHost({ modules: [module], now: () => clock.now });
+  await host.connect('acme', { name: 'north', module, credential: { book: 'north' } });
+  const later = (seconds: number) => {
+    clock.now = new Date(clock.now.getTime() + seconds * 1000);
+  };
+  return { host, system, later, clock };
+}
+
+/** What `act` cost: describes asked, and how the engine came by each check. */
+async function counted<T>(system: { describes: number }, act: () => Promise<T>) {
+  const before = { describes: system.describes, ...rustRunStats.engineChecks, kept: rustRunStats.keptChecks };
+  const result = await act();
+  const checks = rustRunStats.engineChecks;
+  return {
+    result,
+    describes: system.describes - before.describes,
+    cached: checks.cached - before.cached,
+    checked: checks.whole - before.whole + (checks.stillAhead - before.stillAhead),
+    keptBefore: rustRunStats.keptChecks - before.kept,
+  };
+}
+
+async function runOk(host: EmbeddedHost, program: string): Promise<boolean> {
+  const outcomes = await host.run('acme', { program });
+  return outcomes.length === 1 && outcomes[0]?.outcome.ok === true;
+}
+
+describe('the check cache of the embedded host', () => {
+  it('checks at save: two runs and a wake then check nothing', async () => {
+    const { host, system, later, clock } = await setup();
+    expect((await host.save('acme', { name: 'a', source: writer('Tag', 'await sleep(1h)\n  ') })).saved).toBe(true);
+    const first = await counted(system, () => runOk(host, 'a'));
+    const second = await counted(system, () => runOk(host, 'a'));
+    later(3_601);
+    const woken = await counted(system, () => host.tick(clock.now));
+    expect([first.result, second.result]).toEqual([true, true]);
+    // Each run's check before its segment was the kept one; the segment and the wake were handed it.
+    expect([first, second].map(({ cached, checked, keptBefore }) => ({ cached, checked, keptBefore }))).toEqual([
+      { cached: 1, checked: 0, keptBefore: 1 },
+      { cached: 1, checked: 0, keptBefore: 1 },
+    ]);
+    expect(woken.result).toHaveLength(2);
+    expect(woken.cached).toBe(2);
+    expect(woken.checked).toBe(0);
+  });
+
+  it('a run asks nothing of a system before the run limit, and describes it once after', async () => {
+    const { host, system, later } = await setup();
+    await host.save('acme', { name: 'a', source: writer('Tag') });
+    const early = await counted(system, () => runOk(host, 'a'));
+    expect(early.describes).toBe(0);
+    later(3_601);
+    const after = await counted(system, () => runOk(host, 'a'));
+    expect(after.describes).toBeGreaterThan(0);
+    // The description came back the same: the kept answer still matches.
+    expect([after.result, after.cached, after.checked, after.keptBefore]).toEqual([true, 1, 0, 1]);
+    const next = await counted(system, () => runOk(host, 'a'));
+    expect(next.describes).toBe(0);
+  });
+
+  it('a changed description misses the cache once, and a field it lost is refused as by a fresh check', async () => {
+    const { host, system, later } = await setup();
+    await host.save('acme', { name: 'a', source: writer('Tag') });
+    system.fields.push('Colour');
+    later(3_601);
+    const changed = await counted(system, () => runOk(host, 'a'));
+    expect([changed.result, changed.keptBefore, changed.cached, changed.checked]).toEqual([true, 0, 1, 0]);
+    expect((await counted(system, () => runOk(host, 'a'))).keptBefore).toBe(1);
+    system.fields = ['Title'];
+    later(3_601);
+    expect(await runOk(host, 'a')).toBe(false);
+  });
+
+  it('a describe that fails leaves the run on the description it has, and the next run asks again', async () => {
+    const { host, system, later } = await setup();
+    await host.save('acme', { name: 'a', source: writer('Tag') });
+    system.down = true;
+    later(3_601);
+    const down = await counted(system, () => runOk(host, 'a'));
+    expect([down.result, down.cached]).toEqual([true, 1]);
+    expect(down.describes).toBeGreaterThan(0);
+    system.down = false;
+    const back = await counted(system, () => runOk(host, 'a'));
+    expect(back.describes).toBeGreaterThan(0);
+  });
+
+  it('a save always describes, and two saves inside the short limit describe once', async () => {
+    const { host, system, later } = await setup();
+    later(6);
+    const one = await counted(system, () => host.save('acme', { name: 'a', source: writer('Tag') }));
+    const two = await counted(system, () => host.save('acme', { name: 'b', source: writer('Tag') }));
+    expect(one.describes).toBeGreaterThan(0);
+    expect(two.describes).toBe(0);
+  });
+
+  it('a field added in the system is seen by the next editor load and the next save', async () => {
+    const { host, system, later } = await setup();
+    system.fields.push('Colour');
+    later(6);
+    const loaded = await host.catalog('acme', { purpose: 'now' });
+    expect(JSON.stringify(loaded)).toContain('Colour');
+    system.fields.push('Size');
+    later(6);
+    expect((await host.save('acme', { name: 'a', source: writer('Size') })).saved).toBe(true);
+  });
+
+  it('while editing, a change is seen within the editing limit, the system asked once per limit', async () => {
+    const { host, system, later } = await setup();
+    await host.catalog('acme', { purpose: 'now' });
+    system.fields.push('Colour');
+    const editing = await counted(system, async () => {
+      const seen: boolean[] = [];
+      for (let i = 0; i < 10; i++) {
+        later(20);
+        seen.push(JSON.stringify(await host.catalog('acme', { purpose: 'editing' })).includes('Colour'));
+      }
+      return seen;
+    });
+    // 200 seconds in: still the description of the load.
+    expect(editing.result.every((seen) => !seen)).toBe(true);
+    expect(editing.describes).toBe(0);
+    const past = await counted(system, async () => {
+      later(120);
+      const first = JSON.stringify(await host.catalog('acme', { purpose: 'editing' })).includes('Colour');
+      later(20);
+      await host.catalog('acme', { purpose: 'editing' });
+      return first;
+    });
+    expect(past.result).toBe(true);
+    // One type, one describe: asked once in the limit, however many reads.
+    expect(past.describes).toBe(1);
+  });
+});

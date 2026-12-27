@@ -71,6 +71,7 @@ import {
   KeptChecks,
   MovementRunFailed,
   checkAnswerInRust,
+  checkInputOf,
   parsePinned,
   resumeMovement,
   runMovement,
@@ -290,7 +291,25 @@ export interface EmbeddedRunLimits extends SegmentLimits {
    *  the store, in seconds: a stamp another process made is seen up to this
    *  late. Default: 3. */
   cancelReadEverySeconds?: number;
+  /** How old, in seconds, a connected system's description may be when a
+   *  run starts: an older one is described again first. Default: 3600. */
+  describedForRunSeconds?: number;
+  /** The same while an author edits (`{ purpose: 'editing' }`). Default: 300. */
+  describedForEditingSeconds?: number;
+  /** A description this young, in seconds, counts as fetched just now
+   *  (`{ purpose: 'now' }`, and every save). Default: 5. */
+  describedJustNowSeconds?: number;
 }
+
+/**
+ * Who asks for a tenant's catalog, which says how old each connected
+ * system's description may be: a run as it starts (`run`, an hour by
+ * default), an editor checking or offering fields as the author types
+ * (`editing`, five minutes), or an editor loading and every save (`now`,
+ * fetched then). A system's description is all a check knows of it, so this
+ * is how soon a change made in the system reaches a check.
+ */
+export type CatalogPurpose = 'run' | 'editing' | 'now';
 
 /**
  * A module the host installs from a package (`@lf/slack`): a program connects
@@ -493,8 +512,10 @@ export interface EmbeddedHost {
   /** The tenant's schema changed (a field added, an option renamed): its
    *  catalog is rebuilt on next use. A connect or disconnect does this itself. */
   schemaChanged(tenant: string): void;
-  /** What the tenant's programs are checked and run against. */
-  catalog(tenant: string): Promise<CatalogSnapshot>;
+  /** What the tenant's programs are checked and run against, each connected
+   *  system's description no older than `purpose` allows (default `run`: a
+   *  caller that names none asks its systems no more often than runs do). */
+  catalog(tenant: string, read?: { purpose?: CatalogPurpose }): Promise<CatalogSnapshot>;
   /** Check a program against the tenant's catalog; save it if clean. A
    *  listen this host would not fire as written is refused by name: one whose
    *  earlier hop only listen-fire lists. */
@@ -678,7 +699,29 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       module.credentials,
       tokenSettings,
     );
-  const { cancelCheckEvery, cancelReadEverySeconds = STAMP_READ_EVERY_SECONDS, ...limits } = options.limits ?? {};
+  const {
+    cancelCheckEvery,
+    cancelReadEverySeconds = STAMP_READ_EVERY_SECONDS,
+    describedForRunSeconds = DESCRIBED_FOR_RUN_SECONDS,
+    describedForEditingSeconds = DESCRIBED_FOR_EDITING_SECONDS,
+    describedJustNowSeconds = DESCRIBED_JUST_NOW_SECONDS,
+    ...limits
+  } = options.limits ?? {};
+  /** How old a connected system's description may be when `purpose` asks for the catalog. */
+  const describedWithinMs = (purpose: CatalogPurpose): number => {
+    switch (purpose) {
+      case 'run':
+        return describedForRunSeconds * 1000;
+      case 'editing':
+        return describedForEditingSeconds * 1000;
+      case 'now':
+        return describedJustNowSeconds * 1000;
+      default: {
+        const unknown: never = purpose;
+        throw new Error(`unhandled catalog purpose ${String(unknown)}`);
+      }
+    }
+  };
   const stampReadEveryMs = cancelReadEverySeconds * 1000;
   // Every segment's, not kept on the run: a host started with another asks by its own.
   const askedEvery = cancelCheckEvery !== undefined ? { cancelCheckEvery } : {};
@@ -704,7 +747,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   };
   // The connections a warning was given for since their last good load or connect.
   const warnedNoStateId = new Set<string>();
-  const catalogs = new Map<string, Promise<CatalogSnapshot>>();
+  // Each tenant's last catalog, and its JSON, which a rebuild from unchanged descriptions returns again.
+  // `oldestMs`: when its oldest description was fetched.
+  const catalogs = new Map<string, { snapshot: CatalogSnapshot; text: string; oldestMs: number }>();
   // A run's first segment takes no lease: each step holds its arrival mark
   // here instead, so a tick's sweep keeps what it may yet read.
   const marks = heldMarks();
@@ -961,14 +1006,35 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   };
 
   // Outside any run: a module's calls here may read its state, never write it.
-  const buildCatalog = (tenant: string): Promise<CatalogSnapshot> => inCallOrigin({ kind: 'command' }, () => catalogOf(tenant));
+  const buildCatalog = (tenant: string, purpose: CatalogPurpose): Promise<CatalogSnapshot> => inCallOrigin({ kind: 'command' }, () => catalogOf(tenant, purpose));
 
-  const catalogOf = async (tenant: string): Promise<CatalogSnapshot> => {
+  /** Each connection's description, by its key, and when it was fetched. */
+  const described = new Map<string, { schema: Awaited<ReturnType<typeof introspectAdapter>>['schema']; fetchedAtMs: number }>();
+
+  /** `connection`'s description, described again first when the one kept is
+   *  older than `purpose` allows. A describe that fails keeps the one the
+   *  host has: the caller goes on with it, and the next asks again. */
+  const describedOf = async (tenant: string, connection: StoredConnection, purpose: CatalogPurpose) => {
+    const { module, instance } = await load(tenant, connection);
+    const key = connectionKey(tenant, connection.name);
+    const kept = described.get(key);
+    if (kept !== undefined && now().getTime() - kept.fetchedAtMs <= describedWithinMs(purpose)) return { module, schema: kept.schema };
+    try {
+      const { schema } = await introspectAdapter(instance.adapter, module.manifest);
+      described.set(key, { schema, fetchedAtMs: now().getTime() });
+      return { module, schema };
+    } catch (error) {
+      if (kept === undefined) throw error;
+      log.warn(`${shown(tenant)}'s connection "${shown(connection.name)}" could not be described again (${error instanceof Error ? error.message : String(error)}): its last description stands, and the next use tries again`);
+      return { module, schema: kept.schema };
+    }
+  };
+
+  const catalogOf = async (tenant: string, purpose: CatalogPurpose): Promise<CatalogSnapshot> => {
     const connections = await store.connections.list(tenant);
     const adapters = new Map<string, CatalogAdapterInput & { schemas: NonNullable<CatalogAdapterInput['schemas']> }>();
     for (const connection of connections) {
-      const { module, instance } = await load(tenant, connection);
-      const { schema } = await introspectAdapter(instance.adapter, module.manifest);
+      const { module, schema } = await describedOf(tenant, connection, purpose);
       const installedFrom = packages.get(connection.adapterType);
       const entry = adapters.get(connection.adapterType) ?? { manifest: module.manifest, schemas: {}, ...(installedFrom !== undefined ? { package: installedFrom } : {}) };
       entry.schemas[connection.name] = schema;
@@ -989,20 +1055,34 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     });
   };
 
-  const catalog = (tenant: string): Promise<CatalogSnapshot> => {
-    const cached = catalogs.get(tenant);
-    if (cached !== undefined) return cached;
-    const built = buildCatalog(tenant);
-    catalogs.set(tenant, built);
-    // A failed build is not kept: the next use tries again.
-    built.catch(() => catalogs.delete(tenant));
-    return built;
+  /** The tenant's catalog for `purpose`. The same descriptions give the
+   *  same snapshot, so what is kept by snapshot (the checks' stamps) stays. */
+  const catalog = async (tenant: string, read: { purpose?: CatalogPurpose } = {}): Promise<CatalogSnapshot> => {
+    const purpose = read.purpose ?? 'run';
+    const kept = catalogs.get(tenant);
+    if (kept !== undefined && now().getTime() - kept.oldestMs <= describedWithinMs(purpose)) return kept.snapshot;
+    const startedMs = now().getTime();
+    const snapshot = await buildCatalog(tenant, purpose);
+    const oldestMs = Math.min(startedMs, ...[...described.entries()].filter(([key]) => key.startsWith(connectionKey(tenant, ''))).map(([, { fetchedAtMs }]) => fetchedAtMs));
+    const text = JSON.stringify(snapshot);
+    const same = kept !== undefined && kept.text === text;
+    catalogs.set(tenant, { snapshot: same ? kept.snapshot : snapshot, text, oldestMs });
+    return same ? kept.snapshot : snapshot;
+  };
+
+  /** Every description of `tenant`'s, or of its connection `name`, is
+   *  fetched again on next use. */
+  const forgetDescribed = (tenant: string, name?: string): void => {
+    for (const key of [...described.keys()]) {
+      if (name !== undefined ? key === connectionKey(tenant, name) : key.startsWith(connectionKey(tenant, ''))) described.delete(key);
+    }
+    catalogs.delete(tenant);
   };
 
   const forget = (tenant: string, name: string): void => {
     loaded.delete(connectionKey(tenant, name));
     warnedNoStateId.delete(connectionKey(tenant, name));
-    catalogs.delete(tenant);
+    forgetDescribed(tenant, name);
   };
 
   /** The instance a run resolves: the tenant's connection holding that
@@ -1534,11 +1614,14 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     return async (request, settle) => {
       const host = hostFor(run, { fence, ...(request.kind === 'leaf' ? { leaf: request.address } : {}) });
       const input = { ...run.input, runId: run.runId, priorSpentMicrodollars: run.spentMicrodollars, state: request.state, host, ...askedEvery };
+      // The wake is handed the cached answer of its text's check on the
+      // catalog the run started with: the engine checks only if it misses.
+      const checkCache = keptChecks.slotFor(checkInputOf(run.input));
       try {
         const result = await marks.holding(store.runHost, () =>
           inSegment(run.runId, () =>
             request.kind === 'leaf'
-              ? resumeMovement({ ...input, ...(request.reenter ? { reenter: true } : {}), deferRaceSettlement: request.deferRaceSettlement })
+              ? resumeMovement({ ...input, checkCache, ...(request.reenter ? { reenter: true } : {}), deferRaceSettlement: request.deferRaceSettlement })
               : settleRaceFrame({ ...input, frameAddress: request.frameAddress }),
           ),
         );
@@ -1829,16 +1912,19 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     },
 
     schemaChanged(tenant) {
-      catalogs.delete(tenant);
+      forgetDescribed(tenant);
     },
 
     catalog,
 
     async save(tenant, { name, source }) {
-      const snapshot = await catalog(tenant);
+      const snapshot = await catalog(tenant, { purpose: 'now' });
       let answer: ReturnType<typeof checkAnswerInRust>;
       try {
-        answer = checkAnswerInRust({ source, catalog: snapshot, languageVersion: ENGINE_VERSION });
+        // The engine's own check, kept as the cache its runs and wakes are
+        // handed; a text it refuses is checked again here to say why.
+        const check = { source, catalog: snapshot, languageVersion: ENGINE_VERSION };
+        answer = keptChecks.answerOf(check) ?? checkAnswerInRust(check);
       } catch (error) {
         if (error instanceof MovementEngineError) return { saved: false, problems: [error.message] };
         throw error;
@@ -1997,6 +2083,17 @@ const READINGS_KEPT = 1000;
 
 /** How many passed checks a host keeps, unless its options say. */
 const CHECKS_KEPT = 1000;
+
+/** How old, in seconds, a connected system's description may be when a run
+ *  starts, unless the host's limits say (`describedForRunSeconds`). */
+const DESCRIBED_FOR_RUN_SECONDS = 3600;
+
+/** The same while an author edits (`describedForEditingSeconds`). */
+const DESCRIBED_FOR_EDITING_SECONDS = 300;
+
+/** A description this young counts as fetched just now, so a burst of saves
+ *  or editor loads asks the system once (`describedJustNowSeconds`). */
+const DESCRIBED_JUST_NOW_SECONDS = 5;
 
 /** What a saved program reads as: its name (its listens' pipelines name it),
  *  its source, its pin and its plans. */

@@ -1,7 +1,7 @@
-// The embedded host keeps a program's passed check between runs: the same
-// program on the same catalog is not checked again before its next run, and
-// anything the check reads changing (the catalog, by a connect, a disconnect
-// or a schema change) checks it again. A refusal is never kept.
+// The embedded host keeps a program's passed check, made when it is saved:
+// the same program on the same catalog is not checked again before its next
+// run, and anything the check reads changing (the catalog, by a connect, a
+// disconnect or a schema change) checks it again. A refusal is never kept.
 
 import type { Adapter } from 'movement-engine/public/adapter';
 import { rustRunStats } from 'movement-engine/public/movement-engine';
@@ -92,7 +92,7 @@ describe('the checks the embedded host keeps', () => {
   it('does not check a program run again on the same catalog', async () => {
     const { host } = await setup();
     await host.save('acme', { name: 'a', source: tagger('a') });
-    expect(await ran(host, 'a')).toEqual({ ok: true, kept: false });
+    expect(await ran(host, 'a')).toEqual({ ok: true, kept: true });
     expect(await ran(host, 'a')).toEqual({ ok: true, kept: true });
     expect(await ran(host, 'a')).toEqual({ ok: true, kept: true });
   });
@@ -100,7 +100,7 @@ describe('the checks the embedded host keeps', () => {
   it('checks again once a connect changes the catalog', async () => {
     const { host, notes } = await setup();
     await host.save('acme', { name: 'a', source: tagger('a') });
-    expect(await ran(host, 'a')).toEqual({ ok: true, kept: false });
+    expect(await ran(host, 'a')).toEqual({ ok: true, kept: true });
     await host.connect('acme', { name: 'south', module: notes, credential: { book: 'south' } });
     expect(await ran(host, 'a')).toEqual({ ok: true, kept: false });
     expect(await ran(host, 'a')).toEqual({ ok: true, kept: true });
@@ -109,7 +109,7 @@ describe('the checks the embedded host keeps', () => {
   it('checks again after a disconnect, and refuses every time what no longer checks', async () => {
     const { host } = await setup();
     await host.save('acme', { name: 'a', source: tagger('a') });
-    expect(await ran(host, 'a')).toEqual({ ok: true, kept: false });
+    expect(await ran(host, 'a')).toEqual({ ok: true, kept: true });
     await host.disconnect('acme', 'north');
     const refusedBefore = rustRunStats.endedAtCheck;
     expect(await ran(host, 'a')).toEqual({ ok: false, kept: false });
@@ -120,7 +120,7 @@ describe('the checks the embedded host keeps', () => {
   it('checks again after a schema change, and refuses what the new schema does not hold', async () => {
     const { host, extra } = await setup();
     await host.save('acme', { name: 'a', source: tagger('a') });
-    expect(await ran(host, 'a')).toEqual({ ok: true, kept: false });
+    expect(await ran(host, 'a')).toEqual({ ok: true, kept: true });
     expect(await ran(host, 'a')).toEqual({ ok: true, kept: true });
     extra.length = 0;
     host.schemaChanged('acme');
