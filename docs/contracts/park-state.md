@@ -35,7 +35,6 @@ interface ParkedScopeState {
   eventWaits?: ParkedWaits;          // version 3: the trigger's record's waits
   recordedValueBytes?: number;       // the bytes of recorded step values the run had spent (run-trace.md); absent: none
   randomSeed?: number;               // the seed the run draws at random from; absent: it had drawn nothing
-  randomDraws?: number;              // how many numbers the run had drawn from randomSeed
   heldTypes?: 1;                     // every name held outside a file's own scope that needs one carries `declared`; absent: some does not
 }
 
@@ -107,7 +106,7 @@ Beside the state, a host records why a leaf waits. The core owns three reasons: 
 
 ## Changes
 
-- **Version 4, unchanged (unreleased):** `randomSeed` and `randomDraws`, the seed a run draws at random from and how many numbers it had drawn, so a resume draws on as the run began, whatever seed its host hands the segment. Optional: a state without them (it drew nothing, or an earlier engine parked it) takes the host's seed from no draws.
+- **Version 4, unchanged (unreleased):** `randomSeed`, the seed a run draws at random from, so a resume draws from the seed the run began with, whatever seed its host hands the segment. A draw is fixed by the seed and its place in the program, so nothing else about the draws is kept. Optional: a state without it (it drew nothing, or an earlier engine parked it) takes the host's seed.
 
 - **Version 4, unchanged (0.17.1):** a `b0` step may enter a write's refusal handler (`write d { … } else (why) { … }`, bound or not), as a `b` step enters an `if` arm: `s0.b0.s1` is the handler's second statement, and `why` is an ordinary binding of the handler's scope. A resume there never sends the write again. No member is added; no earlier engine wrote a `b` step into a write, so no saved state changes meaning.
 - **Version 4, unchanged:** `declared` on a held name's descriptor and `heldTypes` on the state, so a resume can check the run by the types its values had when it parked. Optional: a state without them is checked as before, and a name rebuilt from it carries none, so the next park writes no `heldTypes`.

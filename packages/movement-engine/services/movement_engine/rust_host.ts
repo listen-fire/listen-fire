@@ -905,9 +905,9 @@ const recordedKinds = z.discriminatedUnion('kind', [
     kind: z.literal('random'),
     call: z.enum(['Number.random', 'List.shuffle', 'List.sample']),
     seed: z.number().int().nonnegative().nullable(),
-    from: z.number().int().nonnegative(),
-    draws: z.number().int().nonnegative(),
-    answer: z.union([z.number().int(), z.array(z.number().int()), z.null()]),
+    at: z.string(),
+    draw: z.number().int().nonnegative(),
+    answer: z.union([z.number().int(), z.array(z.number().int())]),
   }),
 ]);
 

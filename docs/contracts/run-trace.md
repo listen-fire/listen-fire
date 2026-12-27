@@ -99,10 +99,12 @@ interface RecordedValue {
 { kind: 'parked' }
 // How many steps the segment recorded without their values: its last entry.
 { kind: 'values_left_out'; steps: number }
-// One draw at random, under any recording option: the run's seed, how many numbers the run had
-// drawn before it, how many it drew, and its answer. A shuffle's or a sample's answer is the
-// place each member came from in the list it was given, so no member's data is here.
-{ kind: 'random'; call: 'Number.random' | 'List.shuffle' | 'List.sample'; seed: number | null; from: number; draws: number; answer: number | number[] | null }
+// One draw at random, under any recording option: the run's seed, the draw's place and its
+// answer. The place is `at`, the address of the statement the call is in, written as `address`
+// is, and `draw`, the call's order among that statement's draws, from 0: the seed and the place
+// fix the answer. A shuffle's or a sample's answer is the place each member came from in the
+// list it was given, so no member's data is here.
+{ kind: 'random'; call: 'Number.random' | 'List.shuffle' | 'List.sample'; seed: number | null; at: string; draw: number; answer: number | number[] }
 ```
 
 - **A park is `parked`, from `places` on.** With no recording option, and at `none`, a park is the `gate` with outcome `false` it has always been, though no condition was tested. From `places` the `gate` is replaced by `parked`, placed at the statement that waits, so a reader is never told a condition was false where none exists.

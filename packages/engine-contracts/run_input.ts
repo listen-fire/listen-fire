@@ -66,8 +66,8 @@ export interface RunInput {
    * What the run draws at random from (`Number.random`, `List.shuffle`,
    * `List.sample`): a whole number from 0 to 2^53 - 1. The host keeps it with
    * the run and passes it to every segment, as it does `firedAt`; a parked
-   * run draws on from the seed and count its park state holds, whatever is
-   * passed here. Absent ⇒ the engine makes a fresh one for the segment, which
+   * run draws from the seed its park state holds, whatever is passed here.
+   * Absent ⇒ the engine makes a fresh one for the segment, which
    * the run's trace shows on each draw.
    */
   seed?: number;

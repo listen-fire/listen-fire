@@ -103,7 +103,7 @@ export async function resumeSegmentInRust(segment: RustSegment<ResumeMovementInp
 
 /** A seed for a run its host gave none: 53 bits from the platform's source of
  *  randomness, so it crosses the wire as a JSON number unchanged. A resume
- *  draws on from its park state's seed, never from this. */
+ *  draws from its park state's seed, never from this. */
 function freshSeed(): number {
   const [high = 0, low = 0] = globalThis.crypto.getRandomValues(new Uint32Array(2));
   return (high & 0x1fffff) * 2 ** 32 + low;
