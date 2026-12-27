@@ -1906,6 +1906,18 @@ impl<'a> Typing<'a> {
                     let joined: Vec<Option<Ty>> =
                         types.iter().zip(args).map(|(ty, a)| ty.clone().or_else(|| self.exact_types.get(&key(a)).cloned().flatten())).collect();
                     self.function_type(fn_, &joined)
+                } else if super::list_functions::takes_pairs(fn_) {
+                    // Pairs written in place are read as written, each a
+                    // pair, as TypeScript types a literal handed to a
+                    // parameter of pairs; widened, each is a list of what
+                    // either place holds.
+                    let as_written: Vec<Option<Ty>> = types
+                        .iter()
+                        .zip(args)
+                        .enumerate()
+                        .map(|(i, (ty, a))| if i == 0 { self.exact_types.get(&key(a)).cloned().flatten().or_else(|| ty.clone()) } else { ty.clone() })
+                        .collect();
+                    self.function_type(fn_, &as_written)
                 } else {
                     self.function_type(fn_, &types)
                 };

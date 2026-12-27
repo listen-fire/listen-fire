@@ -49,12 +49,35 @@ pub fn whole_number_args(function: &str) -> &'static [usize] {
 /// `List.distinct` does: a `key*` function's key and the key of each pair it
 /// is given. Each is the type of what is compared, beside what it is.
 pub fn compared_with_eq(function: &str, args: &[Option<Ty>]) -> Vec<(Ty, &'static str)> {
-    if !matches!(function, "list.key_find" | "list.key_filter" | "list.key_pop" | "list.key_set") {
+    if !takes_pairs(function) {
         return Vec::new();
     }
     let given = |i: usize| args.get(i).and_then(Option::as_ref);
-    let pair_key = given(0).and_then(collection_element_of).and_then(|pair| pair_slots(&pair)).and_then(|(key, _)| key);
+    let pair_key = given(0).and_then(pair_of).and_then(|pair| pair_slots(&pair)).and_then(|(key, _)| key);
     [given(1).cloned().map(|key| (key, "the key")), pair_key.map(|key| (key, "the key of a pair"))].into_iter().flatten().collect()
+}
+
+/// The functions whose first argument is a list of pairs.
+pub fn takes_pairs(function: &str) -> bool {
+    matches!(function, "list.key_find" | "list.key_filter" | "list.key_pop" | "list.key_set")
+}
+
+/// The pair a `key*` function's list holds. Pairs written in place keep
+/// each place's own type, `[text, number]`, as TypeScript types a literal
+/// handed to a parameter of pairs; only a list of anything else is read by
+/// its one member type.
+fn pair_of(pairs: &Ty) -> Option<Ty> {
+    let Ty::Tuple { of, rest: None } = strip_absent(pairs) else { return collection_element_of(pairs) };
+    let places: Option<Vec<(Ty, Ty)>> = of
+        .iter()
+        .map(|member| match member.as_ref().map(strip_absent) {
+            Some(Ty::Tuple { of, rest: None }) if of.len() == 2 => Some((of[0].clone()?, of[1].clone()?)),
+            _ => None,
+        })
+        .collect();
+    let Some(places) = places.filter(|places| !places.is_empty()) else { return collection_element_of(pairs) };
+    let (keys, values): (Vec<Ty>, Vec<Ty>) = places.into_iter().unzip();
+    Some(Ty::Tuple { of: Rc::new(vec![value_union(&keys), value_union(&values)]), rest: None })
 }
 
 /// What a list function answers, from the types of its arguments; `None`
@@ -62,6 +85,7 @@ pub fn compared_with_eq(function: &str, args: &[Option<Ty>]) -> Vec<(Ty, &'stati
 pub fn answer_type(function: &str, args: &[Option<Ty>]) -> Option<Option<Ty>> {
     let given = |i: usize| args.get(i).and_then(Option::as_ref);
     let members = |i: usize| given(i).and_then(collection_element_of);
+    let pairs = || given(0).and_then(pair_of);
     let order = |i: usize| collection_order_of(given(i));
     let tuple = |slots: Vec<Option<Ty>>| Ty::Tuple { of: Rc::new(slots), rest: None };
     let pair = |a: Ty, b: Ty| tuple(vec![Some(a), Some(b)]);
@@ -97,15 +121,15 @@ pub fn answer_type(function: &str, args: &[Option<Ty>]) -> Option<Option<Ty>> {
         "list.repeat" => given(0).map(|value| list_of(value.clone(), CollectionOrder::Ordered)),
         "list.shuffle" => members(0).map(|of| list_of(of, CollectionOrder::Ordered)),
         "list.sample" => members(0).map(|of| list_of(of, CollectionOrder::Unordered)),
-        "list.key_find" => value_of_pairs(&members(0)?).map(maybe_absent),
-        "list.key_filter" => value_of_pairs(&members(0)?).map(|of| list_of(of, order(0))),
+        "list.key_find" => value_of_pairs(&pairs()?).map(maybe_absent),
+        "list.key_filter" => value_of_pairs(&pairs()?).map(|of| list_of(of, order(0))),
         "list.key_pop" => {
-            let element = members(0)?;
+            let element = pairs()?;
             let value = value_of_pairs(&element)?;
             Some(maybe_absent(pair(value, list_of(element, order(0)))))
         }
         "list.key_set" => {
-            let (key, value) = pair_slots(&members(0)?)?;
+            let (key, value) = pair_slots(&pairs()?)?;
             let (key, value) = (value_union(&[key?, given(1)?.clone()])?, value_union(&[value?, given(2)?.clone()])?);
             Some(list_of(pair(key, value), order(0)))
         }
