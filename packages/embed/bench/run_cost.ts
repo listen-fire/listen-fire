@@ -483,10 +483,9 @@ function readOptions(argv: string[]) {
   if (only !== undefined && only !== 'run' && only !== 'wake' && only !== 'map' && only !== 'nested' && only !== 'collection') {
     throw new Error(`--only takes run, wake, map, nested or collection, not ${only}`);
   }
-  const build = value('--engine-build');
-  if (build !== undefined && build !== 'speed' && build !== 'small') {
-    throw new Error(`--engine-build takes speed or small, not ${build}`);
-  }
+  const asked = value('--engine-build');
+  const build: EmbeddedHostOptions['engineBuild'] = asked === 'speed' ? 'speed' : asked === 'small' ? 'small' : undefined;
+  if (asked !== undefined && build === undefined) throw new Error(`--engine-build takes speed or small, not ${asked}`);
   return {
     only,
     build,
