@@ -242,9 +242,9 @@ pub trait Reader {
     }
     /// An entry onto the running flow's trace (`ctx.trace.push`).
     fn trace(&self, _entry: crate::trace::TraceEntry) {}
-    /// The run's seed and how many numbers it has drawn; `None` where no run
-    /// answers, so nothing draws.
-    fn draws(&self) -> Option<&crate::random::Draws> {
+    /// The run's seed and the place of the draw about to be made; `None`
+    /// where no run answers, so nothing draws.
+    fn draw(&self) -> Option<(&crate::random::Draws, crate::random::Place)> {
         None
     }
     /// One expression evaluated, against the segment's step budget.
@@ -805,7 +805,7 @@ impl<'a> Evaluator<'a> {
             }
             let value = if crate::random::is_random(id) {
                 let reader = self.reader();
-                let drawn = crate::random::call(id, &values, reader.and_then(|reader| reader.draws()))?;
+                let drawn = crate::random::call(id, &values, reader.and_then(|reader| reader.draw()))?;
                 if let Some(reader) = reader {
                     reader.trace(crate::trace::TraceEntry::Random(drawn.entry));
                 }

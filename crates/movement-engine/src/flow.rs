@@ -131,19 +131,29 @@ impl Calls {
 
 /// The statement running in a flow: its address, the scope it runs in
 /// (what a park inside one of its calls writes as the caller's, and what a
-/// re-run of it runs in again), its calls, and where it is written when the
-/// trace records places.
+/// re-run of it runs in again), its calls, where it is written when the
+/// trace records places, and how many draws at random it has made.
 #[derive(Debug)]
 pub(crate) struct Site {
     pub address: Address,
     pub scope: Rc<Scope>,
     pub calls: RefCell<Calls>,
     pub place: Option<Place>,
+    /// Counted afresh each time the statement runs, so a statement run again
+    /// on a resume draws in its places as it first did (crate::random).
+    pub draws: std::cell::Cell<usize>,
 }
 
 impl Site {
     pub fn new(address: Address, scope: Rc<Scope>, replay: Vec<(usize, CallRecord)>, place: Option<Place>) -> Rc<Site> {
-        Rc::new(Site { address, scope, calls: RefCell::new(Calls { next: 0, completed: Vec::new(), replay }), place })
+        Rc::new(Site { address, scope, calls: RefCell::new(Calls { next: 0, completed: Vec::new(), replay }), place, draws: std::cell::Cell::new(0) })
+    }
+
+    /// The place of the next draw at random this statement makes.
+    pub fn next_draw(&self) -> crate::random::Place {
+        let draw = self.draws.get();
+        self.draws.set(draw + 1);
+        crate::random::Place { at: self.address.encode(), draw }
     }
 }
 

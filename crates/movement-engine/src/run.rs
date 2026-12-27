@@ -113,8 +113,8 @@ pub struct SegmentInput {
     pub now: String,
     /// The run's seed (crate::random): a whole number from 0 to 2^53 - 1,
     /// made by the host for each run and kept with it, or one the host was
-    /// given. A parked state's seed wins over it, so a resume draws on as the
-    /// run began. Absent: the run cannot draw.
+    /// given. A parked state's seed wins over it, so a resume draws from the
+    /// seed the run began with. Absent: the run cannot draw.
     #[serde(default)]
     pub seed: Option<f64>,
     /// Kept as text: the catalog's maps are ordered.
@@ -495,7 +495,7 @@ pub(crate) struct Run<'a> {
     pub(crate) ledger: &'a crate::ledger::Ledger,
     pub(crate) event: Js,
     pub(crate) now_ms: f64,
-    /// The run's seed and how many numbers it has drawn, across its segments.
+    /// The run's seed, and whether the run has drawn from it.
     pub(crate) draws: crate::random::Draws,
     pub(crate) catalog: CatalogSnapshot,
     pub(crate) checked: Checked,
@@ -651,7 +651,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
     };
     let draws = match &input.resume {
         Some(resume) => crate::park::draws_in(&resume.state, seed),
-        None => crate::random::Draws::new(seed, 0),
+        None => crate::random::Draws::new(seed, false),
     };
     // A resume is checked only where its run can still go (crate::still_runs).
     let check = match &input.resume {
@@ -2977,8 +2977,12 @@ impl Reader for Reading<'_, '_> {
         self.run.trace(entry);
     }
 
-    fn draws(&self) -> Option<&crate::random::Draws> {
-        Some(&self.run.draws)
+    fn draw(&self) -> Option<(&crate::random::Draws, crate::random::Place)> {
+        let place = match self.run.call_sites.borrow().last() {
+            Some(site) => site.next_draw(),
+            None => self.run.draws.unplaced(),
+        };
+        Some((&self.run.draws, place))
     }
 
     fn resource_field(&self, field: &str) -> Option<Evaluated> {
