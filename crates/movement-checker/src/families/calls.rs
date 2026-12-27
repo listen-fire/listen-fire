@@ -1489,6 +1489,19 @@ pub fn nested_message(callee: &str) -> String {
     format!("'{callee}(…)' runs once where it is written, and a walk's WHERE, ORDER BY and settings are read once per landing — bind it first, then use the name: `answer = {callee}(…)`")
 }
 
+/// A function called in a walk's WHERE or ORDER BY: what works is the call
+/// in the walk's block and the sort or filter after it.
+fn per_record_message(callee: &str, waits: bool) -> String {
+    let why = if waits {
+        "may wait ('await'), and a walk's WHERE and ORDER BY are read once per record, where a wait has no place to come back to"
+    } else {
+        "is not run inside a walk's WHERE or ORDER BY, which are read once per record"
+    };
+    format!(
+        "'{callee}(…)' {why}. Call it in the walk's block instead, returning each record with its answer (`{{ r: …, s: {callee}(…) }}`), and sort or filter that list after the walk: `Number.sort(list, (x) => x.s)`, `filter(list, (x) => …)`"
+    )
+}
+
 /// `sortKeyNestedMessage`.
 fn sort_key_nested_message(callee: &str) -> String {
     format!("'{callee}(…)' runs once where it is written, and a sort reads its key once per member — every member would sort by that one answer: call it in the function a typed sort ranks the members by")
@@ -1715,6 +1728,9 @@ impl Checker<'_> {
                 at_.span_of(*at),
             );
         }
+        // A walk's own WHERE or ORDER BY, read once per record it lands on;
+        // a wait's and a listen's are the host's to judge.
+        let read_per_record = in_hop && !judged && head_at.is_none_or(|h| matches!(h.judged, JudgedHops::None));
         if let MExpr::Call { callee, args, at } = expr {
             match callee.as_ref() {
                 MExpr::Name { name, .. } => {
@@ -1726,11 +1742,18 @@ impl Checker<'_> {
                     // A language's function wins over one the field offers,
                     // as the engine runs a built-in first.
                     let runs_offered = is_offered(offered, written) && matches!(self.resolve_callee(written, scope), Callee::Unknown);
-                    if !runs_offered {
+                    if read_per_record && let Some(id) = self.function_called_per_record(written, scope) {
+                        self.note_callee(written, at_.start_of(*at), scope);
+                        self.refuse_call_per_record((written, id), at_.span_of(*at));
+                    } else if !runs_offered {
                         self.check_call_in_expression(expr, written, args, at_, scope);
                     }
                 }
                 MExpr::Member { object, property, .. } => match self.package_member_callee(callee, scope) {
+                    Some(member) if read_per_record && let Some(id) = self.function_called_per_record(&member, scope) => {
+                        self.note_callee(&member, at_.start_of(*at), scope);
+                        self.refuse_call_per_record((&member, id), at_.span_of(*at));
+                    }
                     // A pure one is the host's to judge in a WHERE it judges,
                     // and any other is refused there by the purity rule. The
                     // host runs it for the function, so what it declares is
@@ -1813,6 +1836,29 @@ impl Checker<'_> {
             let within = Within { per_member: per_member || keyed, in_resource_where: in_where, in_hop: scoped, rootless_ok: walked, judged, offered };
             self.visit_expression_tree(child, within, place, scope);
         }
+    }
+
+    /// A function the program declares, or a plugin, called in a walk's
+    /// WHERE or ORDER BY, where it would run once per record.
+    fn function_called_per_record(&self, written: &str, scope: ScopeId) -> Option<SymbolId> {
+        let Callee::Declared(declared) = self.resolve_callee(written, scope) else { return None };
+        let Resolution::Found(id) = self.scopes.resolve(scope, &declared) else { return None };
+        let symbol = self.scopes.symbol(id);
+        (matches!(symbol.kind, SymbolKind::Movement | SymbolKind::Plugin) && !symbol.listen_handler).then_some(id)
+    }
+
+    /// Refused, naming what works: a call that needs the walk's record
+    /// cannot be bound before the walk, so it goes in the walk's block and
+    /// the list is sorted or filtered after it. The engine cannot yet run a
+    /// function's body while it reads a walk.
+    fn refuse_call_per_record(&mut self, (written, id): (&str, SymbolId), span: Span) {
+        let waits = match self.scopes.symbol(id).kind {
+            SymbolKind::Plugin => self.plugin_function(id, written).is_some_and(|function| {
+                matches!(&function.origin, crate::types::position::ClosureOrigin::Plugin { effects: Some(effects), .. } if effects.suspend == Some(true))
+            }),
+            _ => self.movement_row(id).suspends,
+        };
+        self.report(codes::CALL_NESTED, per_record_message(written, waits), span);
     }
 
     fn is_extract_call(&self, written: &str, scope: ScopeId) -> bool {

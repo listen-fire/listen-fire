@@ -64,6 +64,10 @@ pub trait TypeEnv {
     fn plugin(&self, _name: &str) -> Option<movement_parser::catalog::types::PluginSpec> {
         None
     }
+    /// Whether a call of `name` runs a function the program declares.
+    fn declares_function(&self, _name: &str) -> bool {
+        false
+    }
     /// The variables in scope, innermost first: what a bare name in a hop's
     /// WHERE may have meant (the did-you-mean).
     fn value_names_in_scope(&self) -> Vec<String> {
@@ -883,6 +887,19 @@ impl<'a> Typing<'a> {
             crate::families::values::refuse_list_condition(self, filter, condition.as_ref());
             self.hop_where = outer;
         }
+    }
+
+    /// An argument of a call: a hop's alias written bare hands over the
+    /// record it names, as a variable naming a record does.
+    fn call_argument(&mut self, arg: &Expression, position: Option<&Position>) -> Option<Ty> {
+        let name = match arg {
+            Expression::Property { property_type_id: name, field_only: false } | Expression::EdgeProperty { property_type_id: name, field_only: false } | Expression::AliasRef { name } => name,
+            _ => return self.infer_at(arg, position),
+        };
+        let Some(landing) = self.locals.get(name) else { return self.infer_at(arg, position) };
+        let ty = landing.clone().map(|landing| Ty::Record(Some(Rc::new(landing))));
+        self.read_types.insert(key(arg), ty.clone());
+        ty
     }
 
     /// `inferAt`: `expr` read with `position` as the record its bare names read.
@@ -1823,16 +1840,18 @@ impl<'a> Typing<'a> {
             Expression::Function { fn_, args } => {
                 if let Some(spec) = self.env.plugin(fn_) {
                     // A plugin's argument keeps its brand: only an operation drops one.
-                    let types: Vec<Option<Ty>> = args.iter().map(|a| self.infer_at(a, position)).collect();
+                    let types: Vec<Option<Ty>> = args.iter().map(|a| self.call_argument(a, position)).collect();
                     let ty = crate::families::plugin_calls::type_plugin_call(self, (fn_, &spec), (args, &types), position);
                     return (ty, types);
                 }
                 let options = crate::families::extraction::options_contract(fn_);
+                let declared = self.env.declares_function(fn_);
                 let types: Vec<Option<Ty>> = args
                     .iter()
                     .enumerate()
                     .map(|(i, a)| match options {
                         Some(contract) if contract.index == i => crate::families::extraction::type_options_map(self, a, contract, position),
+                        _ if declared => self.call_argument(a, position),
                         _ => self.infer_at(a, position),
                     })
                     .map(|ty| ty.as_ref().map(unbranded))

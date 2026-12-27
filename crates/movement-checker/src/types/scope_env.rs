@@ -131,6 +131,11 @@ impl TypeEnv for ScopeEnv<'_> {
         self.catalog?.plugin(symbol.imported_name.as_deref().unwrap_or(name)).cloned()
     }
 
+    fn declares_function(&self, name: &str) -> bool {
+        let Resolution::Found(id) = self.scopes.resolve(self.scope, name) else { return false };
+        self.scopes.symbol(id).kind == crate::scope::SymbolKind::Movement
+    }
+
     fn undescribed_event(&self, name: &str) -> Option<crate::families::walks::UndescribedEvent> {
         let Resolution::Found(id) = self.scopes.resolve(self.scope, name) else { return None };
         self.scopes.symbol(id).undescribed_event.clone()

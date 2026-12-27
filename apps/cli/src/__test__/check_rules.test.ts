@@ -40,6 +40,117 @@ listen to manual-[:Invocations]-> fire stage
   assert.match(checked.out, / 1 error\(s\)/);
 });
 
+function runId(out: string): string {
+  const id = /^run (\S+) /m.exec(out)?.[1];
+  assert.ok(id !== undefined, out);
+  return id;
+}
+
+const SCORE = `function score(d: <crm-[:Deals]->>) {
+  return d.Amount * d.Weight
+}
+
+`;
+
+test("a function of the record in a walk's ORDER BY and WHERE is refused once each, naming the form that works, and that form answers", () => {
+  const dir = dealsProject(`${HEADER}${SCORE}function ranked(run: <manual-[:Invocations]->>) {
+  ordered = crm-[d:Deals ORDER BY score(d) DESC]-> {
+    return d.Name
+  }
+  kept = crm-[d:Deals WHERE score(d) > 110 ORDER BY d.Name]-> {
+    return d.Name
+  }
+  return { ordered: ordered, kept: kept }
+}
+
+listen to manual-[:Invocations]-> fire ranked
+`);
+  const checked = lf(dir, 'check');
+  assert.notEqual(checked.code, 0, checked.out);
+  const refused = checked.out.match(/error MOV_CALL_NESTED 'score\(…\)' is not run inside a walk's WHERE or ORDER BY.* Call it in the walk's block instead/g) ?? [];
+  assert.equal(refused.length, 2, checked.out);
+  assert.match(checked.out, / 2 error\(s\)/);
+
+  const after = dealsProject(`${HEADER}${SCORE}function ranked(run: <manual-[:Invocations]->>) {
+  scored = crm-[d:Deals ORDER BY d.Name]-> {
+    return { r: d.Name, s: score(d) }
+  }
+  return { ordered: map(Number.sort(scored, (x) => x.s, { order: "desc" }), (x) => x.r), kept: map(filter(scored, (x) => x.s > 110), (x) => x.r) }
+}
+
+listen to manual-[:Invocations]-> fire ranked
+`);
+  const clean = lf(after, 'check');
+  assert.equal(clean.code, 0, clean.out);
+  const ran = lf(after, 'run', 'ranked');
+  assert.equal(ran.code, 0, ran.out);
+  const shown = lf(after, 'runs', 'show', runId(ran.out), '--json');
+  const run = (JSON.parse(shown.out) as { run: { status: string; returned: { value: Record<string, string[]> } } }).run;
+  assert.equal(run.status, 'completed', shown.out);
+  assert.deepEqual(run.returned.value, { ordered: ['beta', 'gamma', 'alpha', 'delta'], kept: ['beta', 'gamma'] });
+});
+
+// What the language's owner ruled (a function of the record is taken there,
+// run by the engine once per record) waits on the engine: a function's body
+// run inside a walk can be cancelled or suspended, and a walk's reading can
+// today only fail.
+test("a walk is ordered and filtered by the program's own function of the record, as sorting and filtering after the walk answers", { todo: 'the engine cannot run a function inside a walk yet' }, () => {
+  const dir = dealsProject(`${HEADER}${SCORE}function ranked(run: <manual-[:Invocations]->>) {
+  ordered = crm-[d:Deals ORDER BY score(d) DESC]-> {
+    return d.Name
+  }
+  kept = crm-[d:Deals WHERE score(d) > 110 ORDER BY d.Name]-> {
+    return d.Name
+  }
+  scored = crm-[d:Deals ORDER BY d.Name]-> {
+    return { n: d.Name, s: score(d) }
+  }
+  sorted = Number.sort(scored, (r) => r.s, { order: "desc" })
+  big = filter(scored, (r) => r.s > 110)
+  return { ordered: ordered, kept: kept, sorted: map(sorted, (r) => r.n), big: map(big, (r) => r.n) }
+}
+
+listen to manual-[:Invocations]-> fire ranked
+`);
+  const checked = lf(dir, 'check');
+  assert.equal(checked.code, 0, checked.out);
+  assert.match(checked.out, /warning MOV_HOP_FILTER_ENGINE Every run reads all of 'Deals' to apply this WHERE/);
+  assert.match(checked.out, / 0 error\(s\)/);
+  const ran = lf(dir, 'run', 'ranked');
+  assert.equal(ran.code, 0, ran.out);
+  const shown = lf(dir, 'runs', 'show', runId(ran.out), '--json');
+  assert.equal(shown.code, 0, shown.out);
+  const run = (JSON.parse(shown.out) as { run: { status: string; returned: { value: Record<string, string[]> } } }).run;
+  assert.equal(run.status, 'completed', shown.out);
+  const answer = run.returned.value;
+  assert.deepEqual(answer.ordered, ['beta', 'gamma', 'alpha', 'delta']);
+  assert.deepEqual(answer.ordered, answer.sorted);
+  assert.deepEqual(answer.kept, ['beta', 'gamma']);
+  assert.deepEqual(answer.kept, answer.big);
+});
+
+test("a function that can wait is refused in a walk's ORDER BY with the forms that work, as one error", () => {
+  const dir = dealsProject(`${HEADER}function later(d: <crm-[:Deals]->>) {
+  await sleep(1d)
+  return d.Amount
+}
+
+function ranked(run: <manual-[:Invocations]->>) {
+  ordered = crm-[d:Deals ORDER BY later(d) DESC]-> {
+    return d.Name
+  }
+  return ordered
+}
+
+listen to manual-[:Invocations]-> fire ranked
+`);
+  const checked = lf(dir, 'check');
+  assert.notEqual(checked.code, 0, checked.out);
+  assert.match(checked.out, /error MOV_CALL_NESTED 'later\(…\)' may wait .* Call it in the walk's block instead.*`Number\.sort\(list, \(x\) => x\.s\)`/);
+  assert.doesNotMatch(checked.out, /MOV_UNKNOWN_PROPERTY/);
+  assert.match(checked.out, / 1 error\(s\)/);
+});
+
 test('a call on a name nothing defines is refused at check, in a branch no run reaches too', () => {
   const dir = dealsProject(`${HEADER}function go(run: <manual-[:Invocations]->>) {
   if (false) {

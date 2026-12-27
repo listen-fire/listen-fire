@@ -212,6 +212,28 @@ fn a_pure_call_checks_in_a_wait_where() {
     assert_eq!(codes(&found), Vec::<&str>::new(), "{found:#?}");
 }
 
+/// A function the program declares, or a plugin, in a walk's WHERE or ORDER
+/// BY is refused once, naming the form that works: the call in the walk's
+/// block, and the sort or filter after the walk. The walk's alias handed to
+/// the function is the record, never a field of it.
+#[test]
+fn a_function_of_the_walks_record_in_its_where_or_order_by_is_refused_once_naming_what_works() {
+    for walk in ["s-[m:Messages WHERE f(m) == \"a\"]->", "s-[m:Messages ORDER BY f(m)]->", "s-[m:Messages WHERE t.isMember(m.`User Email`)]->"] {
+        let found = errors_of(&format!("function go() {{\n  xs = {walk} {{\n    return m.Name\n  }}\n  return xs\n}}\n"));
+        assert_eq!(codes(&found), ["MOV_CALL_NESTED"], "{walk}: {found:#?}");
+        assert!(found[0].message.contains("(…)' is not run inside a walk's WHERE or ORDER BY, which are read once per record. Call it in the walk's block instead"), "{}", found[0].message);
+        assert!(found[0].message.ends_with("`Number.sort(list, (x) => x.s)`, `filter(list, (x) => …)`"), "{}", found[0].message);
+    }
+}
+
+#[test]
+fn a_function_that_can_wait_in_a_walks_order_by_is_refused_as_one_that_may_wait() {
+    let later = "function later(m: <s-[:Message]->>) {\n  await sleep(1d)\n  return m.Name\n}\n";
+    let found = errors_of(&format!("{later}function go() {{\n  xs = s-[m:Messages ORDER BY later(m)]-> {{\n    return m.Name\n  }}\n  return xs\n}}\n"));
+    assert_eq!(codes(&found), ["MOV_CALL_NESTED"], "{found:#?}");
+    assert!(found[0].message.starts_with("'later(…)' may wait ('await'), and a walk's WHERE and ORDER BY are read once per record"), "{}", found[0].message);
+}
+
 #[test]
 fn a_call_outside_a_filter_still_binds_first() {
     // A run's walk reads its WHERE once per landing, so a call there is
