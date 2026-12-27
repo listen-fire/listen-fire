@@ -1,5 +1,11 @@
 # @listen-fire/authoring-mcp
 
+## 0.14.5
+
+### Patch Changes
+
+- f23985b: The tools ask your catalog function for the systems fresh less often, so an agent that checks over and over no longer calls the customer's systems each time. `fresh: true` is asked by getStarted (a session's first call), by every save, and by describeConnection when the agent passes its new `fetchAgain` argument, which its description keeps for a person saying a system just changed or a check naming a field the person says exists. Every other read and check asks `fresh: false`. Before, describeConnection asked `fresh: true` on every call. Serve `fresh: true` with the systems described then and `fresh: false` with descriptions up to five minutes old: on the embedded host, `host.catalog(tenant, { purpose: 'now' })` and `{ purpose: 'editing' }`.
+
 ## 0.14.4
 
 ### Patch Changes
