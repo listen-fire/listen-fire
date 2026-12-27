@@ -13,6 +13,8 @@
  * - `endedAtCheck`: runs that failed their check (`MOVENG_PARSE`,
  *   `MOVENG_CHECK`, `MOVENG_LANGUAGE_VERSION`) before a segment opened, with
  *   no host request made;
+ * - `keptChecks`: runs whose check before the segment a kept pass answered
+ *   (`RunMovementInput.keptChecks`), the checker not asked;
  * - `failedCheckMidRun`: segments that passed their check, ran, and then
  *   failed a check mid-run (`check.compatible`, an `IS <Decl>` test);
  * - `shimFaults`: segments that ended in a fault of the shim's own
@@ -23,6 +25,7 @@ export const rustRunStats: {
   segments: number;
   unsupported: Record<string, number>;
   endedAtCheck: number;
+  keptChecks: number;
   failedCheckMidRun: number;
   shimFaults: number;
   hostCalls: Record<string, number>;
@@ -30,6 +33,7 @@ export const rustRunStats: {
   segments: 0,
   unsupported: {},
   endedAtCheck: 0,
+  keptChecks: 0,
   failedCheckMidRun: 0,
   shimFaults: 0,
   hostCalls: {},
@@ -39,6 +43,7 @@ export function resetRustRunStats(): void {
   rustRunStats.segments = 0;
   rustRunStats.unsupported = {};
   rustRunStats.endedAtCheck = 0;
+  rustRunStats.keptChecks = 0;
   rustRunStats.failedCheckMidRun = 0;
   rustRunStats.shimFaults = 0;
   rustRunStats.hostCalls = {};

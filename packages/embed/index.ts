@@ -68,6 +68,7 @@ import { catalogPlugins, pluginInvoker, pluginTable, type PackagedPlugin, type P
 import { MODELS_ROLE_EMPTY, type PackagedRole } from './roles';
 import {
   ENGINE_VERSION,
+  KeptChecks,
   MovementRunFailed,
   checkAnswerInRust,
   parsePinned,
@@ -296,6 +297,12 @@ export interface EmbeddedHostOptions {
   /** The engine's other slots: models, files, write locks, a trace. */
   engine?: Omit<InProcessHostOptions, 'adapters' | 'credentials' | 'park' | 'clock'>;
   limits?: EmbeddedRunLimits;
+  /** How many passed checks the host keeps between runs, so a program run
+   *  again on the same catalog is not checked again before it runs (each
+   *  kept by the program's text, its pin, the catalog's content and the
+   *  engine's release); the oldest goes first. A whole number of at least
+   *  1. Default: 1000. */
+  checksKept?: number;
   /** The clock runs read and timers are due by. Default: the wall clock. */
   now?: () => Date;
   /** What a loaded module's context holds beyond its tenant and credential.
@@ -558,6 +565,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   // nonsense refuses the host here, not that run.
   assertMaxReturnedDepthConfigured();
   if (options.fileLimits !== undefined) checkFileLimits(options.fileLimits);
+  const keptChecks = new KeptChecks({ limit: options.checksKept ?? CHECKS_KEPT });
   const now = options.now ?? (() => new Date());
   const log = options.log ?? WARNINGS_ONLY;
   const store = options.store ?? memoryEmbeddedHostStore({ now: () => now().getTime() });
@@ -1145,7 +1153,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     try {
       // Asked on this call only, never kept on the run's record: a later step reads that record.
       const result = await marks.holding(store.runHost, () =>
-        runMovement({ ...run.input, runId: run.runId, host: hostFor(run), ...(asked.readsReturned ? { readsReturned: true } : {}) }),
+        runMovement({ ...run.input, runId: run.runId, host: hostFor(run), keptChecks, ...(asked.readsReturned ? { readsReturned: true } : {}) }),
       );
       parked = result.parked === true;
       outcome = outcomeOf(run, result);
@@ -1768,6 +1776,9 @@ interface MintedRun {
 
 /** How many programs' readings a host keeps. */
 const READINGS_KEPT = 1000;
+
+/** How many passed checks a host keeps, unless its options say. */
+const CHECKS_KEPT = 1000;
 
 /** What a saved program reads as: its name (its listens' pipelines name it),
  *  its source, its pin and its plans. */

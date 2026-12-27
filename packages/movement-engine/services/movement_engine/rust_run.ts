@@ -14,6 +14,7 @@ import { withIsoEvent } from './host_adapter';
 import { checkPinnedInRust, type CheckInput } from './program_check';
 import { refuseUnreadableReadsReturned } from './returned_depth';
 import { checkBeforeRustSegment, resumeSegmentInRust, runSegmentInRust, settleSegmentInRust } from './rust_engine';
+import { rustRunStats } from './rust_stats';
 import type { MovementRunResult, ResumeMovementInput, RunMovementInput } from './run_types';
 import { inRunContext } from './segment_context';
 
@@ -24,8 +25,14 @@ export async function runMovement(given: RunMovementInput): Promise<MovementRunR
   // The program is checked here, by the Rust checker, before its segment
   // opens, so a program that fails its check makes no host request. The
   // engine then checks it again itself (`nativeCheck`), its stamps and import
-  // link that check's; the host is never asked.
-  checkBeforeRustSegment(input, () => checkPinnedInRust(checkInputOf(input)));
+  // link that check's; the host is never asked. A host that keeps checks
+  // (`keptChecks`) is not checked again for a program that passed this same
+  // check before.
+  checkBeforeRustSegment(input, () => {
+    const check = checkInputOf(input);
+    if (input.keptChecks === undefined) checkPinnedInRust(check);
+    else if (input.keptChecks.check(check)) rustRunStats.keptChecks += 1;
+  });
   return inRunContext(input, (context) => runSegmentInRust({ input, context, checkedBefore: true }));
 }
 

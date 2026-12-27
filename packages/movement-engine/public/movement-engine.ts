@@ -27,6 +27,7 @@ export {
   checkAnswerInRust,
   checkPinnedInRust,
   functionWalksOf,
+  KeptChecks,
   parsePinned,
   throwIfBlocking,
   type CheckAnswer,

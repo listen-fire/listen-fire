@@ -27,9 +27,12 @@
 // is the right-hand side the call reads as, `start` and `end` its extent in
 // the slot's text (UTF-16 offsets).
 
+import { createHash } from 'node:crypto';
+
 import { functionWalkSchema } from 'engine-contracts';
 import {
   LANGUAGE_VERSION,
+  languageVersion as artifactLanguageVersion,
   languageVersionDiagnostic,
   checkAnswerInRust as rustCheckAnswer,
   checkSourceInRust,
@@ -97,6 +100,47 @@ export function checkPinnedInRust(input: CheckInput): Diagnostic[] {
   });
   throwIfBlocking(diagnostics);
   return diagnostics;
+}
+
+/**
+ * The checks a host keeps between runs: each program whose check before its
+ * segment passed, keyed by everything that check reads (the artifact's own
+ * release, the source, the pin, `upgradingFrom` and the catalog's content as
+ * the checker is handed it), so the same program on the same catalog is not
+ * checked again before its next run. Only a pass is kept: a program that
+ * fails is checked, and refused, every time. Up to `limit` passes are kept;
+ * the oldest goes first. The engine's own check, as each segment starts,
+ * still runs every time.
+ */
+export class KeptChecks {
+  readonly #passed = new Set<string>();
+  readonly #limit: number;
+
+  constructor(options: { limit: number }) {
+    if (!Number.isSafeInteger(options.limit) || options.limit < 1) {
+      throw new Error(`a kept check limit is a whole number of at least 1, not ${String(options.limit)}`);
+    }
+    this.#limit = options.limit;
+  }
+
+  /** `checkPinnedInRust` of `input`, unless the same check passed before.
+   *  True when a kept pass answered. */
+  check(input: CheckInput): boolean {
+    const key = checkKeyOf(input);
+    if (this.#passed.has(key)) return true;
+    checkPinnedInRust(input);
+    if (this.#passed.size >= this.#limit) this.#passed.delete(this.#passed.values().next().value ?? '');
+    this.#passed.add(key);
+    return false;
+  }
+}
+
+/** Everything `checkPinnedInRust` reads, as one key. */
+function checkKeyOf(input: CheckInput): string {
+  return createHash('sha256')
+    .update(JSON.stringify([artifactLanguageVersion(), input.source, input.languageVersion ?? LANGUAGE_VERSION, input.upgradingFrom ?? null]))
+    .update(JSON.stringify(input.catalog))
+    .digest('hex');
 }
 
 /** `checkPinnedInRust`, answered as data (the `check.program` host call): the

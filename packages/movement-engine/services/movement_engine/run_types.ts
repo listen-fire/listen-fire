@@ -7,11 +7,16 @@
 import type { ResumeInput, RunInput, WriteRecord as RecordedWrite } from 'engine-contracts';
 import type { ExtractSiteSummary } from './provenance';
 import type { EngineHost } from './host';
+import type { KeptChecks } from './program_check';
 
 /** A run's input: the data is the contract's (`engine-contracts`), and the
  *  host is everything the run reaches outside its program (`host.ts`). */
 export interface RunMovementInput extends RunInput {
   host: EngineHost;
+  /** The checks the caller keeps between its runs: a program that passed
+   *  this same check before is not checked again before its segment opens.
+   *  Absent: every run is checked. */
+  keptChecks?: KeptChecks;
 }
 
 /** Why a run paused: the limit it met, with what it had spent against it and
