@@ -12,12 +12,13 @@ import { defineModule, type AdapterModuleMethods, type ModuleContext } from 'mod
 import { createEmbeddedHost, type EmbeddedHost } from '..';
 
 /** A notes system: `Note` with the fields `fields` holds now; each
- *  description of it counted, and failing while `down` says so. */
-function notesSystem() {
+ *  description of it counted, and failing while `down` says so. A second
+ *  one is the same module under another name (`type`). */
+function notesSystem(type = 'notes') {
   const system = { fields: ['Title', 'Tag'], describes: 0, down: false };
   const create = (_ctx: ModuleContext): AdapterModuleMethods => {
     const adapter: Adapter = {
-      adapterType: 'notes',
+      adapterType: type,
       supportedTriggers: ['webhook'],
       runtimeCapabilities: () => BASE_RUNTIME_CAPABILITIES,
       // A description starts here; a write asks `describe` too, as it runs.
@@ -39,7 +40,7 @@ function notesSystem() {
       resolveEntity: async () => ({ candidates: [] }),
       getFieldValue: async () => null,
       getRelated: async () => [],
-      createRecord: async ({ recordType, fields }) => ({ adapterType: 'notes', externalId: 'n1', recordType, data: { ...fields } }),
+      createRecord: async ({ recordType, fields }) => ({ adapterType: type, externalId: 'n1', recordType, data: { ...fields } }),
       updateRecord: async () => {
         throw new Error('not used');
       },
@@ -51,17 +52,17 @@ function notesSystem() {
   };
   const module = defineModule({
     kind: 'adapter',
-    name: '@test/notes',
+    name: `@test/${type}`,
     manifest: {
-      adapterType: 'notes',
+      adapterType: type,
       displayName: 'Notes',
       description: 'A notes service.',
       supportedTriggers: ['webhook'],
       methods: ['listEntryPoints', 'describe', 'resolveEntity', 'getFieldValue', 'getRelated', 'createRecord'],
-      declaredCredentials: ['notes'],
+      declaredCredentials: [type],
       introspectedSchema: true,
     },
-    credentials: [{ name: 'notes', kind: 'static', fields: [{ name: 'book' }] }],
+    credentials: [{ name: type, kind: 'static', fields: [{ name: 'book' }] }],
     create,
   });
   return { system, module };
@@ -111,6 +112,51 @@ async function runOk(host: EmbeddedHost, program: string): Promise<boolean> {
   const outcomes = await host.run('acme', { program });
   return outcomes.length === 1 && outcomes[0]?.outcome.ok === true;
 }
+
+/** `writer` for a second system, `jots`, connected as `east`. */
+function jotter(field: string): string {
+  return writer(field).replace('import { notes } from adapters', 'import { jots } from adapters').replace('{ north }', '{ east }').replace('connect notes using north', 'connect jots using east');
+}
+
+/** Two systems on one tenant: `north` (notes) and `east` (jots). */
+async function twoSystems() {
+  const clock = { now: new Date('2026-12-27T10:00:00.000Z') };
+  const notes = notesSystem();
+  const jots = notesSystem('jots');
+  const host = createEmbeddedHost({ modules: [notes.module, jots.module], now: () => clock.now });
+  await host.connect('acme', { name: 'north', module: notes.module, credential: { book: 'north' } });
+  await host.connect('acme', { name: 'east', module: jots.module, credential: { book: 'east' } });
+  const later = (seconds: number) => {
+    clock.now = new Date(clock.now.getTime() + seconds * 1000);
+  };
+  return { host, notes: notes.system, jots: jots.system, later };
+}
+
+describe('a run describes again only the systems its program uses', () => {
+  it('after the run limit, a run of a program that uses one system asks only that one', async () => {
+    const { host, notes, jots, later } = await twoSystems();
+    expect((await host.save('acme', { name: 'a', source: writer('Tag') })).saved).toBe(true);
+    later(3_601);
+    const before = { notes: notes.describes, jots: jots.describes };
+    expect(await runOk(host, 'a')).toBe(true);
+    expect(notes.describes).toBeGreaterThan(before.notes);
+    expect(jots.describes).toBe(before.jots);
+  });
+
+  it('a system the program does not use, described again and changed, costs its run no check', async () => {
+    const { host, notes, jots, later } = await twoSystems();
+    await host.save('acme', { name: 'a', source: writer('Tag') });
+    await host.save('acme', { name: 'b', source: jotter('Tag') });
+    jots.fields.push('Colour');
+    later(3_601);
+    // A run of the jots program describes jots again, and its description changed.
+    const before = jots.describes;
+    expect(await runOk(host, 'b')).toBe(true);
+    expect(jots.describes).toBeGreaterThan(before);
+    const notesRun = await counted(notes, () => runOk(host, 'a'));
+    expect([notesRun.result, notesRun.checked, notesRun.cached]).toEqual([true, 0, 1]);
+  });
+});
 
 describe('the check cache of the embedded host', () => {
   it('checks at save: two runs and a wake then check nothing', async () => {

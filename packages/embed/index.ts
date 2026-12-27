@@ -76,6 +76,7 @@ import {
   resumeMovement,
   runMovement,
   settleRaceFrame,
+  type CheckCacheSlot,
   type MovementRunResult,
   type MovementWriteRecord,
 } from 'movement-engine/public/movement-engine';
@@ -310,6 +311,16 @@ export interface EmbeddedRunLimits extends SegmentLimits {
  * is how soon a change made in the system reaches a check.
  */
 export type CatalogPurpose = 'run' | 'editing' | 'now';
+
+/** A read of a tenant's catalog: `purpose` says how old a description it
+ *  asks about may be; `uses`, when given, names the connections it asks
+ *  about (a run's program's), and every other stays as it is, however old. */
+interface CatalogRead {
+  purpose: CatalogPurpose;
+  uses?: ReadonlySet<string>;
+}
+
+type CheckCacheEntry = NonNullable<CheckCacheSlot['kept']>;
 
 /**
  * A module the host installs from a package (`@lf/slack`): a program connects
@@ -748,8 +759,19 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   // The connections a warning was given for since their last good load or connect.
   const warnedNoStateId = new Set<string>();
   // Each tenant's last catalog, and its JSON, which a rebuild from unchanged descriptions returns again.
-  // `oldestMs`: when its oldest description was fetched.
-  const catalogs = new Map<string, { snapshot: CatalogSnapshot; text: string; oldestMs: number }>();
+  // `builtFrom`: `describedVersion` when it was built; a description fetched since makes it old.
+  const catalogs = new Map<string, { snapshot: CatalogSnapshot; text: string; builtFrom: number }>();
+  let describedVersion = 0;
+  // The connections each saved program's text uses (`usesOf`), by tenant and content; undefined: every one.
+  const uses = new Map<string, ReadonlySet<string> | undefined>();
+  const usesKey = (tenant: string, saved: SavedProgram): string => JSON.stringify([tenant, contentKeyOf(saved)]);
+  /** Note the connections `entry`, a check of `saved`'s text, read. */
+  const noteUses = (tenant: string, saved: SavedProgram, entry: CheckCacheEntry | undefined): void => {
+    const key = usesKey(tenant, saved);
+    uses.delete(key);
+    if (uses.size >= (options.checksKept ?? CHECKS_KEPT)) uses.delete(uses.keys().next().value ?? '');
+    uses.set(key, entry?.systems === undefined ? undefined : new Set(entry.systems.map(({ connection }) => connection)));
+  };
   // A run's first segment takes no lease: each step holds its arrival mark
   // here instead, so a tick's sweep keeps what it may yet read.
   const marks = heldMarks();
@@ -1006,22 +1028,27 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
   };
 
   // Outside any run: a module's calls here may read its state, never write it.
-  const buildCatalog = (tenant: string, purpose: CatalogPurpose): Promise<CatalogSnapshot> => inCallOrigin({ kind: 'command' }, () => catalogOf(tenant, purpose));
+  const buildCatalog = (tenant: string, read: CatalogRead): Promise<CatalogSnapshot> => inCallOrigin({ kind: 'command' }, () => catalogOf(tenant, read));
 
   /** Each connection's description, by its key, and when it was fetched. */
-  const described = new Map<string, { schema: Awaited<ReturnType<typeof introspectAdapter>>['schema']; fetchedAtMs: number }>();
+  const described = new Map<string, { tenant: string; name: string; schema: Awaited<ReturnType<typeof introspectAdapter>>['schema']; fetchedAtMs: number }>();
+
+  /** Whether `read` asks for the description of `tenant`'s connection `name` by age. */
+  const asksAbout = (read: CatalogRead, name: string): boolean => read.uses === undefined || read.uses.has(name);
 
   /** `connection`'s description, described again first when the one kept is
-   *  older than `purpose` allows. A describe that fails keeps the one the
-   *  host has: the caller goes on with it, and the next asks again. */
-  const describedOf = async (tenant: string, connection: StoredConnection, purpose: CatalogPurpose) => {
+   *  older than `read` allows; one `read` does not ask about stays as it is,
+   *  however old. A describe that fails keeps the one the host has: the
+   *  caller goes on with it, and the next asks again. */
+  const describedOf = async (tenant: string, connection: StoredConnection, read: CatalogRead) => {
     const { module, instance } = await load(tenant, connection);
     const key = connectionKey(tenant, connection.name);
     const kept = described.get(key);
-    if (kept !== undefined && now().getTime() - kept.fetchedAtMs <= describedWithinMs(purpose)) return { module, schema: kept.schema };
+    if (kept !== undefined && (!asksAbout(read, connection.name) || now().getTime() - kept.fetchedAtMs <= describedWithinMs(read.purpose))) return { module, schema: kept.schema };
     try {
       const { schema } = await introspectAdapter(instance.adapter, module.manifest);
-      described.set(key, { schema, fetchedAtMs: now().getTime() });
+      described.set(key, { tenant, name: connection.name, schema, fetchedAtMs: now().getTime() });
+      describedVersion += 1;
       return { module, schema };
     } catch (error) {
       if (kept === undefined) throw error;
@@ -1030,11 +1057,11 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     }
   };
 
-  const catalogOf = async (tenant: string, purpose: CatalogPurpose): Promise<CatalogSnapshot> => {
+  const catalogOf = async (tenant: string, read: CatalogRead): Promise<CatalogSnapshot> => {
     const connections = await store.connections.list(tenant);
     const adapters = new Map<string, CatalogAdapterInput & { schemas: NonNullable<CatalogAdapterInput['schemas']> }>();
     for (const connection of connections) {
-      const { module, schema } = await describedOf(tenant, connection, purpose);
+      const { module, schema } = await describedOf(tenant, connection, read);
       const installedFrom = packages.get(connection.adapterType);
       const entry = adapters.get(connection.adapterType) ?? { manifest: module.manifest, schemas: {}, ...(installedFrom !== undefined ? { package: installedFrom } : {}) };
       entry.schemas[connection.name] = schema;
@@ -1055,26 +1082,59 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     });
   };
 
-  /** The tenant's catalog for `purpose`. The same descriptions give the
-   *  same snapshot, so what is kept by snapshot (the checks' stamps) stays. */
-  const catalog = async (tenant: string, read: { purpose?: CatalogPurpose } = {}): Promise<CatalogSnapshot> => {
-    const purpose = read.purpose ?? 'run';
+  /** The tenant's catalog, each description `read` asks about no older than
+   *  its purpose allows. The same descriptions give the same snapshot, so
+   *  what is kept by snapshot (the checks' stamps) stays. */
+  const catalogFor = async (tenant: string, read: CatalogRead): Promise<CatalogSnapshot> => {
     const kept = catalogs.get(tenant);
-    if (kept !== undefined && now().getTime() - kept.oldestMs <= describedWithinMs(purpose)) return kept.snapshot;
-    const startedMs = now().getTime();
-    const snapshot = await buildCatalog(tenant, purpose);
-    const oldestMs = Math.min(startedMs, ...[...described.entries()].filter(([key]) => key.startsWith(connectionKey(tenant, ''))).map(([, { fetchedAtMs }]) => fetchedAtMs));
+    const young = (): boolean =>
+      [...described.values()].every((one) => one.tenant !== tenant || !asksAbout(read, one.name) || now().getTime() - one.fetchedAtMs <= describedWithinMs(read.purpose));
+    if (kept !== undefined && kept.builtFrom === describedVersion && young()) return kept.snapshot;
+    const snapshot = await buildCatalog(tenant, read);
     const text = JSON.stringify(snapshot);
     const same = kept !== undefined && kept.text === text;
-    catalogs.set(tenant, { snapshot: same ? kept.snapshot : snapshot, text, oldestMs });
+    catalogs.set(tenant, { snapshot: same ? kept.snapshot : snapshot, text, builtFrom: describedVersion });
     return same ? kept.snapshot : snapshot;
+  };
+
+  const catalog = (tenant: string, read: { purpose?: CatalogPurpose } = {}): Promise<CatalogSnapshot> => catalogFor(tenant, { purpose: read.purpose ?? 'run' });
+
+  /** The connections a run of `saved` uses, by the last check of its text
+   *  this host kept: undefined when that check read every connected system,
+   *  or when the text does not check. With none kept, the text is checked
+   *  first on the descriptions the host has, of any age, to learn them. */
+  const usesOf = async (tenant: string, saved: SavedProgram): Promise<ReadonlySet<string> | undefined> => {
+    const key = usesKey(tenant, saved);
+    if (!uses.has(key)) {
+      const input = { source: saved.source, catalog: await catalogFor(tenant, { purpose: 'run', uses: new Set() }), languageVersion: saved.languageVersion };
+      try {
+        keptChecks.answerOf(input);
+      } catch (error) {
+        if (!(error instanceof MovementEngineError)) throw error;
+      }
+      noteUses(tenant, saved, keptChecks.entryOf(input));
+    }
+    return uses.get(key);
+  };
+
+  /** The catalog for a run of `programs` (a delivery's listening programs,
+   *  or a run's one): only the connections they use are described again
+   *  when older than a run allows. */
+  const catalogForRun = async (tenant: string, programs: readonly SavedProgram[]): Promise<CatalogSnapshot> => {
+    const used = new Set<string>();
+    for (const saved of programs) {
+      const of = await usesOf(tenant, saved);
+      if (of === undefined) return catalogFor(tenant, { purpose: 'run' });
+      for (const name of of) used.add(name);
+    }
+    return catalogFor(tenant, { purpose: 'run', uses: used });
   };
 
   /** Every description of `tenant`'s, or of its connection `name`, is
    *  fetched again on next use. */
   const forgetDescribed = (tenant: string, name?: string): void => {
-    for (const key of [...described.keys()]) {
-      if (name !== undefined ? key === connectionKey(tenant, name) : key.startsWith(connectionKey(tenant, ''))) described.delete(key);
+    for (const [key, one] of [...described.entries()]) {
+      if (one.tenant === tenant && (name === undefined || one.name === name)) described.delete(key);
     }
     catalogs.delete(tenant);
   };
@@ -1188,7 +1248,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
    *  by the program's content; null for one that no longer checks. */
   const stampsByCatalog = new WeakMap<CatalogSnapshot, Map<string, Stamps | null>>();
   const stampsOf = async (tenant: string, saved: SavedProgram, key: string): Promise<Stamps | null> => {
-    const snapshot = await catalog(tenant);
+    const snapshot = await catalogForRun(tenant, [saved]);
     let known = stampsByCatalog.get(snapshot);
     if (known === undefined) {
       known = new Map();
@@ -1234,7 +1294,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     // Each record a wait is owed on, by where the delivery handed it.
     const heads = new Map<string, AwaitHead>();
     const owed: Array<{ run: MintedRun; edge: string; connection: string | undefined; head: string }> = [];
-    const adapter = (await catalog(tenant)).adapters[delivery.adapterType];
+    const adapter = (await catalogForRun(tenant, minted.map(({ saved }) => saved))).adapters[delivery.adapterType];
     for (const run of minted) {
       const stamps = await stampsOf(tenant, run.saved, run.key);
       if (stamps === null) continue;
@@ -1337,7 +1397,7 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
         firedAt: firedAtIso,
         seed,
         teamId: tenantIdOf(tenant),
-        catalog: await catalog(tenant),
+        catalog: await catalogForRun(tenant, [program]),
         credentialIds: Object.fromEntries(connections.flatMap(({ name, credentialRef }) => (credentialRef !== undefined ? [[name, credentialRef]] : []))),
         limits: segmentLimits,
         triggerMark: fire.arrivalMark,
@@ -1381,6 +1441,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     } catch (error) {
       outcome = failureOf(run, error);
     }
+    // A check the run made afresh may read other systems than the last: the next run describes those.
+    const checked = keptChecks.entryOf(checkInputOf(run.input));
+    if (checked !== undefined) noteUses(tenant, program, checked);
     await store.runs.put(run);
     // A run that parked was marked so by its park's write.
     if (!parked) await settleRun(run, settled(outcome.outcome.ok ? 'completed' : 'failed', outcome.outcome));
@@ -1441,7 +1504,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       const nowMs = at.getTime();
       // A listen reads an arrival's fields by the names its program writes,
       // which its connection's schema maps from the ids its module keys them by.
-      const adapter = (await catalog(tenant)).adapters[delivery.adapterType];
+      // Only the systems of the programs that listen for it are described again.
+      const listening = reading.filter(({ read }) => read.listens.some((listen) => listen.plan.adapter === delivery.adapterType)).map(({ saved }) => saved);
+      const adapter = (await catalogForRun(tenant, listening)).adapters[delivery.adapterType];
       const minted: MintedRun[] = [];
       const unjudged: Array<Omit<ArrivalNotJudged, 'deliveryId'>> = [];
       for (const [index, arrival] of delivery.arrivals.entries()) {
@@ -1588,7 +1653,8 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
     } else if (delivery.connection !== undefined) {
       throw new Error(`"${adapterType}" is a unit every tenant has, with no connection: its delivery names "${delivery.connection}" and runs nothing`);
     }
-    const schemas = (await catalog(tenant)).adapters[adapterType]?.schemas ?? {};
+    // The descriptions as the host has them: routing a delivery describes no system again.
+    const schemas = (await catalogFor(tenant, { purpose: 'run', uses: new Set() })).adapters[adapterType]?.schemas ?? {};
     const reached = delivery.connection !== undefined ? [schemas[delivery.connection]] : Object.values(schemas);
     const roots = new Set(reached.flatMap((schema) => Object.keys(schema?.collections ?? {})));
     for (const [index, arrival] of delivery.arrivals.entries()) {
@@ -1932,7 +1998,9 @@ export function createEmbeddedHost(options: EmbeddedHostOptions): EmbeddedHost {
       const listens = listenPlansOf(answer);
       const problems = listens.flatMap(unfiredHere);
       if (problems.length > 0) return { saved: false, problems };
-      await store.programs.put(tenant, { name, source, languageVersion: ENGINE_VERSION, listens, landingTypes: landingTypesOf(answer) });
+      const saved = { name, source, languageVersion: ENGINE_VERSION, listens, landingTypes: landingTypesOf(answer) };
+      await store.programs.put(tenant, saved);
+      noteUses(tenant, saved, keptChecks.entryOf({ source, catalog: snapshot, languageVersion: ENGINE_VERSION }));
       return { saved: true, listens: listens.length };
     },
 
