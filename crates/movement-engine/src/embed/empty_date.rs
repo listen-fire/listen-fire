@@ -16,7 +16,7 @@ fn catalog() -> Catalog {
                 "Total": { "properties": { "Note": "text" }, "edges": {} }
             },
             "collections": { "Row": { "target": "Row", "readable": false, "listenable": true, "delivery": "connection" }, "Owner": { "target": "Owner", "readable": false, "listenable": true, "delivery": "connection" }, "Totals": { "target": "Total" } },
-            "writableRoots": { "Total": { "fields": { "Note": "text" }, "resultShape": { "externalId": "text" } } }
+            "writableRoots": { "Total": { "fields": { "Note": "json" }, "resultShape": { "externalId": "text" } } }
         } } } },
         "credentials": {},
         "plugins": {}
@@ -60,7 +60,9 @@ impl Adapters for Sheet {
     }
 }
 
-/// What `Note: expr` writes when a row arrives whose `Due` is `due`.
+/// What `Note: expr` writes when a row arrives whose `Due` is `due`. `Note`
+/// holds any data, so a date is handed on as it is read, where a text field
+/// would refuse it.
 fn noted(expr: &str, due: Data) -> Result<String, String> {
     let source = format!("import {{ sheet }} from adapters\nstore = connect sheet\nfunction m(r: <store-[:Row]->>) {{\n  write store-[:Totals]-> {{ Note: {expr} }}\n}}\nlisten to store-[:Row]-> fire m\n");
     let catalog = catalog();
