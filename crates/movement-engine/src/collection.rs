@@ -575,10 +575,10 @@ impl Run<'_> {
             async move {
                 let index = indices[position];
                 let state = self.open_flow(fork.branch(index));
-                // Only a function handed the carried value reads earlier answers.
-                let snapshot = if op.carries() { answers.borrow().clone() } else { Vec::new() };
-                answers_read(snapshot.len());
-                let (outcome, mut state) = self.in_flow(state, self.member(run, index, &snapshot)).await;
+                // Read as the member starts: a fold's members run one after
+                // another, so the answer before it is already in.
+                let carried = op.carries().then(|| carried_before(op, &answers.borrow()[..index], &run.init));
+                let (outcome, mut state) = self.in_flow(state, self.member(run, index, carried)).await;
                 let mut held = false;
                 match outcome {
                     Ok(value) => {
@@ -660,18 +660,14 @@ impl Run<'_> {
     /// function captured, its parameters bound from the member (and for
     /// `REDUCE` what the members before it carried), inside its boundary
     /// and, for a function named, as a call by that name.
-    async fn member(&self, run: &CollectionRun, index: usize, answers: &[Option<Option<Js>>]) -> Result<Js, Stop> {
+    async fn member(&self, run: &CollectionRun, index: usize, carried: Option<Js>) -> Result<Js, Stop> {
         let member = &run.members[index];
         let op = run.op.op;
         let values: Vec<Js> = op
             .handed()
             .iter()
             .map(|handed| match handed {
-                Handed::Carried => {
-                    let before: Vec<Option<Js>> = answers[..index].iter().map(|a| a.clone().flatten()).collect();
-                    answers_read(before.len());
-                    carried_by(op, &before, &run.init)
-                }
+                Handed::Carried => carried.clone().unwrap_or_else(|| unreachable!("a fold's member is handed what the members before it carried")),
                 // `List.map2`'s members are the pairs it prepared.
                 Handed::Member if op == CollectionOp::Map2 => place(member, 0),
                 Handed::Member => member.clone(),
@@ -989,7 +985,24 @@ fn carried(answers: &[Option<Js>], init: &Js) -> Js {
 /// is the first place of the last pair, `List.foldUntil`'s the last
 /// answer's `value`, every other fold's the last answer itself.
 fn carried_by(op: CollectionOp, answers: &[Option<Js>], init: &Js) -> Js {
-    let Some(last) = answers.iter().rev().flatten().next() else { return init.clone() };
+    carried_of(op, answers.iter().rev().flatten().next(), init)
+}
+
+/// What the members before one carried, read in place from the last that
+/// answered back: the members left out on the way are passed over, none
+/// copied.
+fn carried_before(op: CollectionOp, answers: &[Option<Option<Js>>], init: &Js) -> Js {
+    let mut looked = 0;
+    let last = answers.iter().rev().find_map(|answer| {
+        looked += 1;
+        answer.as_ref().and_then(Option::as_ref)
+    });
+    answers_read(looked);
+    carried_of(op, last, init)
+}
+
+fn carried_of(op: CollectionOp, last: Option<&Js>, init: &Js) -> Js {
+    let Some(last) = last else { return init.clone() };
     match op {
         CollectionOp::MapFold => place(last, 0),
         CollectionOp::FoldUntil => field_of(last, "value"),
