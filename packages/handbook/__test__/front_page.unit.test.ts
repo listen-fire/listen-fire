@@ -10,8 +10,10 @@ import { proseViolations } from '../prose_rules';
 import { HANDBOOK_CATALOG } from '../testing';
 
 /** The page is read on every build; past this it stops being a front page.
- *  810, not 800: the build loop's pointer at the micro example lookup. */
-const WORD_CEILING = 810;
+ *  810, not 800: the build loop's pointer at the micro example lookup.
+ *  860: the page lists every statement and expression word that cannot be a
+ *  name, and shows how a value is chosen outside a walk's brackets. */
+const WORD_CEILING = 860;
 
 const words = (text: string) => text.split(/\s+/).filter(Boolean).length;
 
@@ -64,6 +66,28 @@ describe('the front page', () => {
     const front = frontSection('statements');
     expect(front.ok).toBe(true);
     if (front.ok) for (const word of listed(/Never names: (.*)\./.exec(front.content)?.[1] ?? '')) expect(words).toContain(word);
+  });
+
+  // The front page names the words that start a statement and the words an
+  // expression reads as themselves, and sums up the rest as core words and
+  // namespaces; a word the parser refuses for either of the first two is on it.
+  it('lists on the front page every statement word and expression word a binding is refused', () => {
+    const listed = (text: string) => [...text.matchAll(/`([A-Za-z]+)`/g)].map((m) => m[1]);
+    const reference = /A name you coin is never a word of the language.*They are (.*)\.\n/.exec(referenceChapter.content)?.[1] ?? '';
+    const front = frontSection('statements');
+    expect(front.ok).toBe(true);
+    const onFront = front.ok ? listed(/Never names: (.*)\./.exec(front.content)?.[1] ?? '') : [];
+    const missing = listed(reference).filter((word) => {
+      const source = `function f(t: <text>) {\n  ${word} = 1\n}\n`;
+      let said: string;
+      try {
+        said = checkSourceInRust(source, HANDBOOK_CATALOG, { languageVersion: LANGUAGE_VERSION }).map((d) => d.message).find((m) => m.includes("can't be a name")) ?? '';
+      } catch (error) {
+        said = error instanceof Error ? error.message : String(error);
+      }
+      return /starts a statement|expression word/.test(said) && !onFront.includes(word);
+    });
+    expect(missing).toEqual([]);
   });
 
   it('carries every concept with no TypeScript analogue', () => {

@@ -50,12 +50,13 @@ export const TS_EXCEPT: readonly FrontEntry[] = [
   {
     anchor: 'statements',
     title: 'Statements',
-    text: 'Comments start with `#`; no semicolons. A name is bound once, `name = value`, with no `let` or `const`. Never names: `all`, `await`, `callback`, `delete`, `edge`, `else`, `export`, `extract`, `fire`, `function`, `if`, `import`, `link`, `listen`, `movement`, `refresh`, `return`, `shape`, `unlink`, `write`, or core words and namespaces (`count`, `Text`).',
+    text: 'Comments start with `#`; no semicolons. A name is bound once, `name = value`, with no `let` or `const`. Never names: `all`, `and`, `await`, `callback`, `contains`, `delete`, `edge`, `else`, `end`, `exists`, `export`, `extract`, `fail`, `false`, `fire`, `function`, `if`, `import`, `in`, `link`, `listen`, `movement`, `not`, `null`, `or`, `refresh`, `return`, `shape`, `then`, `true`, `unlink`, `write`, or core words and namespaces (`count`, `Text`).',
   },
   {
     anchor: 'operators',
     title: 'Operators',
-    text: '`==` compares and never converts (no `===`). Inside a walk\'s brackets a test reads like SQL: `AND`, `OR`, `NOT`, `IN`.',
+    text: '`==` compares and never converts (no `===`). A value is chosen with `c ? a : b` (`if` is a statement) and conditions join with `&&`, `||`, `!`. Inside a walk\'s brackets a test reads like SQL: `AND`, `OR`, `NOT`, `IN`.',
+    example: { body: 'kind = !(m.From == "") && m.From != "" ? 1 : 2' },
   },
   {
     anchor: 'strings-and-names',
