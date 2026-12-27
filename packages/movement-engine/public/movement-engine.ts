@@ -31,6 +31,7 @@ export {
   parsePinned,
   throwIfBlocking,
   type CheckAnswer,
+  type CheckCacheSlot,
   type CheckInput,
   type LinkData,
   type LinkedImportData,

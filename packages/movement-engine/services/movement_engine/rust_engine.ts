@@ -14,7 +14,7 @@
 // program in the repository to that (rust_reachability.unit.test.ts). Each
 // segment is logged once (`noteEngine`) and counted (`rustRunStats`).
 
-import { EngineStackRanOut, openEngineSegment } from 'movement-lang';
+import { EngineStackRanOut, isCheckCacheEntry, openEngineSegment } from 'movement-lang';
 
 import { RunCostCapExceeded } from '../../lib/run_cost';
 import { extractionTierAssignments, runChatModels } from './ai_tiers';
@@ -27,8 +27,9 @@ import { deploymentWallClockSeconds, maxFileChars, segmentLimitsFor, wallClockEx
 import type { MovementRunResult, ResumeMovementInput, RunMovementInput } from './run_types';
 import type { SettleRaceInput } from 'engine-contracts';
 import type { RunContext } from './segment_context';
+import type { CheckCacheSlot } from './program_check';
 import { serve, type RouteContext } from './rust_host';
-import { recordRunEngine, rustRunStats } from './rust_stats';
+import { recordRunEngine, rustRunStats, type CheckMade } from './rust_stats';
 import { filesInFireArgs, filesInParkState, REFUSED, RustShimError, WireOut, plainJson, record, string } from './rust_wire';
 
 export { RustShimError, plainJson } from './rust_wire';
@@ -159,6 +160,7 @@ async function segmentInRust(
       hostErrors,
       wire,
     });
+    handBackCheck(done, input.checkCache);
     outcome = readRunResult(done, { context, hostErrors, wire });
   } catch (error) {
     // A driver that did not check before the segment opened (run.ts does):
@@ -182,6 +184,21 @@ async function segmentInRust(
   if ('declined' in outcome) throw unsupportedInRust(input, outcome.declined);
   noteEngine(input, RAN);
   return outcome.ran;
+}
+
+/** How a segment whose host keeps checks came by its check's answer
+ *  (`done.check`), counted; and the fresh answer it made, handed to the
+ *  host's cache. */
+function handBackCheck(done: unknown, slot: CheckCacheSlot | undefined): void {
+  if (slot === undefined || typeof done !== 'object' || done === null) return;
+  const check = 'check' in done ? done.check : undefined;
+  if (isCheckMade(check)) rustRunStats.engineChecks[check] += 1;
+  const fresh = 'freshCheck' in done ? done.freshCheck : undefined;
+  if (isCheckCacheEntry(fresh)) slot.keep(fresh);
+}
+
+function isCheckMade(value: unknown): value is CheckMade {
+  return typeof value === 'string' && Object.hasOwn(rustRunStats.engineChecks, value);
 }
 
 /** A segment the Rust engine (or this shim, on its behalf) would not run:
@@ -499,6 +516,9 @@ function segmentInput(
       // does, not the run's list sent on the catalog below.
       nativeCheck: true,
       snapshotModels: input.catalog.models ?? null,
+      // The host keeps the check's answer as a cache: the kept one, which
+      // the engine uses only under a key it computes itself.
+      ...(input.checkCache !== undefined ? { checkCache: input.checkCache.kept !== undefined ? { kept: input.checkCache.kept } : {} } : {}),
       // The pin the run is under, written out (absent on the input, this
       // release's): the engine holds it to the rule again at its entry.
       languageVersion: context.languageVersion,

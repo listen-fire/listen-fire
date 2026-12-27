@@ -11,7 +11,7 @@ import { refuseUnsupportedParkStateVersion, type RunInput, type SettleRaceInput 
 import { MovementEngineError, MovementRunFailed, PARKED_ON_TYPESCRIPT } from './errors';
 import type { EngineHost } from './host';
 import { withIsoEvent } from './host_adapter';
-import { checkPinnedInRust, type CheckInput } from './program_check';
+import { checkPinnedInRust, type CheckCacheSlot, type CheckInput } from './program_check';
 import { refuseUnreadableReadsReturned } from './returned_depth';
 import { checkBeforeRustSegment, resumeSegmentInRust, runSegmentInRust, settleSegmentInRust } from './rust_engine';
 import { rustRunStats } from './rust_stats';
@@ -28,12 +28,19 @@ export async function runMovement(given: RunMovementInput): Promise<MovementRunR
   // link that check's; the host is never asked. A host that keeps checks
   // (`keptChecks`) is not checked again for a program that passed this same
   // check before.
-  checkBeforeRustSegment(input, () => {
+  // A host that keeps checks hands the segment the kept answer of that
+  // check (`checkCache`), and the engine checks nothing.
+  const checkCache = checkBeforeRustSegment(input, (): CheckCacheSlot | undefined => {
     const check = checkInputOf(input);
-    if (input.keptChecks === undefined) checkPinnedInRust(check);
-    else if (input.keptChecks.check(check)) rustRunStats.keptChecks += 1;
+    if (input.keptChecks === undefined) {
+      checkPinnedInRust(check);
+      return input.checkCache;
+    }
+    if (input.keptChecks.check(check)) rustRunStats.keptChecks += 1;
+    return input.checkCache ?? input.keptChecks.slotFor(check);
   });
-  return inRunContext(input, (context) => runSegmentInRust({ input, context, checkedBefore: true }));
+  const handed = checkCache !== undefined ? { ...input, checkCache } : input;
+  return inRunContext(handed, (context) => runSegmentInRust({ input: handed, context, checkedBefore: true }));
 }
 
 /**

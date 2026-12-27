@@ -35,13 +35,16 @@ import {
   languageVersion as artifactLanguageVersion,
   languageVersionDiagnostic,
   checkAnswerInRust as rustCheckAnswer,
+  checkAnswerOf,
+  checkCacheEntryInRust,
   checkSourceInRust,
 } from 'movement-lang';
 import { rustParseProgram } from 'movement-lang/parser/rust_parser';
 
 import type { FunctionWalk } from 'engine-contracts';
-import type { CatalogSnapshot, CheckAnswer, Diagnostic, LanguageVersion, Program } from 'movement-lang';
+import type { CatalogSnapshot, CheckAnswer, CheckCacheEntry, Diagnostic, LanguageVersion, Program } from 'movement-lang';
 
+import { runChatModels } from './ai_tiers';
 import { MovementEngineError } from './errors';
 
 /**
@@ -103,17 +106,20 @@ export function checkPinnedInRust(input: CheckInput): Diagnostic[] {
 }
 
 /**
- * The checks a host keeps between runs: each program whose check before its
- * segment passed, keyed by everything that check reads (the artifact's own
- * release, the source, the pin, `upgradingFrom` and the catalog's content as
- * the checker is handed it), so the same program on the same catalog is not
- * checked again before its next run. Only a pass is kept: a program that
+ * The checks a host keeps between runs, as a cache (docs/contracts/
+ * host-families.md, "The check cache"): for each program whose check passed,
+ * the engine's own answer of that check, filed under everything the check
+ * reads (the artifact's own release, the source, the pin, `upgradingFrom` and
+ * the catalog's content as the checker is handed it). A run of the same
+ * program on the same catalog is not checked before its segment, and its
+ * segment is handed the answer: the engine checks only when the answer's
+ * key, which it computes itself, does not match, and then hands back a fresh
+ * answer, which replaces the kept one. Only a pass is kept: a program that
  * fails is checked, and refused, every time. Up to `limit` passes are kept;
- * the oldest goes first. The engine's own check, as each segment starts,
- * still runs every time.
+ * the oldest goes first. A cache lost costs a check, never a different run.
  */
 export class KeptChecks {
-  readonly #passed = new Set<string>();
+  readonly #kept = new Map<string, CheckCacheEntry | null>();
   readonly #limit: number;
 
   constructor(options: { limit: number }) {
@@ -123,16 +129,77 @@ export class KeptChecks {
     this.#limit = options.limit;
   }
 
-  /** `checkPinnedInRust` of `input`, unless the same check passed before.
+  /** The check of `input` before its segment, unless the same check passed
+   *  before: made by the engine, whose answer is kept for the segment. A
+   *  text it refuses is checked by `checkPinnedInRust`, which throws why.
    *  True when a kept pass answered. */
   check(input: CheckInput): boolean {
-    const key = checkKeyOf(input);
-    if (this.#passed.has(key)) return true;
-    checkPinnedInRust(input);
-    if (this.#passed.size >= this.#limit) this.#passed.delete(this.#passed.values().next().value ?? '');
-    this.#passed.add(key);
+    if (this.#kept.has(checkKeyOf(input))) return true;
+    if (this.answerOf(input) === undefined) {
+      checkPinnedInRust(input);
+      this.#set(checkKeyOf(input), null);
+    }
     return false;
   }
+
+  /** The answer of `input`'s check: the kept one, else made now by the
+   *  engine and kept. Undefined for a text the engine's check refuses, of
+   *  which nothing is kept. Throws for a pin or a parse it refuses, as
+   *  `parsePinned`. */
+  answerOf(input: CheckInput): CheckAnswer | undefined {
+    const key = checkKeyOf(input);
+    const kept = this.#kept.get(key) ?? checkCacheEntryOf(input);
+    if (kept === undefined) return undefined;
+    this.#set(key, kept);
+    return checkAnswerOf(kept.answer);
+  }
+
+  /** What a segment of `input` is handed of this cache, and how it hands a
+   *  fresh answer back. */
+  slotFor(input: CheckInput): CheckCacheSlot {
+    const key = checkKeyOf(input);
+    const kept = this.#kept.get(key) ?? undefined;
+    return { ...(kept !== undefined ? { kept } : {}), keep: (fresh) => this.#set(key, fresh) };
+  }
+
+  /** The kept answer of `input`'s check, if one is kept. */
+  entryOf(input: CheckInput): CheckCacheEntry | undefined {
+    return this.#kept.get(checkKeyOf(input)) ?? undefined;
+  }
+
+  /** Keep `entry` as the answer of `input`'s check (one read back from a
+   *  store, or a check made again in the background). */
+  keep(input: CheckInput, entry: CheckCacheEntry): void {
+    this.#set(checkKeyOf(input), entry);
+  }
+
+  #set(key: string, entry: CheckCacheEntry | null): void {
+    this.#kept.delete(key);
+    if (this.#kept.size >= this.#limit) this.#kept.delete(this.#kept.keys().next().value ?? '');
+    this.#kept.set(key, entry);
+  }
+}
+
+/** What one segment is handed of its host's check cache. */
+export interface CheckCacheSlot {
+  kept?: CheckCacheEntry;
+  keep(fresh: CheckCacheEntry): void;
+}
+
+/**
+ * The engine's answer of `input`'s check as a segment of it would make it,
+ * for the cache, with nothing run: its catalog, models and pin written as
+ * the segment's input writes them (rust_engine.ts `segmentInput`), so the
+ * segment computes the same key. Undefined for a text the check refuses;
+ * throws for a pin or a parse it refuses, as `parsePinned`.
+ */
+export function checkCacheEntryOf(input: CheckInput): CheckCacheEntry | undefined {
+  parsePinned(input);
+  return checkCacheEntryInRust(
+    input.source,
+    { ...input.catalog, models: runChatModels(input.catalog) },
+    { languageVersion: input.languageVersion ?? LANGUAGE_VERSION, snapshotModels: input.catalog.models ?? null },
+  );
 }
 
 /** Everything `checkPinnedInRust` reads, as one key. */

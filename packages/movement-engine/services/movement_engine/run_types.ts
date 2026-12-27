@@ -7,7 +7,7 @@
 import type { ResumeInput, RunInput, WriteRecord as RecordedWrite } from 'engine-contracts';
 import type { ExtractSiteSummary } from './provenance';
 import type { EngineHost } from './host';
-import type { KeptChecks } from './program_check';
+import type { CheckCacheSlot, KeptChecks } from './program_check';
 
 /** A run's input: the data is the contract's (`engine-contracts`), and the
  *  host is everything the run reaches outside its program (`host.ts`). */
@@ -17,6 +17,11 @@ export interface RunMovementInput extends RunInput {
    *  this same check before is not checked again before its segment opens.
    *  Absent: every run is checked. */
   keptChecks?: KeptChecks;
+  /** What this run's segment is handed of its host's check cache, and how
+   *  it hands a fresh answer back (docs/contracts/host-families.md, "The
+   *  check cache"). With `keptChecks` and none given, the kept checks'
+   *  own. Absent: the segment checks and hands nothing back. */
+  checkCache?: CheckCacheSlot;
   /** The most statements that run between two asks of the host's cancel
    *  gate, a whole number from 1 (docs/contracts/host-families.md,
    *  `control.cancel`). Absent: 256. */
@@ -237,6 +242,9 @@ export interface MovementRunResult {
 /** A resume's input: the contract's (`engine-contracts`), and the host. */
 export interface ResumeMovementInput extends ResumeInput {
   host: EngineHost;
+  /** As a run's (`RunMovementInput.checkCache`): a wake handed the answer
+   *  of its start's check, under a key that still matches, checks nothing. */
+  checkCache?: CheckCacheSlot;
 }
 
 /**

@@ -15,6 +15,10 @@
  *   no host request made;
  * - `keptChecks`: runs whose check before the segment a kept pass answered
  *   (`RunMovementInput.keptChecks`), the checker not asked;
+ * - `engineChecks`: segments whose host keeps checks (`checkCache`), by how
+ *   the engine came by its check's answer: the kept one (`cached`), a check
+ *   of the whole text (`whole`), a resume's check of only the code still
+ *   ahead (`stillAhead`), or the host's (`host`);
  * - `failedCheckMidRun`: segments that passed their check, ran, and then
  *   failed a check mid-run (`check.compatible`, an `IS <Decl>` test);
  * - `shimFaults`: segments that ended in a fault of the shim's own
@@ -26,6 +30,7 @@ export const rustRunStats: {
   unsupported: Record<string, number>;
   endedAtCheck: number;
   keptChecks: number;
+  engineChecks: Record<CheckMade, number>;
   failedCheckMidRun: number;
   shimFaults: number;
   hostCalls: Record<string, number>;
@@ -34,16 +39,26 @@ export const rustRunStats: {
   unsupported: {},
   endedAtCheck: 0,
   keptChecks: 0,
+  engineChecks: noEngineChecks(),
   failedCheckMidRun: 0,
   shimFaults: 0,
   hostCalls: {},
 };
+
+/** How a segment came by its check's answer (`done.check`,
+ *  crates/movement-engine/src/check_cache.rs `CheckMade`). */
+export type CheckMade = 'cached' | 'whole' | 'stillAhead' | 'host';
+
+function noEngineChecks(): Record<CheckMade, number> {
+  return { cached: 0, whole: 0, stillAhead: 0, host: 0 };
+}
 
 export function resetRustRunStats(): void {
   rustRunStats.segments = 0;
   rustRunStats.unsupported = {};
   rustRunStats.endedAtCheck = 0;
   rustRunStats.keptChecks = 0;
+  rustRunStats.engineChecks = noEngineChecks();
   rustRunStats.failedCheckMidRun = 0;
   rustRunStats.shimFaults = 0;
   rustRunStats.hostCalls = {};
