@@ -1,5 +1,14 @@
 # @listen-fire/embed
 
+## 0.17.3
+
+### Patch Changes
+
+- 1844264: `limits.cancelReadEverySeconds` sets how often, at most, a run's step reads its cancel from the store (default 3, as before). A cancel made in another process that shares the store is noticed up to that late.
+- babb858: The peer floor on `@listen-fire/engine` and `@listen-fire/engine-contracts` is 0.18.3, the release that has the `KeptChecks` the host keeps checks in and the cancel gate (`cancellable`) it hands a run. Beside an older engine the host loads and then fails at the first run that reaches either.
+- 18b33db: A program run again on the same catalog is not checked again before it runs: each run after the first takes about a third less time on the package's benchmark. `checksKept` on the host's options says how many checks the host keeps (1000 by default). Needs the engine release that carries `RunMovementInput.keptChecks`.
+- e7cfa20: The host lists a program's runs that have not finished (`unfinishedRuns`) and cancels a run by its id (`cancel`): a waiting run is ended in the store, as `listen-fire cancel` ends one, and a run in a step stops at its next check. `limits.cancelCheckEvery` sets how many statements a step makes between two checks. A store of the embedder's own needs `runs.list`, `runs.requestCancel` and `runs.cancelRequested` for the two entries; without them, they fail naming the method. Needs the engine release that carries `RunMovementInput.cancelCheckEvery`.
+
 ## 0.17.2
 
 ### Patch Changes

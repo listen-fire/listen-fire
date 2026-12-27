@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+## [0.18.3] - 2026-12-27
+
+A patch of the 0.18 key. It adds the number, list, text and URL functions of Gleam's standard library, random choice, and a host that lists and cancels runs; it makes a program run again through the embedded host cheaper and asks a host whether a run was cancelled less often. **Which pins it reads:** `0.18.x`, as 0.18.2 did. It drops no pins. It holds four narrow breaks, shipped in a patch while few programs use the language; each is marked "Narrow break" under Changed with who it affects and what to do. **Programs that checked clean on 0.18.2 are refused now**, or count differently, as each says. It adds no diagnostic code: the refusals use `MOV_COLLECTION_OP_ARITY`, `MOV_WRITE_FIELD_TYPE` and `MOV_FUNCTION_UNKNOWN`, which 0.18.2 had. A host author should also read the line under Changed that begins "For a host author", which says when a cancelled run stops.
+
 ### Added
 
 - The number functions of Gleam's standard library: `Number.pow`, `Number.max`, `Number.min`, `Number.modulo`, `Number.trunc`, `Number.sqrt`, `Number.exp`, `Number.log`, `Number.product`, `Number.looselyEquals`, `Number.toBaseText`, `Number.baseParse`, `Number.bitwiseAnd`, `Number.bitwiseOr`, `Number.bitwiseExclusiveOr`, `Number.bitwiseNot`, `Number.bitwiseShiftLeft` and `Number.bitwiseShiftRight`. Where Gleam answers an error, the function answers absent and its type says so (`Number.sqrt(-4)` is absent, typed `number | null`). A name is JavaScript's where JavaScript has the same function (`Math.sqrt` is `Number.sqrt`) and Gleam's where it has none. The handbook's built ins chapter has each one. A program that uses one is refused by an older 0.18 patch with "`Number` has no member …".
@@ -3925,7 +3929,9 @@ Releases before v0.11 are kept one file per minor line, newest first:
 - [v0.2.x](docs/changelog/v0.2.md) (v0.2.0)
 - [v0.1.x](docs/changelog/v0.1.md) (v0.1.0 to v0.1.2)
 
-[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.18.3...HEAD
+[0.18.3]: https://github.com/listen-fire/listen-fire/compare/v0.18.2...v0.18.3
+[0.18.2]: https://github.com/listen-fire/listen-fire/compare/v0.18.1...v0.18.2
 [0.18.1]: https://github.com/listen-fire/listen-fire/compare/v0.18.0...v0.18.1
 [0.18.0]: https://github.com/listen-fire/listen-fire/compare/v0.17.2...v0.18.0
 [0.17.2]: https://github.com/listen-fire/listen-fire/compare/v0.17.1...v0.17.2
