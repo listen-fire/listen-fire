@@ -109,6 +109,8 @@ pub struct Points {
     pub call_kinds: BTreeMap<String, String>,
     /// Each statement that walks a connected system (a `block` at its own address).
     pub walks: BTreeSet<String>,
+    /// Where each statement's text starts (line, column), by the statement's address.
+    pub places: BTreeMap<String, (u64, u64)>,
     /// Members of collection ops and walks the trace follows no further
     /// (`positions` past `recorded`), whose points are not named.
     pub members_past_the_cap: usize,
@@ -172,6 +174,9 @@ impl Points {
             let address = entry["address"].as_str().unwrap_or_default();
             if entry["kind"] == "statement" && !address.is_empty() {
                 self.statements.insert(address.to_string());
+                if let Some((line, col)) = entry["place"]["line"].as_u64().zip(entry["place"]["col"].as_u64()) {
+                    self.places.insert(address.to_string(), (line, col));
+                }
             }
             for place in [address, entry["frame"].as_str().unwrap_or_default()] {
                 for call in call_prefixes(place) {

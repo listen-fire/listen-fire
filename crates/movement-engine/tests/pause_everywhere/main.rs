@@ -48,6 +48,7 @@
 //! differences out, to show what each sets aside.
 
 mod corpus;
+mod cover;
 mod fit;
 mod host;
 mod pause;
@@ -129,6 +130,7 @@ fn write(programs: &[Program], dir: &Path, settings: &Settings) -> Counts {
     let mut writer = Writer::create(dir, settings.max_bytes);
     let mut counts = Counts::default();
     let mut nth_point = 0usize;
+    let mut coverage = cover::Coverage::default();
     let started = Instant::now();
     for (n, program) in programs.iter().enumerate() {
         counts.programs += 1;
@@ -166,6 +168,7 @@ fn write(programs: &[Program], dir: &Path, settings: &Settings) -> Counts {
             paused
         };
         let everywhere = compare(&mut writer, &mut counts, "everywhere", &Pausing::Everywhere { at: &at, frontier: at.len() == all });
+        coverage.add(n, program.input["source"].as_str().unwrap_or_default(), &straight, &everywhere);
         counts.segments += straight.segments.len();
         counts.members_past_the_cap += points.members_past_the_cap;
         counts.own_waits += straight.own_waits;
@@ -191,7 +194,8 @@ fn write(programs: &[Program], dir: &Path, settings: &Settings) -> Counts {
         "cap": settings.cap, "recordedCap": settings.recorded_cap, "capped": counts.capped,
         "outputsEvery": settings.outputs_every, "statesEvery": settings.states_every,
         "compared": counts.compared, "appliedTo": counts.applied,
-        "findings": counts.findings.len(), "seconds": started.elapsed().as_secs_f64(), "bytes": writer.bytes,
+        "coverage": coverage.table(),
+        "findings": counts.findings.len(),"seconds": started.elapsed().as_secs_f64(), "bytes": writer.bytes,
         "knownDifferences": known.iter().map(|k| json!({ "id": k.id, "stream": k.stream, "contract": k.contract, "reason": k.reason })).collect::<Vec<_>>(),
     });
     writer.finish(dir, &summary);
