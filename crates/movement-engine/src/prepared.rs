@@ -22,7 +22,8 @@ use std::rc::Rc;
 
 use movement_parser::ast::{ExprSlot, PathHead, RValue, Span};
 use movement_parser::lowering::condition::MovementCondition;
-use movement_parser::tree::At;
+use movement_parser::lowering::expression::Expression;
+use movement_parser::tree::{At, MExpr};
 use movement_parser::util::utf16::Utf16;
 
 use crate::env;
@@ -36,6 +37,8 @@ pub(crate) struct PreparedSlot {
     raw: String,
     /// The span as a literal's origin cites it (`literalSpan`).
     pub(crate) span: Js,
+    parsed: OnceCell<Rc<MExpr>>,
+    lowered: OnceCell<Rc<Expression>>,
     /// The span in its fields' written order, as a walk the slot selects
     /// from cites it.
     span_in_order: OnceCell<Js>,
@@ -130,6 +133,8 @@ impl Prepared {
                 PreparedSlot {
                     raw: slot.raw.clone(),
                     span,
+                    parsed: OnceCell::new(),
+                    lowered: OnceCell::new(),
                     span_in_order: OnceCell::new(),
                     condition: OnceCell::new(),
                     names_read: OnceCell::new(),
@@ -188,6 +193,27 @@ impl PreparedSlot {
 }
 
 impl Run<'_> {
+    /// `slot`'s text parsed (`parse_expression`), once; `None` when it does
+    /// not parse.
+    pub(crate) fn parsed(&self, slot: &ExprSlot) -> Option<Rc<MExpr>> {
+        let prepared = self.prepared.slot(slot);
+        if let Some(tree) = prepared.parsed.get() {
+            return Some(Rc::clone(tree));
+        }
+        let tree = Rc::new(movement_parser::expr::parse_expression(&slot.raw).ok()?);
+        Some(Rc::clone(prepared.parsed.get_or_init(|| tree)))
+    }
+
+    /// `slot` as an expression (`expressionOfSlot`), parsed and lowered once.
+    pub(crate) fn lowered_expression(&self, slot: &ExprSlot) -> Result<Rc<Expression>, Failure> {
+        let prepared = self.prepared.slot(slot);
+        if let Some(expr) = prepared.lowered.get() {
+            return Ok(Rc::clone(expr));
+        }
+        let expr = Rc::new(crate::run::lowered(slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression")?);
+        Ok(Rc::clone(prepared.lowered.get_or_init(|| expr)))
+    }
+
     /// `slot` lowered as a condition (`conditionOfSlot`), once.
     pub(crate) fn prepared_condition(&self, slot: &ExprSlot) -> Result<Rc<MovementCondition>, Failure> {
         let prepared = self.prepared.slot(slot);
