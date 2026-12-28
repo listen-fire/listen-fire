@@ -17,11 +17,15 @@ pub struct Program {
     pub cancel_after: Option<usize>,
     /// A recorded segment input (the bench's), whose points are capped harder.
     pub recorded: bool,
+    /// Why a function of this source was left out, when the rules cannot fill what it takes.
+    pub left_out: Vec<String>,
+    /// A handbook claim its own tests hold to run (status `runs`, not exempt).
+    pub held_to_run: bool,
 }
 
 impl Program {
     fn new(name: String, input: Json) -> Program {
-        Program { name, input, cancel_after: None, recorded: false }
+        Program { name, input, cancel_after: None, recorded: false, left_out: Vec::new(), held_to_run: false }
     }
 }
 
@@ -44,7 +48,20 @@ pub fn template(source: &str, catalog: &Json, movement: &str) -> Json {
         "entry": "segment", "source": source, "nativeCheck": true, "languageVersion": movement_engine::embed::LANGUAGE_VERSION,
         "segmentId": "g1", "movementName": movement, "event": null, "now": host::NOW, "seed": 1,
         "recordsReturned": true, "args": [], "recording": { "level": "values" }, "catalog": catalog, "serves": host::SERVES,
+        // A connection's credential reaches the host by name, as a host that has stored it would name it.
+        "credentialIds": catalog["credentials"].as_object().map(|c| c.keys().map(|k| (k.clone(), json!(k))).collect::<serde_json::Map<_, _>>()).unwrap_or_default(),
     })
+}
+
+/// `template`, started as `entry` says: its function, its arguments or its event.
+pub fn started(source: &str, catalog: &Json, entry: &crate::fit::Entry) -> Json {
+    let mut input = template(source, catalog, &entry.movement);
+    input["args"] = Json::Array(entry.args.clone());
+    input["event"] = entry.event.clone();
+    if !entry.event.is_null() {
+        input.as_object_mut().expect("a segment input is an object").remove("args");
+    }
+    input
 }
 
 pub fn own(name: &str, body: &str) -> Program {
@@ -212,29 +229,28 @@ pub fn own_programs() -> Vec<Program> {
     .collect()
 }
 
-/// The parameterless functions a file declares, each a run; a file with
-/// none is run as its own body.
-fn functions_of(source: &str) -> Vec<String> {
-    let Ok(root) = movement_engine::program::parse(source) else { return vec![String::new()] };
-    let found: Vec<String> = root
-        .program
-        .statements
-        .iter()
-        .filter_map(|s| match s {
-            movement_parser::ast::Statement::Movement(m) if m.params.is_empty() => Some(m.name.clone()),
-            _ => None,
-        })
-        .collect();
-    if found.is_empty() { vec![String::new()] } else { found }
-}
-
-/// Every program of the corpus file at `path`, as the list speed work's
-/// harness ran each: a source under each catalog it names, once per
-/// parameterless function; and each recorded segment input.
+/// Every program of the corpus file at `path`: a source under each catalog
+/// it names, once per function the scripted host can start (`fit`); a source
+/// with none is run as its own body, so how it fails is compared; and each
+/// recorded segment input.
 pub fn corpus_programs(path: &str) -> Vec<Program> {
     let cases: Json = serde_json::from_str(&std::fs::read_to_string(path).expect("the corpus file reads")).expect("the corpus file is JSON");
     let mut programs = Vec::new();
-    for case in cases["sources"].as_array().expect("the corpus lists sources") {
+    // The handbook's claims, beside the corpus file: which the handbook's own
+    // tests hold to run, and the claims the corpus file does not hold.
+    let claims_path = std::path::Path::new(path).with_file_name("handbook-claims.json");
+    let claims: Vec<Json> = std::fs::read_to_string(&claims_path).ok().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default();
+    let held: std::collections::BTreeSet<&str> = claims.iter().filter(|c| c["status"] == "runs" && c["exempt"] == false).filter_map(|c| c["name"].as_str()).collect();
+    let listed: std::collections::BTreeSet<&str> = cases["sources"].as_array().into_iter().flatten().filter_map(|c| c["name"].as_str()).collect();
+    let extra = claims.iter().filter(|c| c["name"].as_str().is_some_and(|name| !listed.contains(name))).map(|c| {
+        let mut case = json!({ "name": c["name"], "source": c["source"], "catalogs": ["handbook"] });
+        if let Some(files) = c.get("files") {
+            case["files"] = files.clone();
+        }
+        case
+    });
+    let all: Vec<Json> = cases["sources"].as_array().expect("the corpus lists sources").iter().cloned().chain(extra).collect();
+    for case in &all {
         let source = case["source"].as_str().expect("a source's text");
         for key in case["catalogs"].as_array().expect("a source's catalogs") {
             let key = key.as_str().expect("a catalog's name");
@@ -242,9 +258,21 @@ pub fn corpus_programs(path: &str) -> Vec<Program> {
             if let Some(files) = case.get("files").and_then(Json::as_object) {
                 catalog["files"] = files.iter().map(|(p, t)| (p.clone(), json!({ "source": t }))).collect();
             }
-            for function in functions_of(source) {
-                let name = format!("{}|{key}|{function}", case["name"].as_str().expect("a source's name"));
-                programs.push(Program::new(name, template(source, &catalog, &function)));
+            let case_name = case["name"].as_str().expect("a source's name");
+            let fitted = crate::fit::entries(source, &catalog);
+            let left_out: Vec<String> = fitted.left_out.iter().map(|(function, why)| format!("{function}: {why}")).collect();
+            let meant = held.contains(case_name);
+            if fitted.entries.is_empty() {
+                let mut program = Program::new(format!("{case_name}|{key}|"), template(source, &catalog, ""));
+                program.left_out = left_out.clone();
+                program.held_to_run = meant;
+                programs.push(program);
+            }
+            for entry in &fitted.entries {
+                let mut program = Program::new(format!("{case_name}|{key}|{}", entry.movement), crate::corpus::started(source, &catalog, entry));
+                program.left_out = left_out.clone();
+                program.held_to_run = meant;
+                programs.push(program);
             }
         }
     }

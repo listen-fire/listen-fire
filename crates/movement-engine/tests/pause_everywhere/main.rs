@@ -48,10 +48,13 @@
 //! differences out, to show what each sets aside.
 
 mod corpus;
+mod fit;
 mod host;
 mod pause;
 mod transcript;
+mod why;
 mod within;
+mod world;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -221,6 +224,32 @@ fn folder(name: &str) -> PathBuf {
 #[ignore = "a command: writes a transcript (see the top of this file)"]
 fn write_transcript() {
     write(&programs_from_env(), &folder("PAUSE_EVERYWHERE_OUT"), &Settings::from_env());
+}
+
+#[test]
+#[ignore = "a command: says why programs stop before their first statement"]
+fn why_programs_do_not_run() {
+    for program in programs_from_env() {
+        // An engine panic is a line of its own, so the programs after it still run.
+        let v = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| why::judge(&program))).unwrap_or_else(|panic| {
+            let why = panic.downcast_ref::<String>().cloned().or_else(|| panic.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            why::Verdict { name: program.name.clone(), reached: false, why: format!("PANIC\t\t{why}") }
+        });
+        println!("WHY\t{}\t{}\t{}\t{}\t{}", v.reached, v.name, v.why.replace('\n', " "), program.left_out.join("; "), program.held_to_run);
+    }
+}
+
+#[test]
+#[ignore = "a command: prints the straight run's trace of the programs `PAUSE_EVERYWHERE_ONLY` names"]
+fn dump_trace() {
+    for program in programs_from_env() {
+        let mut kept = host::Kept::new(program.cancel_after);
+        let driven = host::drive(&pause::with_recording(&program.input), &mut kept);
+        println!("PROGRAM {}", program.name);
+        for entry in pause::trace_entries(&driven) {
+            println!("{entry}");
+        }
+    }
 }
 
 #[test]

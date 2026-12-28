@@ -17,6 +17,8 @@ use movement_engine::unique::get;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
+use crate::world::{self, World};
+
 pub const NOW: &str = "2026-12-27T12:00:00.000Z";
 
 /// Every host method the scripted host serves, the park sink's suspension
@@ -27,6 +29,7 @@ pub const SERVES: &[&str] = &[
     "park.sink.commitSuspension", "park.wake", "park.waits.mark", "park.waits.open", "park.waits.arrivals", "park.waits.note",
     "park.bindings.record", "park.bindings.findBoundCounterpart", "park.bindings.delete",
     "control.cancel.cancelled", "control.cancel.cancelledNow", "clock.now", "ids.mint",
+    "llm.transforms.invoke", "llm.transforms.answer", "llm.extractCall.call", "llm.arbitrateEntities", "files.resolveFileText", "files.render", "locks.acquire", "locks.release",
 ];
 
 const STAGES: [&str; 3] = ["Open", "Won", "Lost"];
@@ -36,8 +39,12 @@ pub fn sha256(text: &str) -> String {
 }
 
 fn record(record_type: &str, id: &str, fields: Vec<(&str, Js)>) -> Js {
-    let identity = env::object_of(vec![("kind", Js::str("stable")), ("recordId", Js::str(id)), ("data", env::object_of(fields))]);
-    env::object_of(vec![("adapterType", Js::str("crm")), ("recordType", Js::str(record_type)), ("identity", identity)])
+    record_of("crm", record_type, id, env::object_of(fields))
+}
+
+fn record_of(adapter: &str, record_type: &str, id: &str, data: Js) -> Js {
+    let identity = env::object_of(vec![("kind", Js::str("stable")), ("recordId", Js::str(id)), ("data", data)]);
+    env::object_of(vec![("adapterType", Js::str(adapter)), ("recordType", Js::str(record_type)), ("identity", identity)])
 }
 
 /// Twelve deals for the CRM's `Deals`; three of any other edge, stamped with its name.
@@ -120,6 +127,7 @@ pub fn drive(input: &Json, kept: &mut Kept) -> Driven {
         Ok(step) => step,
         Err(e) => return finish(json!({ "start": format!("{e:?}") }), requests, parks),
     };
+    let world = World::of(input);
     let mut outstanding = VecDeque::<PendingRequest>::new();
     for _ in 0..MAX_ANSWERS {
         match step {
@@ -128,7 +136,7 @@ pub fn drive(input: &Json, kept: &mut Kept) -> Driven {
                 outstanding.extend(pending);
                 let Some(request) = outstanding.pop_front() else { return finish(json!({ "stuck": true }), requests, parks) };
                 requests.push(json!({ "f": request.family, "m": request.method, "id": request.id, "a": request.args }));
-                let answer = match serve(&request, kept, &mut parks, &mut positions) {
+                let answer = match serve(&request, kept, &mut parks, &mut positions, &world) {
                     Ok(answer) => answer,
                     Err(e) => return finish(json!({ "serve": e }), requests, parks),
                 };
@@ -143,7 +151,7 @@ pub fn drive(input: &Json, kept: &mut Kept) -> Driven {
     finish(json!({ "steps": "too many" }), requests, parks)
 }
 
-fn serve(request: &PendingRequest, kept: &mut Kept, parks: &mut Vec<(String, Json)>, positions: &mut BTreeMap<u64, Js>) -> Result<Json, String> {
+fn serve(request: &PendingRequest, kept: &mut Kept, parks: &mut Vec<(String, Json)>, positions: &mut BTreeMap<u64, Js>, world: &World) -> Result<Json, String> {
     let a = &request.args;
     let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
     Ok(match (request.family, request.method.as_str()) {
@@ -153,9 +161,22 @@ fn serve(request: &PendingRequest, kept: &mut Kept, parks: &mut Vec<(String, Jso
         ("clock", "now") => json!({ "value": { "nowIso": NOW } }),
         ("ids", "mint") => json!({ "value": "id-1" }),
         ("llm.transforms", "invoke") => {
-            let answer = json!({ "text": "page", "cost": [{ "source": "service:test.fetch", "microdollars": 1_000_000 }] });
+            let plugin = world.plugin(&text("plugin"));
+            let mut answer = plugin_answer(plugin);
+            if plugin.is_none_or(|p| p["priced"].as_bool().unwrap_or(true)) {
+                answer["cost"] = json!([{ "source": "service:test.fetch", "microdollars": 1_000_000 }]);
+            }
             json!({ "value": env::encode_plain(&env::js_of_json(&answer)) })
         }
+        ("llm.transforms", "answer") => json!({ "value": plugin_answer(world.plugin(&text("plugin")))["data"]["value"].clone() }),
+        ("llm.extractCall", "call") => {
+            let answer = json!({ "parsedJson": extraction_answer(a) });
+            json!({ "value": env::encode_plain(&env::js_of_json(&answer)) })
+        }
+        ("llm", "arbitrateEntities") => json!({ "value": { "index": null } }),
+        ("locks", "acquire") => json!({ "value": { "token": "lock-1" } }),
+        ("files", "resolveFileText") => json!({ "value": env::encode_plain(&env::js_of_json(&json!({ "text": "file text" }))) }),
+        ("files", "render") => json!({ "value": env::encode_plain(&env::js_of_json(&json!({ "text": "rendered" }))) }),
         ("park.sink", method) => match method {
             "commitTimerPark" | "commitAwaitPark" | "commitSuspension" | "commitLimitPause" => {
                 parks.push((method.to_string(), a.clone()));
@@ -185,15 +206,25 @@ fn serve(request: &PendingRequest, kept: &mut Kept, parks: &mut Vec<(String, Jso
             }
             _ => json!({}),
         },
+        ("park.waits", "mark") => json!({ "value": { "mark": 0 } }),
+        // The wait is named by what it waits on, so the arrivals request can say which landing fits.
+        ("park.waits", "open") => json!({ "value": { "waitId": format!("{}|{}|{}", text("adapterType"), text("edge"), &sha256(&a.to_string())[..8]) } }),
+        ("park.waits", "arrivals") => {
+            let arrivals = if world.woken { arrivals_of(&text("waitId"), world) } else { Vec::new() };
+            json!({ "value": env::encode_plain(&env::js_of_json(&json!({ "arrivals": arrivals }))) })
+        }
+        ("park.waits", "note") => json!({ "value": { "counts": true } }),
         ("park.bindings", _) | ("park.waits", _) | ("park", _) => json!({}),
         ("adapters", "resolve") => {
             let adapter = a["adapterType"].as_str().unwrap_or("crm").to_string();
-            // Named by what it resolves, not by how many came before it.
-            let instance = format!("{adapter}:{}", &sha256(&a.to_string())[..12]);
+            let credential = a["credentialsId"].as_str().unwrap_or_default();
+            // Named by what it resolves, not by how many came before it; the
+            // credential rides in the name so a call finds the connection's schema.
+            let instance = format!("{adapter}:{credential}:{}", &sha256(&a.to_string())[..12]);
             json!({ "value": {
                 "instance": instance, "adapterType": adapter, "supportedTriggers": ["webhook"],
                 "capabilities": { "traversal": { "incoming": false, "edgeProperties": false }, "resources": false },
-                "methods": ["listEntryPoints", "describe", "resolveEntity", "getFieldValue", "getRelated", "createRecord", "updateRecord", "deleteRecord"] } })
+                "methods": ["listEntryPoints", "describe", "resolveEntity", "getFieldValue", "getRelated", "createRecord", "updateRecord", "deleteRecord", "linkRecords", "unlinkRecords", "awaitKeys"] } })
         }
         ("adapters", "call") => {
             let handle = a["positionRef"].as_u64().unwrap_or(0);
@@ -204,17 +235,58 @@ fn serve(request: &PendingRequest, kept: &mut Kept, parks: &mut Vec<(String, Jso
             let args = env::decode(&a["args"]).unwrap_or(Js::Null);
             let field = get(&args, "fieldId").to_js_string();
             let instance = a["instance"].as_str().unwrap_or_default();
-            let adapter = instance.split(':').next().filter(|s| !s.is_empty()).unwrap_or("crm");
-            let result = match a["method"].as_str().unwrap_or_default() {
+            let mut named = instance.split(':');
+            let adapter = named.next().filter(|s| !s.is_empty()).unwrap_or("crm");
+            let schema = world.schema(adapter, named.next().unwrap_or_default());
+            let from_type = match get(&position, "recordType") {
+                Js::String(record_type) => Some(record_type.to_string()),
+                _ => None,
+            };
+            let method = a["method"].as_str().unwrap_or_default();
+            let sent = env::json_of_js(&args);
+            let result = match method {
                 "getRelated" => {
                     let from = if matches!(position, Js::Null) { "root".to_string() } else { get(&get(&position, "identity"), "recordId").to_js_string() };
-                    Js::array(related(adapter, &field, &from).into_iter().map(|p| env::object_of(vec![("position", p)])).collect())
+                    let found = match (adapter, schema) {
+                        (adapter, Some(schema)) if adapter != "crm" => {
+                            let target = world.edge_target(schema, from_type.as_deref(), &field).unwrap_or("Record");
+                            (0..world.count(schema, from_type.as_deref(), &field)).map(|i| record_of(adapter, target, &format!("{from}-{target}-{i}"), env::js_of_json(&world.data(Some(schema), target, i)))).collect()
+                        }
+                        _ => related(adapter, &field, &from),
+                    };
+                    Js::array(found.into_iter().map(|p| env::object_of(vec![("position", p)])).collect())
                 }
                 "getFieldValue" => {
                     if kept.cancel_after.is_some() {
                         kept.reads.insert(format!("{}.{field}", get(&get(&position, "identity"), "recordId").to_js_string()));
                     }
-                    if matches!(position, Js::Null) { Js::Null } else { get(&get(&get(&position, "identity"), "data"), &field) }
+                    let held = if matches!(position, Js::Null) { Js::Null } else { get(&get(&get(&position, "identity"), "data"), &field) };
+                    let declared = schema.zip(from_type.as_deref()).and_then(|(schema, record_type)| world.properties(schema, record_type).into_iter().find(|(name, _)| *name == field));
+                    match (&held, declared) {
+                        (Js::Undefined | Js::Null, Some((name, ty))) => env::js_of_json(&world::fill(ty, name, 0)),
+                        _ => held,
+                    }
+                }
+                "describe" => {
+                    let record_type = sent["typeId"].as_str().or_else(|| sent["recordType"].as_str()).unwrap_or_default();
+                    let fields = schema.map(|schema| world.writable(schema, record_type)).unwrap_or_default();
+                    let fields: Vec<Json> = fields.iter().map(|(name, ty)| json!({ "fieldId": name, "displayName": name, "kind": world::kind_of(ty), "writable": true, "required": false })).collect();
+                    env::js_of_json(&json!({ "typeId": record_type, "displayName": record_type, "fields": fields, "references": [] }))
+                }
+                "createRecord" | "updateRecord" => {
+                    let record_type = sent["recordType"].as_str().unwrap_or_default();
+                    // A handle built from the request alone.
+                    let made = format!("made-{}", &sha256(&format!("{method}{sent}"))[..10]);
+                    let id = sent["externalId"].as_str().map_or(made, String::from);
+                    env::js_of_json(&json!({ "adapterType": adapter, "externalId": id, "recordType": record_type, "data": sent.get("fields").cloned().unwrap_or(json!({})) }))
+                }
+                "resolveEntity" => env::js_of_json(&json!({ "candidates": [] })),
+                "linkRecords" => env::js_of_json(&json!({ "created": true })),
+                "unlinkRecords" => env::js_of_json(&json!({ "removed": true })),
+                "deleteRecord" => env::js_of_json(&json!({})),
+                "awaitKeys" => {
+                    let heads = sent["heads"].as_array().cloned().unwrap_or_default();
+                    env::js_of_json(&Json::Array(heads.iter().map(|head| json!({ "key": format!("key-{}", head["recordId"].as_str().unwrap_or_default()) })).collect()))
                 }
                 _ => Js::Null,
             };
@@ -222,4 +294,99 @@ fn serve(request: &PendingRequest, kept: &mut Kept, parks: &mut Vec<(String, Jso
         }
         _ => json!({}),
     })
+}
+
+/// What arrived on the wait a wake is for: one landing of the record the edge
+/// lands on, its fields filled by rule.
+fn arrivals_of(wait_id: &str, world: &World) -> Vec<Json> {
+    let mut named = wait_id.split('|');
+    let (adapter, edge) = (named.next().unwrap_or_default(), named.next().unwrap_or_default());
+    let schema = world.schema(adapter, "");
+    let record_type = schema.and_then(|schema| world.edge_target(schema, None, edge)).unwrap_or("Record");
+    let landing = json!({ "recordId": "arrival-1", "recordType": record_type, "fields": world.data(schema, record_type, 0) });
+    vec![json!({ "seq": 1, "identity": "arrival-1", "landing": landing })]
+}
+
+/// A plugin's answer, fitted to the output its catalog entry declares: a
+/// value (its text and `data.value`), a record's fields, or a few records.
+fn plugin_answer(plugin: Option<&Json>) -> Json {
+    let output = plugin.map(|p| &p["output"]).filter(|o| o.is_object());
+    let fields = |output: &Json| -> Json {
+        let declared = output["fields"].as_object().cloned().unwrap_or_default();
+        Json::Object(declared.iter().map(|(name, ty)| (name.clone(), world::fill(ty, name, 0))).collect())
+    };
+    match output.and_then(|o| o["kind"].as_str()) {
+        Some("value") => {
+            let value = world::fill(&output.map_or(json!("text"), |o| o["type"].clone()), "value", 0);
+            match &value {
+                Json::String(text) => json!({ "text": text, "data": { "value": value } }),
+                _ => json!({ "data": { "value": value } }),
+            }
+        }
+        Some("record") => json!({ "data": fields(output.unwrap_or(&Json::Null)) }),
+        Some("records") => {
+            let one = fields(output.unwrap_or(&Json::Null));
+            json!({ "records": [one.clone(), one] })
+        }
+        _ => json!({ "text": "page", "data": { "value": "page" } }),
+    }
+}
+
+/// An extraction's reply, as a model would give it for the shape the prompt's
+/// last block asks for: every field filled from its stated type, each with
+/// evidence, nested nodes as an array of one record.
+fn extraction_answer(args: &Json) -> Json {
+    let prompt = args["blocks"].as_array().and_then(|blocks| blocks.last()).and_then(|block| block["text"].as_str()).unwrap_or_default();
+    let one = prompt.contains("the one record, as the object under `record`");
+    // Each node of the guide: its indent, its name, its fields as (name, stated type).
+    let mut nodes: Vec<(usize, String, Vec<(String, String)>)> = Vec::new();
+    for line in prompt.lines().skip_while(|l| *l != "## What to extract").take_while(|l| *l != "## How to answer") {
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        if let Some(rest) = trimmed.strip_prefix("**") {
+            nodes.push((indent, rest.split("**").next().unwrap_or_default().to_string(), Vec::new()));
+        } else if let Some(rest) = trimmed.strip_prefix("- `") {
+            let name = rest.split('`').next().unwrap_or_default().to_string();
+            let stated = rest.split_once("` (").map(|(_, tail)| tail.split(')').next().unwrap_or_default().to_string()).unwrap_or_default();
+            if let Some(node) = nodes.last_mut() {
+                node.2.push((name, stated));
+            }
+        }
+    }
+    fn stated_value(stated: &str) -> Json {
+        let first_option = |tail: &str| tail.split('|').next().unwrap_or_default().trim().to_string();
+        if let Some(of) = stated.strip_prefix("list of ") {
+            json!([stated_value(of)])
+        } else if let Some(options) = stated.strip_prefix("enum: ") {
+            json!(first_option(options))
+        } else if let Some((_, options)) = stated.split_once("known values: ") {
+            json!(first_option(options))
+        } else {
+            match stated {
+                "number" => json!(1),
+                "boolean" => json!(true),
+                "date" | "datetime" => json!("2026-12-10T12:00:00.000Z"),
+                s if s.starts_with("a record") || s.starts_with("a set of") || s == "json" => json!({}),
+                _ => json!("a value"),
+            }
+        }
+    }
+    fn build(nodes: &[(usize, String, Vec<(String, String)>)], at: usize) -> Json {
+        let (indent, _, fields) = &nodes[at];
+        let mut record = serde_json::Map::new();
+        for (name, stated) in fields {
+            record.insert(name.clone(), json!({ "value": stated_value(stated), "evidence": { "item": 1, "quote": "a value" } }));
+        }
+        for (child, (child_indent, name, _)) in nodes.iter().enumerate().skip(at + 1).take_while(|(_, (i, _, _))| i > indent) {
+            if *child_indent == indent + 2 {
+                record.insert(name.clone(), json!([build(nodes, child)]));
+            }
+        }
+        Json::Object(record)
+    }
+    if nodes.is_empty() {
+        return if one { json!({ "record": null }) } else { json!({ "records": [] }) };
+    }
+    let record = build(&nodes, 0);
+    if one { json!({ "record": record }) } else { json!({ "records": [record] }) }
 }
