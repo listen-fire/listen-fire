@@ -47,8 +47,9 @@ pub const ROWS: &[(Row, Ceiling)] = &[
     (Row { functions: INC, ..row("map calls a function", Members::Numbers, "  return count(map(xs, (x) => inc(x)))") }, ceiling(89.1, 50_421.0, 6.0, 0.008, 0.0)),
     (
         Row { functions: INC2, ..row("map calls a function calling a function", Members::Numbers, "  return count(map(xs, (x) => inc2(x)))") },
-        // The call inside `inc(x) + 1` is read again and rewritten as text a member.
-        ceiling(428.1, 132_956.0, 12.0, 0.012, 0.0),
+        // The call inside `inc(x) + 1` is still staged as text a member: its
+        // value bound to a name, the rest of the slot read as that name.
+        ceiling(199.1, 115_689.0, 12.0, 0.012, 0.0),
     ),
     (row("map builds a text", Members::Numbers, "  return count(map(xs, (x) => \"Deal number ${x} of the long pipeline xx\"))"), ceiling(64.2, 20_901.0, 5.0, 0.004, 0.0)),
     // Half the members pass the filter, so a member here is one filtered and half a mapped.

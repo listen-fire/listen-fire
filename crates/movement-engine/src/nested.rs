@@ -290,7 +290,7 @@ struct Staging<'s> {
     /// Where the staged text starts in the origin's (UTF-16 units).
     offset: usize,
     slot: &'s ExprSlot,
-    units: Utf16,
+    units: Rc<Utf16>,
     /// The bindings' scope, over the slot's.
     scratch: Rc<Scope>,
     calls: Vec<At>,
@@ -345,7 +345,7 @@ impl Run<'_> {
         if calls.is_empty() {
             return Ok(None);
         }
-        let staging = Staging { origin, offset, slot, units: Utf16::new(&slot.raw), scratch: scope.expression_child(), calls, scope, bound: Cell::new(0) };
+        let staging = Staging { origin, offset, slot, units: self.prepared.slot(slot).units(), scratch: scope.expression_child(), calls, scope, bound: Cell::new(0) };
         let piece = self.stage_tree(&tree, &staging).await?;
         Ok(Some((slot_of_piece(&staging.units, &piece, slot.span), staging.scratch)))
     }
@@ -381,7 +381,7 @@ impl Run<'_> {
     /// binding, under the running statement's step.
     async fn settle_nested_call(&self, call: &MExpr, staging: &Staging<'_>) -> Result<String, Stop> {
         let extent = At { start: call.at().start + staging.offset, end: call.at().end + staging.offset };
-        let value = nested_call(staging.origin, extent)
+        let value = self.prepared.slot(staging.origin).nested_call(staging.origin, extent)
             .map_err(|message| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("invalid nested call (the checker should have caught this): {message}"))))?;
         let at = self.call_sites.borrow().last().map(|site| site.address.clone()).unwrap_or_default();
         let name = self.nested_name(staging);
@@ -392,13 +392,19 @@ impl Run<'_> {
 
     /// The place of the call at `extent` in `slot`, a slot of code written
     /// in `file` (crate::program `node_at`), its own slots noted where they
-    /// are.
-    pub(crate) fn nested_path(&self, slot: &ExprSlot, extent: At, value: &RValue, file: &crate::program::DeclaringFile) -> String {
+    /// are. Found once per segment: the call's slots, once noted, are where
+    /// they stay, since no two calls hold a slot of the same span.
+    pub(crate) fn nested_path(&self, slot: &ExprSlot, extent: At, value: &RValue, file: &crate::program::DeclaringFile) -> Rc<str> {
+        let prepared = self.prepared.slot(slot);
+        if let Some(path) = prepared.nested_path(file, extent) {
+            return path;
+        }
         let mut by_file = self.slot_paths.borrow_mut();
         let paths = self.slot_paths_of(&mut by_file, file);
-        let Some(slot_path) = paths.get(&span_key(&slot.span)) else { return "#nested".to_string() };
-        let path = format!("{slot_path}/nested/{}-{}", extent.start, extent.end);
+        let Some(slot_path) = paths.get(&span_key(&slot.span)) else { return "#nested".into() };
+        let path: Rc<str> = format!("{slot_path}/nested/{}-{}", extent.start, extent.end).into();
         register_slots(&serde_json::to_value(value).expect("an AST is always JSON"), &format!("{path}/value"), true, paths);
+        prepared.keep_nested_path(file, extent, Rc::clone(&path));
         path
     }
 
@@ -488,7 +494,7 @@ impl Run<'_> {
         if staged_calls(&tree, &|call| self.runs_as_call(call, scope)).is_empty() {
             return Ok(None);
         }
-        let units = Utf16::new(&slot.raw);
+        let units = self.prepared.slot(slot).units();
         for conjunct in conjuncts_of(&tree) {
             let part = slot_of_piece(&units, &Piece::whole(conjunct.at()), slot.span);
             // A part keeps the condition's path: its `IS` tests are the

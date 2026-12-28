@@ -20,11 +20,14 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
-use movement_parser::ast::{ExprSlot, PathHead, Span};
+use movement_parser::ast::{ExprSlot, PathHead, RValue, Span};
 use movement_parser::lowering::condition::MovementCondition;
+use movement_parser::tree::At;
+use movement_parser::util::utf16::Utf16;
 
 use crate::env;
 use crate::js::Js;
+use crate::program::DeclaringFile;
 use crate::run::{Failure, Run};
 use crate::traverse::Probe;
 
@@ -40,6 +43,14 @@ pub(crate) struct PreparedSlot {
     /// The names the slot reads, as an `if`'s gate records them; none when
     /// it does not parse.
     names_read: OnceCell<Option<Rc<[String]>>>,
+    /// The text as UTF-16 units, the measure of a nested call's extent.
+    units: OnceCell<Rc<Utf16>>,
+    /// Each call written in the slot that runs as a call, read at its
+    /// extent as the right-hand side of a binding (`parseNestedCall`).
+    nested_calls: RefCell<Vec<(At, Rc<RValue>)>>,
+    /// Where each of those calls is written, by the file the slot is
+    /// written in (crate::nested `nested_path`).
+    nested_paths: RefCell<Vec<(DeclaringFile, At, Rc<str>)>>,
 }
 
 /// One walk's head, prepared.
@@ -114,7 +125,19 @@ impl Prepared {
     pub(crate) fn slot(&self, slot: &ExprSlot) -> Rc<PreparedSlot> {
         self.slots.find(&slot.span, |p| p.raw == slot.raw).unwrap_or_else(|| {
             let span = env::js_of_json(&serde_json::to_value(slot.span).expect("a span is JSON"));
-            self.slots.keep(&slot.span, PreparedSlot { raw: slot.raw.clone(), span, span_in_order: OnceCell::new(), condition: OnceCell::new(), names_read: OnceCell::new() })
+            self.slots.keep(
+                &slot.span,
+                PreparedSlot {
+                    raw: slot.raw.clone(),
+                    span,
+                    span_in_order: OnceCell::new(),
+                    condition: OnceCell::new(),
+                    names_read: OnceCell::new(),
+                    units: OnceCell::new(),
+                    nested_calls: RefCell::default(),
+                    nested_paths: RefCell::default(),
+                },
+            )
         })
     }
 
@@ -138,6 +161,29 @@ impl PreparedSlot {
         self.names_read
             .get_or_init(|| movement_parser::expr::parse_expression(&self.raw).ok().map(|tree| movement_parser::tree::names_read(&tree).into()))
             .clone()
+    }
+
+    pub(crate) fn units(&self) -> Rc<Utf16> {
+        Rc::clone(self.units.get_or_init(|| Rc::new(Utf16::new(&self.raw))))
+    }
+
+    /// The call written at `at` in `slot` (this entry's), read by the
+    /// statement grammar (crate::nested `nested_call`).
+    pub(crate) fn nested_call(&self, slot: &ExprSlot, at: At) -> Result<Rc<RValue>, String> {
+        if let Some((_, value)) = self.nested_calls.borrow().iter().find(|(held, _)| *held == at) {
+            return Ok(Rc::clone(value));
+        }
+        let value = Rc::new(crate::nested::nested_call(slot, at)?);
+        self.nested_calls.borrow_mut().push((at, Rc::clone(&value)));
+        Ok(value)
+    }
+
+    pub(crate) fn nested_path(&self, file: &DeclaringFile, at: At) -> Option<Rc<str>> {
+        self.nested_paths.borrow().iter().find(|(held, extent, _)| held == file && *extent == at).map(|(_, _, path)| Rc::clone(path))
+    }
+
+    pub(crate) fn keep_nested_path(&self, file: &DeclaringFile, at: At, path: Rc<str>) {
+        self.nested_paths.borrow_mut().push((file.clone(), at, path));
     }
 }
 
