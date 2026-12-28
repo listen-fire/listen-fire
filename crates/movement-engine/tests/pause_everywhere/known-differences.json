@@ -1,0 +1,195 @@
+[
+  {
+    "id": "branch-ends-without-an-answer",
+    "stream": "ends",
+    "rule": "drop",
+    "matches": { "result": { "movementName": "**", "returned": null, "returnedUnwritable": null, "parked": null, "cancelled": null }, "thrown": null, "failed": null, "declined": null },
+    "contract": "docs/contracts/host-families.md:207: \"The result says what became of the leaf: `parked` …, `cancelled`, or neither (the branch completed; see \\\"Join closing\\\").\"",
+    "reason": "A woken branch of a fan-out or a parallel that completes while its join is still open ends its segment with neither an answer nor a park; only the branch that closes the join carries the run's answer. A run with no answer ends the same way paused or not, so dropping these on both sides hides no answer."
+  },
+  {
+    "id": "write-index-is-the-segments",
+    "stream": "writes",
+    "rule": "drop-member",
+    "matches": { "origin": { "kind": "write" } },
+    "member": "/origin/writeIndex",
+    "contract": "docs/contracts/run-trace.md:111: \"The index space is the segment's. A run that parks and resumes has a `writes` list per segment, and a resumed segment's starts again at 0\"",
+    "reason": "A write's number counts from 0 in each segment; the writes themselves, in order, are compared whole."
+  },
+  {
+    "id": "branches-write-in-wake-order",
+    "stream": "writes",
+    "rule": "any-order-when-joined",
+    "contract": "docs/contracts/run-trace.md:111: \"A run that parks and resumes has a `writes` list per segment … Writes of concurrent branches are listed by branch, not by when they landed\"",
+    "reason": "Within a segment the writes of concurrent branches are listed by branch; a branch that parked writes in the segment that wakes it, so across segments the branches' writes come in the order they were woken. Only when the paused run recorded a join, the writes are compared as a whole in any order; each write is still compared whole."
+  },
+  {
+    "id": "cancel-gate-asked-per-segment",
+    "stream": "requests",
+    "rule": "drop",
+    "matches": { "f": "control.cancel" },
+    "contract": "docs/contracts/host-families.md:912: \"`cancelCheckEvery`: the most statements that run between two asks of `control.cancel`\"",
+    "reason": "The gate is asked by statements run within a segment and as a segment ends, so more segments ask it more often. Its answer is always no here."
+  },
+  {
+    "id": "suspension-committed",
+    "stream": "requests",
+    "rule": "drop",
+    "matches": { "f": "park.sink", "m": "commitSuspension" },
+    "contract": "docs/contracts/host-families.md:609: \"An engine-initiated suspension: a flow that met the run's cost cap, or reached a `suspendAt` address. The resume re-enters at the statement and replays the calls it had finished.\"",
+    "reason": "The pause itself. Its state is what the transcript keeps and the builds are compared on."
+  },
+  {
+    "id": "join-recorded",
+    "stream": "requests",
+    "rule": "drop",
+    "matches": { "f": "park.sink", "m": "recordJoin" },
+    "contract": "docs/contracts/host-families.md:536: \"A join frame (a `parallel`, a fan-out, a race) is pending until its parked children resolve.\"",
+    "reason": "A branch that pauses leaves its join pending, so the join is recorded; a run that never pauses inside a branch records none."
+  },
+  {
+    "id": "join-decremented",
+    "stream": "requests",
+    "rule": "drop",
+    "matches": { "f": "park.sink", "m": "decrementJoin" },
+    "contract": "docs/contracts/host-families.md:569: \"Called as a resumed branch completes.\"",
+    "reason": "As above: only a branch that was woken completes through the host."
+  },
+  {
+    "id": "branch-export-persisted",
+    "stream": "requests",
+    "rule": "drop",
+    "matches": { "f": "park.sink", "m": "persistBranchExport" },
+    "contract": "docs/contracts/host-families.md:580: \"A completed branch's values for the code after the join (a `parallel`'s slot), persisted before its decrement.\"",
+    "reason": "As above. The values come back through the result and the writes, which are compared whole."
+  },
+  {
+    "id": "branch-exports-collected",
+    "stream": "requests",
+    "rule": "drop",
+    "matches": { "f": "park.sink", "m": "collectBranchExports" },
+    "contract": "docs/contracts/host-families.md:590: \"Read by the branch that closed the frame.\"",
+    "reason": "As above."
+  },
+  {
+    "id": "record-by-handle",
+    "stream": "requests",
+    "rule": "position-by-handle",
+    "matches": { "f": "adapters", "m": "call" },
+    "contract": "docs/contracts/host-families.md:902: \"names it by `positionRef`, a number per position object of the segment, and carries the position itself (`position`) only the first time\"",
+    "reason": "A handle is numbered within its segment; the record it stands for is compared in its place."
+  },
+  {
+    "id": "connection-resolved-again",
+    "stream": "requests",
+    "rule": "first-of-each",
+    "matches": { "f": "adapters", "m": "resolve" },
+    "contract": "docs/contracts/park-state.md:82: \"An adapter instance is its type, credential name and construction config, re-resolved on resume, and its schema is fetched afresh.\"",
+    "reason": "Each woken segment resolves its connections again; a repeat of a resolve already made is set aside, and the first of each keeps its place."
+  },
+  {
+    "id": "schema-fetched-again",
+    "stream": "requests",
+    "rule": "first-of-each",
+    "matches": { "f": "adapters", "m": "call", "a": { "method": "describe" } },
+    "contract": "docs/contracts/park-state.md:82: \"re-resolved on resume, and its schema is fetched afresh\"",
+    "reason": "As above, for the schema."
+  },
+  {
+    "id": "walk-read-again",
+    "stream": "requests",
+    "rule": "first-of-each",
+    "matches": { "f": "adapters", "m": "call", "a": { "method": "getRelated" } },
+    "contract": "docs/contracts/park-state.md:82: \"A stored traversal is its recipe (head, captured scope, mapping), walked again when read\"; docs/contracts/host-families.md:609: \"The resume re-enters at the statement\"",
+    "reason": "A walk's statement that a wake re-enters, or a walk a woken run reads again, asks for the same records again."
+  },
+  {
+    "id": "field-read-again",
+    "stream": "requests",
+    "rule": "first-of-each",
+    "matches": { "f": "adapters", "m": "call", "a": { "method": "getFieldValue" } },
+    "contract": "docs/contracts/host-families.md:609: \"The resume re-enters at the statement and replays the calls it had finished.\"",
+    "reason": "A re-entered statement replays its finished calls, not its reads: a field it read before the pause is read again."
+  },
+  {
+    "id": "recording-opens-each-segment",
+    "stream": "trace",
+    "rule": "first-of-each",
+    "matches": { "kind": "recording" },
+    "contract": "docs/contracts/run-trace.md:59: \"Each recorded segment opens with a `recording` entry\"",
+    "reason": "One per segment."
+  },
+  {
+    "id": "park-traced",
+    "stream": "trace",
+    "rule": "drop",
+    "matches": { "kind": "parked" },
+    "contract": "docs/contracts/run-trace.md:98: \"// The run parked at this statement (a sleep, an await, an until, the cost cap): it waits for a wake.\"",
+    "reason": "A pause is a park at its statement. The program's own waits are still compared, by their `park.sink` requests."
+  },
+  {
+    "id": "statement-re-entered",
+    "stream": "trace",
+    "rule": "first-of-each",
+    "matches": { "kind": "statement" },
+    "contract": "docs/contracts/host-families.md:609: \"The resume re-enters at the statement and replays the calls it had finished.\"",
+    "reason": "A statement a wake re-enters starts again, and so does each statement the woken run comes back out through; an address names one statement once in a run, so a repeat is a re-entry."
+  },
+  {
+    "id": "write-trace-index-is-the-segments",
+    "stream": "trace",
+    "rule": "drop-member",
+    "matches": { "kind": "write" },
+    "member": "/writeIndex",
+    "contract": "docs/contracts/run-trace.md:111: \"The index space is the segment's.\"",
+    "reason": "As for the writes."
+  },
+  {
+    "id": "branches-traced-in-wake-order",
+    "stream": "trace",
+    "rule": "by-address",
+    "contract": "docs/contracts/run-trace.md:122: \"Parallel arms keep their own addresses, under `b k`. Their entries are spliced into the run's trace in arm order.\"; docs/contracts/run-trace.md:57: \"`address` … It is stable across segments.\"",
+    "reason": "Within a segment the branches of a fan-out, a member list or a parallel are spliced in order; across segments each branch traces when it is woken, so branches interleave differently. Entries inside a branch (an address with an `i` or `b` step) are compared address by address, each address's entries in order; every other entry keeps its place in one sequence. An `if` arm's `b` step is grouped too: the trace cannot tell it from a parallel arm."
+  },
+  {
+    "id": "F1-no-return-out-of-a-woken-function",
+    "stream": "trace",
+    "rule": "return-of-resumed-frame",
+    "matches": { "kind": "return" },
+    "contract": "none: finding F1. docs/contracts/run-trace.md:86 says only \"// A function returned to its caller. A call that threw has none.\"",
+    "reason": "A run woken inside a function's body (a pause at a statement of the body, or deeper) finishes the function without the `return` entry the straight run traces. Set aside only for a function a wake came back inside, in both runs."
+  },
+  {
+    "id": "F1-value-budget-short-by-the-missing-return",
+    "stream": "requests",
+    "rule": "drop-member",
+    "matches": { "f": "park.sink" },
+    "member": "/a/state/recordedValueBytes",
+    "contract": "none: finding F1, as above. docs/contracts/run-trace.md:127: \"The value budget is the run's\"",
+    "reason": "A later park saves the bytes of recorded values the run spent; the `return` finding F1 leaves out is not counted, so the paused run's count is short by its value. Every other member of a park's state is compared."
+  },
+  {
+    "id": "F2-member-parameter-traced-without-its-place",
+    "stream": "trace",
+    "rule": "drop-member",
+    "matches": { "kind": "assign", "address": "**.c*.i*" },
+    "member": "/place",
+    "contract": "none: finding F2. docs/contracts/run-trace.md:120 says the opposite: \"Its address is the member's (`s1.c0.i0`), and its place is the statement's.\"",
+    "reason": "A collection function's parameter, bound for a member in a woken segment, is traced with no `place`. Its name, address and value are still compared."
+  },
+  {
+    "id": "F3-no-assign-of-a-fan-out-closed-by-a-woken-branch",
+    "stream": "trace",
+    "rule": "assign-of-joined-statement",
+    "matches": { "kind": "assign" },
+    "contract": "none: finding F3. docs/contracts/run-trace.md:82: \"// A name was bound; `value` at values.\"",
+    "reason": "When a woken branch closes a fan-out's join (a walk's block, say), the statement's name is bound with no `assign` entry. Set aside only at the address of a join the paused run recorded."
+  },
+  {
+    "id": "branches-request-in-wake-order",
+    "stream": "requests",
+    "rule": "any-order-when-joined",
+    "contract": "docs/contracts/host-families.md:536: \"A join frame (a `parallel`, a fan-out, a race) is pending until its parked children resolve.\"; docs/contracts/run-trace.md:111: \"Writes of concurrent branches are listed by branch, not by when they landed\"",
+    "reason": "Branches that parked apart are woken one at a time, in the host's order, so their requests reach the host in another order than when they ran side by side. Only when the paused run recorded a join, the requests are compared as a whole in any order; each request is still compared whole."
+  }
+]
