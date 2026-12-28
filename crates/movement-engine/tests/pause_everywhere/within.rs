@@ -10,14 +10,24 @@
 //! applied to both runs alike. Anything else that differs is a finding. A
 //! finding also gets an entry, saying so, so that it is named and counted
 //! rather than lost; it is never met by loosening a general rule.
+//!
+//! A segment's output is reduced to its streams' items as the segment ends
+//! and is then let go: each item is kept as its hash, the first characters
+//! of its text, and the few members the rules read. The rules that look at
+//! one item alone (`drop`, `drop-member`, `position-by-handle`) are applied
+//! then, in the file's order; the rules that look across items or at the
+//! whole run are applied when two runs are compared.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Value as Json, json};
 
-use crate::pause::{Run, trace_entries};
+use crate::host::{Driven, sha256};
 
 pub const STREAMS: [&str; 5] = ["ends", "writes", "costs", "requests", "trace"];
+
+/// The characters of an item's text a difference shows.
+const PREVIEW: usize = 400;
 
 fn decoded(value: &Json) -> Json {
     movement_engine::env::decode(value).map(|js| movement_engine::env::json_of_js(&js)).unwrap_or_else(|_| value.clone())
@@ -43,6 +53,8 @@ enum Rule {
     ByAddress,
     /// Compared in any order when the paused run's branches parked apart (it recorded a join).
     AnyOrderWhenJoined,
+    /// Amounts (`{source, microdollars}`) compared as one total per source.
+    TotalBySource,
 }
 
 impl Rule {
@@ -56,7 +68,16 @@ impl Rule {
             "assign-of-joined-statement" => Rule::AssignOfJoinedStatement,
             "by-address" => Rule::ByAddress,
             "any-order-when-joined" => Rule::AnyOrderWhenJoined,
+            "total-by-source" => Rule::TotalBySource,
             other => panic!("known-differences.json names no rule `{other}`"),
+        }
+    }
+
+    /// Applied to one item as its segment ends.
+    fn on_one_item(self) -> bool {
+        match self {
+            Rule::Drop | Rule::DropMember | Rule::PositionByHandle => true,
+            Rule::FirstOfEach | Rule::ReturnOfResumedFrame | Rule::AssignOfJoinedStatement | Rule::ByAddress | Rule::AnyOrderWhenJoined | Rule::TotalBySource => false,
         }
     }
 }
@@ -74,11 +95,14 @@ pub struct Known {
     pub reason: String,
 }
 
-pub fn known() -> Vec<Known> {
+/// The list in force: every entry but those `without` names (by id, to
+/// show the difference an entry sets aside).
+pub fn known(without: &[String]) -> Vec<Known> {
     let list: Json = serde_json::from_str(include_str!("known-differences.json")).expect("the known differences are JSON");
     list.as_array()
         .expect("the known differences are a list")
         .iter()
+        .filter(|k| !without.iter().any(|id| k["id"] == id.as_str()))
         .map(|k| {
             let text = |key: &str| k[key].as_str().unwrap_or_else(|| panic!("a known difference's `{key}`: {k}")).to_string();
             let known = Known {
@@ -117,36 +141,69 @@ fn glob(text: &[u8], pattern: &[u8]) -> bool {
     }
 }
 
-/// The segments' streams laid end to end, before any known difference.
-pub struct View {
-    pub streams: BTreeMap<&'static str, Vec<Json>>,
-    /// Each segment's adapter calls with their records in place of handles.
-    resolved: Vec<Json>,
+/// One item of a stream, as kept once its segment has ended.
+#[derive(Clone)]
+pub struct Item {
+    sha: String,
+    preview: String,
+    address: String,
+    frame: String,
+    /// The entries (by their place in the list) of the rules applied
+    /// later whose `matches` the item fits.
+    fits: BTreeSet<usize>,
+    /// An amount's source and microdollars.
+    amount: Option<(String, f64)>,
 }
 
-pub fn view(run: &Run) -> View {
-    let mut streams: BTreeMap<&'static str, Vec<Json>> = STREAMS.iter().map(|s| (*s, Vec::new())).collect();
-    let mut resolved = Vec::new();
-    for segment in &run.segments {
-        let done = &segment.driven.done;
+impl Item {
+    fn of(item: &Json, known: &[&Known], stream: &str) -> Item {
+        let text = item.to_string();
+        Item {
+            preview: text.chars().take(PREVIEW).collect(),
+            sha: sha256(&text),
+            address: item["address"].as_str().unwrap_or_default().to_string(),
+            frame: item["frame"].as_str().unwrap_or_default().to_string(),
+            fits: known.iter().enumerate().filter(|(_, k)| k.stream == stream && !k.rule.on_one_item() && fits(item, &k.matches)).map(|(i, _)| i).collect(),
+            amount: item["source"].as_str().zip(item["microdollars"].as_f64()).map(|(s, m)| (s.to_string(), m)),
+        }
+    }
+}
+
+/// A run's streams, segment after segment, the rules on one item applied.
+#[derive(Default)]
+pub struct View {
+    streams: BTreeMap<&'static str, Vec<Item>>,
+    /// The entries (by place) that applied to at least one item.
+    applied: BTreeSet<usize>,
+}
+
+impl View {
+    /// Adds one segment's output; `trace` is its trace's entries, decoded once.
+    pub fn add(&mut self, driven: &Driven, trace: &[Json], known: &[&Known]) {
+        let mut raw: BTreeMap<&'static str, Vec<Json>> = STREAMS.iter().map(|s| (*s, Vec::new())).collect();
+        let done = &driven.done;
         if let Some(writes) = done.pointer("/result/writes").or_else(|| done.pointer("/failed/result/writes")) {
-            streams.get_mut("writes").unwrap().extend(decoded(writes).as_array().cloned().unwrap_or_default());
+            raw.get_mut("writes").unwrap().extend(decoded(writes).as_array().cloned().unwrap_or_default());
         }
         if let Some(cost) = done.get("cost").and_then(Json::as_array) {
-            streams.get_mut("costs").unwrap().extend(cost.iter().cloned());
+            raw.get_mut("costs").unwrap().extend(cost.iter().cloned());
         }
         if done.pointer("/result/parked") != Some(&json!(true)) {
             let mut end = done.clone();
             if let Some(end) = end.as_object_mut() {
                 end.remove("cost");
             }
-            if let Some(result) = end.get_mut("result").and_then(Json::as_object_mut) {
-                result.remove("writes");
+            // The writes are their own stream, a failed run's too.
+            for at in ["/result", "/failed/result"] {
+                if let Some(result) = end.pointer_mut(at).and_then(Json::as_object_mut) {
+                    result.remove("writes");
+                }
             }
-            streams.get_mut("ends").unwrap().push(end);
+            raw.get_mut("ends").unwrap().push(end);
         }
+        let by_handle: Vec<usize> = known.iter().enumerate().filter(|(_, k)| k.rule == Rule::PositionByHandle).map(|(i, _)| i).collect();
         let mut positions: BTreeMap<u64, Json> = BTreeMap::new();
-        for request in &segment.driven.requests {
+        for request in &driven.requests {
             if request["f"] == "trace" {
                 continue;
             }
@@ -157,130 +214,158 @@ pub fn view(run: &Run) -> View {
             if let Some(state) = request["a"].get("state").map(decoded) {
                 request["a"]["state"] = state;
             }
-            let mut by_record = request.clone();
             if let Some(handle) = request["a"]["positionRef"].as_u64() {
                 if let Some(position) = request["a"].get("position") {
                     positions.insert(handle, position.clone());
                 }
-                let args = by_record["a"].as_object_mut().unwrap();
-                args.remove("positionRef");
-                args.insert("position".into(), positions.get(&handle).cloned().unwrap_or(Json::Null));
+                if let Some(&k) = by_handle.iter().find(|&&k| fits(&request, &known[k].matches)) {
+                    let args = request["a"].as_object_mut().unwrap();
+                    args.remove("positionRef");
+                    args.insert("position".into(), positions.get(&handle).cloned().unwrap_or(Json::Null));
+                    self.applied.insert(k);
+                }
             }
-            resolved.push(by_record);
-            streams.get_mut("requests").unwrap().push(request);
+            raw.get_mut("requests").unwrap().push(request);
         }
-        streams.get_mut("trace").unwrap().extend(trace_entries(&segment.driven));
+        raw.get_mut("trace").unwrap().extend(trace.iter().cloned());
+        for (stream, items) in raw {
+            let kept = self.streams.entry(stream).or_default();
+            'items: for mut item in items {
+                for (k, entry) in known.iter().enumerate().filter(|(_, k)| k.stream == stream) {
+                    match entry.rule {
+                        Rule::Drop if fits(&item, &entry.matches) => {
+                            self.applied.insert(k);
+                            continue 'items;
+                        }
+                        Rule::DropMember if fits(&item, &entry.matches) => {
+                            if remove_at(&mut item, entry.member.as_deref().expect("a drop-member names its member")) {
+                                self.applied.insert(k);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                kept.push(Item::of(&item, known, stream));
+            }
+        }
     }
-    View { streams, resolved }
 }
 
 /// What the paused run did that some rules are scoped by.
-struct Context {
+pub struct Context {
     /// Each `suspendAt` address it woke at.
-    resumed: BTreeSet<String>,
+    pub resumed: BTreeSet<String>,
     /// Each join frame it recorded, by its address.
-    joined: BTreeSet<String>,
+    pub joined: BTreeSet<String>,
 }
 
-fn context(paused: &Run) -> Context {
-    let resumed = paused.segments.iter().flat_map(|s| s.spent.iter().cloned()).collect();
-    let joined = paused
-        .segments
-        .iter()
-        .flat_map(|s| &s.driven.requests)
-        .filter(|r| r["f"] == "park.sink" && r["m"] == "recordJoin")
-        .filter_map(|r| r["a"]["frameAddress"].as_str().map(String::from))
-        .collect();
-    Context { resumed, joined }
-}
-
-/// `stream` with each known difference that applies to it applied.
-fn normalised(stream: &str, view: &View, known: &[&Known], context: &Context) -> Vec<Json> {
-    let mut items = view.streams[stream].clone();
-    // A handle is replaced while every request still stands where the view
-    // put it; entries are grouped once every other rule has had its say.
-    let mut applying: Vec<&&Known> = known.iter().filter(|k| k.stream == stream).collect();
-    applying.sort_by_key(|k| match k.rule {
-        Rule::PositionByHandle => 0,
-        Rule::ByAddress | Rule::AnyOrderWhenJoined => 2,
-        _ => 1,
-    });
-    for k in applying {
-        items = match k.rule {
-            Rule::Drop => items.into_iter().filter(|i| !fits(i, &k.matches)).collect(),
-            Rule::DropMember => items
-                .into_iter()
-                .map(|mut i| {
-                    if fits(&i, &k.matches) {
-                        remove_at(&mut i, k.member.as_deref().expect("a drop-member names its member"));
-                    }
-                    i
-                })
-                .collect(),
+/// `stream` with each rule across items applied, in the file's order.
+fn normalised(stream: &str, view: &View, known: &[&Known], context: &Context, applied: &mut BTreeSet<usize>) -> Vec<Item> {
+    let mut items = view.streams.get(stream).cloned().unwrap_or_default();
+    let later = |k: &&Known| !k.rule.on_one_item();
+    let mut order: Vec<(usize, &&Known)> = known.iter().enumerate().filter(|(_, k)| k.stream == stream && later(k)).collect();
+    // Entries are grouped and reordered once every other rule has had its say.
+    order.sort_by_key(|(i, k)| (matches!(k.rule, Rule::ByAddress | Rule::AnyOrderWhenJoined | Rule::TotalBySource), *i));
+    for (k, entry) in order {
+        let before = items.len();
+        items = match entry.rule {
             Rule::FirstOfEach => {
                 let mut seen = BTreeSet::new();
-                items.into_iter().filter(|i| !fits(i, &k.matches) || seen.insert(i.to_string())).collect()
-            }
-            Rule::PositionByHandle => {
-                assert_eq!(stream, "requests", "{}: a handle is a request's", k.id);
-                assert_eq!(items.len(), view.resolved.len(), "{}: apply it before any rule that drops a request", k.id);
-                items.into_iter().zip(&view.resolved).map(|(i, r)| if fits(&i, &k.matches) { r.clone() } else { i }).collect()
+                items.into_iter().filter(|i| !i.fits.contains(&k) || seen.insert(i.sha.clone())).collect()
             }
             Rule::ReturnOfResumedFrame => items
                 .into_iter()
-                .filter(|i| {
-                    let frame = i["frame"].as_str().unwrap_or_default();
-                    !(fits(i, &k.matches) && !frame.is_empty() && context.resumed.iter().any(|a| a.starts_with(&format!("{frame}."))))
-                })
+                .filter(|i| !(i.fits.contains(&k) && !i.frame.is_empty() && context.resumed.iter().any(|a| a.starts_with(&format!("{}.", i.frame)))))
                 .collect(),
-            Rule::AssignOfJoinedStatement => items
-                .into_iter()
-                .filter(|i| !(fits(i, &k.matches) && i["address"].as_str().is_some_and(|a| context.joined.contains(a))))
-                .collect(),
+            Rule::AssignOfJoinedStatement => items.into_iter().filter(|i| !(i.fits.contains(&k) && context.joined.contains(&i.address))).collect(),
             Rule::AnyOrderWhenJoined => {
-                if !context.joined.is_empty() {
-                    items.sort_by_cached_key(|i| i.to_string());
+                if !context.joined.is_empty() && !items.is_empty() {
+                    applied.insert(k);
+                    items.sort_by(|a, b| a.sha.cmp(&b.sha));
                 }
                 items
             }
             Rule::ByAddress => {
                 let in_branch = |address: &str| address.split('.').any(|s| s.starts_with('i') || s.starts_with('b'));
-                let (mut rest, mut groups) = (Vec::new(), BTreeMap::<String, Vec<Json>>::new());
+                let (mut rest, mut groups) = (Vec::new(), BTreeMap::<String, Vec<Item>>::new());
                 for item in items {
-                    match item["address"].as_str().filter(|a| in_branch(a)) {
-                        Some(address) => groups.entry(address.to_string()).or_default().push(item),
+                    if in_branch(&item.address) {
+                        groups.entry(item.address.clone()).or_default().push(item);
+                    } else {
+                        rest.push(item);
+                    }
+                }
+                if !groups.is_empty() {
+                    applied.insert(k);
+                }
+                rest.extend(groups.into_iter().map(|(address, entries)| Item {
+                    sha: sha256(&entries.iter().map(|e| e.sha.as_str()).collect::<Vec<_>>().join(",")),
+                    preview: format!("{{\"address\":\"{address}\",\"entries\":{},\"first\":{}}}", entries.len(), entries[0].preview),
+                    address,
+                    frame: String::new(),
+                    fits: BTreeSet::new(),
+                    amount: None,
+                }));
+                rest
+            }
+            Rule::TotalBySource => {
+                let (mut rest, mut totals) = (Vec::new(), BTreeMap::<String, (f64, usize)>::new());
+                for item in items {
+                    match item.amount.clone().filter(|_| item.fits.contains(&k)) {
+                        Some((source, microdollars)) => {
+                            let total = totals.entry(source).or_default();
+                            total.0 += microdollars;
+                            total.1 += 1;
+                        }
                         None => rest.push(item),
                     }
                 }
-                rest.extend(groups.into_iter().map(|(address, entries)| json!({ "address": address, "entries": entries })));
+                if totals.values().any(|(_, n)| *n > 1) {
+                    applied.insert(k);
+                }
+                rest.extend(totals.into_iter().map(|(source, (microdollars, _))| {
+                    let text = json!({ "source": source, "microdollars": microdollars, "total": true }).to_string();
+                    Item { sha: sha256(&text), preview: text, address: String::new(), frame: String::new(), fits: BTreeSet::new(), amount: None }
+                }));
                 rest
             }
+            Rule::Drop | Rule::DropMember | Rule::PositionByHandle => unreachable!("applied to one item as its segment ends"),
         };
+        if items.len() < before {
+            applied.insert(k);
+        }
     }
     items
 }
 
-fn remove_at(item: &mut Json, pointer: &str) {
-    let Some((parent, last)) = pointer.rsplit_once('/') else { return };
-    if let Some(Json::Object(members)) = item.pointer_mut(parent) {
-        members.remove(last);
+/// Removes the member at `pointer`; whether there was one.
+fn remove_at(item: &mut Json, pointer: &str) -> bool {
+    let Some((parent, last)) = pointer.rsplit_once('/') else { return false };
+    match item.pointer_mut(parent) {
+        Some(Json::Object(members)) => members.remove(last).is_some(),
+        _ => false,
     }
 }
 
 /// The first place two streams part, as a line a reader can act on.
-fn first_difference(stream: &str, a: &[Json], b: &[Json]) -> Option<String> {
-    let at = (0..a.len().max(b.len())).find(|&i| a.get(i) != b.get(i))?;
-    let show = |x: Option<&Json>| x.map_or("(none)".to_string(), |x| x.to_string().chars().take(400).collect());
+fn first_difference(stream: &str, a: &[Item], b: &[Item]) -> Option<String> {
+    let at = (0..a.len().max(b.len())).find(|&i| a.get(i).map(|x| &x.sha) != b.get(i).map(|x| &x.sha))?;
+    let show = |x: Option<&Item>| x.map_or("(none)".to_string(), |x| x.preview.clone());
     Some(format!("{stream}[{at}] of {} / {}: straight {} | paused {}", a.len(), b.len(), show(a.get(at)), show(b.get(at))))
 }
 
 /// Where the paused run parts from the straight run, the known differences
-/// applied to both: empty when they agree. `known` is the list in force.
-pub fn differences(straight: &Run, paused: &Run, known: &[&Known]) -> Vec<String> {
-    let (a, b) = (view(straight), view(paused));
-    let context = context(paused);
-    STREAMS
+/// applied to both: empty when they agree; and the entries (by place) that
+/// applied to either run.
+pub fn differences(straight: &View, paused: &View, context: &Context, known: &[&Known]) -> (Vec<String>, BTreeSet<usize>) {
+    let mut applied: BTreeSet<usize> = straight.applied.union(&paused.applied).copied().collect();
+    let found = STREAMS
         .iter()
-        .filter_map(|stream| first_difference(stream, &normalised(stream, &a, known, &context), &normalised(stream, &b, known, &context)))
-        .collect()
+        .filter_map(|stream| {
+            let a = normalised(stream, straight, known, context, &mut applied);
+            let b = normalised(stream, paused, known, context, &mut applied);
+            first_difference(stream, &a, &b)
+        })
+        .collect();
+    (found, applied)
 }

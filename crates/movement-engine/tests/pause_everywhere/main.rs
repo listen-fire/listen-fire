@@ -29,9 +29,23 @@
 //! A built copy of this test program takes the same arguments after its
 //! own path (`<copy> --ignored --exact wake_transcript --nocapture`).
 //!
-//! Optional: `PAUSE_EVERYWHERE_ALONE_EVERY=n` pauses alone at every n-th
-//! point (default 10; 1 for all), `PAUSE_EVERYWHERE_ONLY=<text>` runs only
-//! the programs whose name holds it.
+//! Optional, each a number:
+//!
+//! - `PAUSE_EVERYWHERE_ALONE_EVERY` (10): pause alone at every n-th point (1 for all).
+//! - `PAUSE_EVERYWHERE_CAP` (400): the most points a program is paused at;
+//!   past it, a spread over its kinds of point.
+//! - `PAUSE_EVERYWHERE_RECORDED_CAP` (24): the same, for the recorded bench inputs.
+//! - `PAUSE_EVERYWHERE_OUTPUTS_EVERY` (50): keep every n-th program's outputs
+//!   in full; the rest as hashes, except a run that differs from its
+//!   straight run (and that straight run), whose outputs are kept in full.
+//! - `PAUSE_EVERYWHERE_STATES_EVERY` (1): keep every n-th program's saved
+//!   states in full; the rest as hashes.
+//! - `PAUSE_EVERYWHERE_MAX_MB` (1000): the writing stops with a message
+//!   before the folder passes this. No file passes 200 MB.
+//!
+//! And `PAUSE_EVERYWHERE_ONLY=<text>` runs only the programs whose name
+//! holds it; `PAUSE_EVERYWHERE_WITHOUT=<id>,<id>` leaves those known
+//! differences out, to show what each sets aside.
 
 mod corpus;
 mod host;
@@ -43,10 +57,38 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 use corpus::Program;
-use pause::Pausing;
+use pause::{Pausing, Run, With};
+use transcript::Writer;
+
+/// How a transcript is written.
+struct Settings {
+    alone_every: usize,
+    cap: usize,
+    recorded_cap: usize,
+    outputs_every: usize,
+    states_every: usize,
+    max_bytes: usize,
+    /// Known differences left out, by id.
+    without: Vec<String>,
+}
+
+impl Settings {
+    fn from_env() -> Settings {
+        let number = |name: &str, default: usize| std::env::var(name).ok().map_or(default, |n| n.parse().unwrap_or_else(|_| panic!("{name} is a number")));
+        Settings {
+            alone_every: number("PAUSE_EVERYWHERE_ALONE_EVERY", 10),
+            cap: number("PAUSE_EVERYWHERE_CAP", 400),
+            recorded_cap: number("PAUSE_EVERYWHERE_RECORDED_CAP", 24),
+            outputs_every: number("PAUSE_EVERYWHERE_OUTPUTS_EVERY", 50),
+            states_every: number("PAUSE_EVERYWHERE_STATES_EVERY", 1),
+            max_bytes: number("PAUSE_EVERYWHERE_MAX_MB", 1000) << 20,
+            without: std::env::var("PAUSE_EVERYWHERE_WITHOUT").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
+        }
+    }
+}
 
 /// What a transcript's writing counted.
 #[derive(Default)]
@@ -58,50 +100,83 @@ struct Counts {
     members_past_the_cap: usize,
     own_waits: usize,
     alone_runs: usize,
+    /// Runs compared with their straight run.
+    compared: usize,
+    /// Each known difference's id: the compared runs it applied to.
+    applied: BTreeMap<String, usize>,
+    capped: Vec<Json>,
     cut_short: Vec<String>,
     findings: Vec<String>,
 }
 
-fn write(programs: &[Program], dir: &Path, alone_every: usize) -> Counts {
-    let known = within::known();
+/// Runs `pausing` again with every output kept in full, so a run that
+/// differs can be read; a finding if it does not repeat itself.
+fn keep_in_full(writer: &mut Writer, program: &Program, pausing: &Pausing, before: &Run, known: &[&within::Known]) -> Option<String> {
+    let was = writer.keep_outputs;
+    writer.keep_outputs = true;
+    let again = pause::run(program, pausing, &mut With { keep: writer, known });
+    writer.keep_outputs = was;
+    let outs = |run: &Run| run.segments.iter().map(|s| s.out.clone()).collect::<Vec<_>>();
+    (outs(&again) != outs(before)).then(|| format!("{}: the run gave other outputs when run again", program.name))
+}
+
+fn write(programs: &[Program], dir: &Path, settings: &Settings) -> Counts {
+    let known = within::known(&settings.without);
     let known: Vec<&within::Known> = known.iter().collect();
-    let mut writer = transcript::Writer::create(dir);
+    let mut writer = Writer::create(dir, settings.max_bytes);
     let mut counts = Counts::default();
     let mut nth_point = 0usize;
     let started = Instant::now();
-    for program in programs {
+    for (n, program) in programs.iter().enumerate() {
         counts.programs += 1;
-        let straight = pause::run(program, Pausing::Straight);
-        let points = pause::points_of(&straight);
-        let everywhere = pause::run(program, Pausing::Everywhere(&points));
-        let differences = within::differences(&straight, &everywhere, &known);
-        counts.members_past_the_cap += points.members_past_the_cap;
-        counts.own_waits += straight.segments.iter().flat_map(|s| &s.driven.parks).filter(|(m, _)| m != "commitSuspension").count();
+        writer.keep_states = n % settings.states_every == 0;
+        writer.keep_outputs = n % settings.outputs_every == 0;
+        let straight = pause::run(program, &Pausing::Straight, &mut With { keep: &mut writer, known: &known });
         writer.run(program, "straight", &straight, &[]);
-        writer.run(program, "everywhere", &everywhere, &differences);
-        counts.findings.extend(differences.iter().map(|d| format!("{} | everywhere | {d}", program.name)));
-        for run in [&straight, &everywhere] {
-            counts.segments += run.segments.len();
-            if run.cut_short {
-                counts.cut_short.push(program.name.clone());
-            }
+        let points = &straight.points;
+        let cap =if program.recorded { settings.recorded_cap } else { settings.cap };
+        let (all, at) = (points.all().len(), pause::spread(points, cap));
+        if at.len() < all {
+            counts.capped.push(json!({ "program": program.name, "points": all, "cap": cap }));
         }
+        let mut straight_kept = writer.keep_outputs;
+        let mut compare = |writer: &mut Writer, counts: &mut Counts, name: &str, pausing: &Pausing| {
+            let paused = pause::run(program, pausing, &mut With { keep: writer, known: &known });
+            let (mut differences, applied) = within::differences(&straight.view, &paused.view, &paused.context(), &known);
+            counts.compared += 1;
+            for k in applied {
+                *counts.applied.entry(known[k].id.clone()).or_default() += 1;
+            }
+            if !differences.is_empty() && !writer.keep_outputs {
+                if !straight_kept {
+                    differences.extend(keep_in_full(writer, program, &Pausing::Straight, &straight, &known));
+                    straight_kept = true;
+                }
+                differences.extend(keep_in_full(writer, program, pausing, &paused, &known));
+            }
+            writer.run(program, name, &paused, &differences);
+            counts.findings.extend(differences.iter().map(|d| format!("{} | {name} | {d}", program.name)));
+            counts.segments += paused.segments.len();
+            if paused.cut_short {
+                counts.cut_short.push(format!("{} | {name}", program.name));
+            }
+            paused
+        };
+        let everywhere = compare(&mut writer, &mut counts, "everywhere", &Pausing::Everywhere { at: &at, frontier: at.len() == all });
+        counts.segments += straight.segments.len();
+        counts.members_past_the_cap += points.members_past_the_cap;
+        counts.own_waits += straight.own_waits;
         for address in everywhere.segments.iter().flat_map(|s| &s.spent) {
-            *counts.points.entry(pause::kind_of(address, &points).to_string()).or_default() += 1;
+            *counts.points.entry(pause::kind_of(address, points).to_string()).or_default() += 1;
             nth_point += 1;
-            if nth_point % alone_every != 0 {
+            if nth_point % settings.alone_every != 0 {
                 continue;
             }
-            let alone = pause::run(program, Pausing::Alone(address));
-            let differences = within::differences(&straight, &alone, &known);
-            let name = format!("alone {address}");
-            writer.run(program, &name, &alone, &differences);
-            counts.findings.extend(differences.iter().map(|d| format!("{} | {name} | {d}", program.name)));
-            counts.segments += alone.segments.len();
+            compare(&mut writer, &mut counts, &format!("alone {address}"), &Pausing::Alone(address));
             counts.alone_runs += 1;
         }
         for (address, code) in &everywhere.refused {
-            *counts.refused.entry(format!("{} ({code})", pause::kind_of(address, &points))).or_default() += 1;
+            *counts.refused.entry(format!("{} ({code})", pause::kind_of(address, points))).or_default() += 1;
         }
     }
     let summary = json!({
@@ -109,7 +184,10 @@ fn write(programs: &[Program], dir: &Path, alone_every: usize) -> Counts {
         "programs": counts.programs, "segments": counts.segments, "pointsByKind": counts.points,
         "points": counts.points.values().sum::<usize>(), "refusedByKind": counts.refused,
         "membersPastTheTraceCap": counts.members_past_the_cap, "ownWaitsWoken": counts.own_waits,
-        "aloneRuns": counts.alone_runs, "aloneEvery": alone_every, "cutShort": counts.cut_short,
+        "aloneRuns": counts.alone_runs, "aloneEvery": settings.alone_every, "cutShort": counts.cut_short,
+        "cap": settings.cap, "recordedCap": settings.recorded_cap, "capped": counts.capped,
+        "outputsEvery": settings.outputs_every, "statesEvery": settings.states_every,
+        "compared": counts.compared, "appliedTo": counts.applied,
         "findings": counts.findings.len(), "seconds": started.elapsed().as_secs_f64(), "bytes": writer.bytes,
         "knownDifferences": known.iter().map(|k| json!({ "id": k.id, "stream": k.stream, "contract": k.contract, "reason": k.reason })).collect::<Vec<_>>(),
     });
@@ -129,6 +207,7 @@ fn chosen(programs: Vec<Program>) -> Vec<Program> {
 fn programs_from_env() -> Vec<Program> {
     let mut programs = corpus::own_programs();
     if let Ok(path) = std::env::var("PAUSE_EVERYWHERE_CORPUS") {
+        programs.extend(corpus::harness_programs());
         programs.extend(corpus::corpus_programs(&path));
     }
     chosen(programs)
@@ -141,8 +220,7 @@ fn folder(name: &str) -> PathBuf {
 #[test]
 #[ignore = "a command: writes a transcript (see the top of this file)"]
 fn write_transcript() {
-    let alone_every = std::env::var("PAUSE_EVERYWHERE_ALONE_EVERY").ok().and_then(|n| n.parse().ok()).unwrap_or(10);
-    write(&programs_from_env(), &folder("PAUSE_EVERYWHERE_OUT"), alone_every);
+    write(&programs_from_env(), &folder("PAUSE_EVERYWHERE_OUT"), &Settings::from_env());
 }
 
 #[test]
@@ -176,7 +254,8 @@ fn wake_transcript() {
 fn own_programs_pause_everywhere_and_agree() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pause_everywhere_own");
     let programs = corpus::own_programs();
-    let counts = write(&programs, &dir, 1);
+    let settings = Settings { alone_every: 1, cap: usize::MAX, recorded_cap: usize::MAX, outputs_every: 1, states_every: 1, max_bytes: 200 << 20, without: Vec::new() };
+    let counts = write(&programs, &dir, &settings);
     assert!(counts.findings.is_empty(), "{:#?}", counts.findings);
     assert!(counts.cut_short.is_empty(), "{:?}", counts.cut_short);
     // Each kind of place the own programs are written to reach.

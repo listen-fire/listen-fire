@@ -24,6 +24,13 @@
     "reason": "Within a segment the writes of concurrent branches are listed by branch; a branch that parked writes in the segment that wakes it, so across segments the branches' writes come in the order they were woken. Only when the paused run recorded a join, the writes are compared as a whole in any order; each write is still compared whole."
   },
   {
+    "id": "spend-is-the-segments",
+    "stream": "costs",
+    "rule": "total-by-source",
+    "contract": "docs/contracts/host-families.md:150: \"`priorSpentMicrodollars?: number;` // what the run spent in its earlier segments\"; host-families.md:128: \"the cost cap … with what the run spent before this segment\"",
+    "reason": "A segment's `cost` lists what that segment spent, one line per source; a run split into more segments spends the same in more lines. Compared as one total per source across the run."
+  },
+  {
     "id": "cancel-gate-asked-per-segment",
     "stream": "requests",
     "rule": "drop",
@@ -134,6 +141,14 @@
     "matches": { "kind": "statement" },
     "contract": "docs/contracts/host-families.md:609: \"The resume re-enters at the statement and replays the calls it had finished.\"",
     "reason": "A statement a wake re-enters starts again, and so does each statement the woken run comes back out through; an address names one statement once in a run, so a repeat is a re-entry."
+  },
+  {
+    "id": "draw-of-a-re-entered-statement-traced-again",
+    "stream": "trace",
+    "rule": "first-of-each",
+    "matches": { "kind": "random" },
+    "contract": "docs/contracts/host-families.md:609: \"The resume re-enters at the statement and replays the calls it had finished.\"; host-families.md:162: \"a run that waits draws as one that never waited\"",
+    "reason": "A statement re-entered after a pause draws again, and its draw is traced again; by line 162 the draw is the same (same seed, same place), so the repeat is the same entry and is set aside. A draw that differed would not be. Seen on the corpus's `random_place_tests.rs:94` paused at `s1.c0`."
   },
   {
     "id": "write-trace-index-is-the-segments",

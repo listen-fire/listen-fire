@@ -13,6 +13,16 @@ pub struct Program {
     pub name: String,
     /// The segment input that starts the run, with no `suspendAt`.
     pub input: Json,
+    /// The host cancels the run once it has read this many distinct fields.
+    pub cancel_after: Option<usize>,
+    /// A recorded segment input (the bench's), whose points are capped harder.
+    pub recorded: bool,
+}
+
+impl Program {
+    fn new(name: String, input: Json) -> Program {
+        Program { name, input, cancel_after: None, recorded: false }
+    }
 }
 
 const CRM_CATALOG: &str = r#"{"adapters":{"crm":{"constructionArgs":[{"name":"credentials","kind":"credential","required":true}],"schemas":{"north":{
@@ -39,7 +49,141 @@ pub fn template(source: &str, catalog: &Json, movement: &str) -> Json {
 
 pub fn own(name: &str, body: &str) -> Program {
     let source = format!("{HEADER}function Go() {{\n{body}}}\n");
-    Program { name: format!("own|{name}"), input: template(&source, &serde_json::from_str(CRM_CATALOG).unwrap(), "Go") }
+    Program::new(format!("own|{name}"), template(&source, &serde_json::from_str(CRM_CATALOG).unwrap(), "Go"))
+}
+
+/// A whole source of its own over the fake `crm`, run from `Go`.
+fn whole(name: &str, source: &str) -> Program {
+    Program::new(format!("own|{name}"), template(source, &serde_json::from_str(CRM_CATALOG).unwrap(), "Go"))
+}
+
+const CONNECTED: &str = "import { crm } from adapters\nimport { north } from credentials\nsrc = connect crm using north\n";
+
+/// The smallest program found for each finding, cut down from the
+/// program it was first seen on. Each shows its finding only with the
+/// finding's entry left out (`PAUSE_EVERYWHERE_WITHOUT`).
+pub fn smallest_programs() -> Vec<Program> {
+    vec![
+        whole("F1 smallest", "function one() {\n  return 1\n}\n\nfunction Go() {\n  return one()\n}\n"),
+        whole("F2 smallest", "function Go() {\n  return map([1, 2], (x) => x)\n}\n"),        whole("F3 smallest", &format!("{CONNECTED}\nfunction Go() {{\n  found = src-[d:Deals]-> {{\n    return d.Name\n  }}\n  return found\n}}\n")),
+    ]
+}
+
+/// The list speed work's harness's own 97 programs (its `own_cases`), body
+/// for body, under this tool's header and catalog (which add `twice` and a
+/// writable `Deals`; no body uses either). They hold most of the corpus's
+/// own waits. Two are cancelled by the host after nine field reads, two
+/// run under a cost cap of four priced calls.
+pub fn harness_programs() -> Vec<Program> {
+    let xs = "  xs = [5, 3, 8, 1, 9, 2, 7]\n";
+    let rs = "  rs = [{ Name: \"a\", Amount: 30 }, { Name: \"b\", Amount: 10 }, { Name: \"c\", Amount: 20 }]\n";
+    let mut cases: Vec<(String, String)> = Vec::new();
+    let flat = [
+        ("map", "map(xs, (x) => x + 1)"),
+        ("filter", "filter(xs, (x) => x % 2 == 0)"),
+        ("reduce", "reduce(xs, (c, x) => c + x, 0)"),
+        ("reduce no start", "reduce(xs, (c, x) => c + x)"),
+        ("indexMap", "List.indexMap(xs, (x, i) => x * i)"),
+        ("indexFold", "List.indexFold(xs, (c, x, i) => c + x * i, 0)"),
+        ("map2", "List.map2(xs, List.reverse(xs), (a, b) => a - b)"),
+        ("mapFold", "List.mapFold(xs, (c, x) => [c + x, x * 2], 0)"),
+        ("reduceRight", "List.reduceRight(xs, (c, x) => c - x, 100)"),
+        ("foldUntil", "List.foldUntil(xs, (c, x) => { return { value: c + x, done: c > 10 } }, 0)"),
+        ("scan", "List.scan(xs, (c, x) => c + x, 0)"),
+        ("takeWhile", "List.takeWhile(xs, (x) => x > 2)"),
+        ("dropWhile", "List.dropWhile(xs, (x) => x > 2)"),
+        ("splitWhile", "List.splitWhile(xs, (x) => x > 2)"),
+        ("chunk", "List.chunk(xs, (x) => x % 2)"),
+        ("flatMap", "List.flatMap(xs, (x) => [x, x * 10])"),
+        ("range", "Number.range(0, 6, (c, i) => c + i * i, 0)"),
+        ("sort by key", "Number.sort(rs, (r) => r.Amount)"),
+        ("text sort by key", "Text.sort(rs, (r) => r.Name)"),
+        ("groupBy", "List.groupBy(xs, (x) => \"${x % 3}\")"),
+        ("keyBy", "List.keyBy(rs, (r) => r.Name)"),
+        ("first of filter", "first(filter(xs, (x) => x > 7))"),
+    ];
+    for (name, expr) in flat {
+        cases.push((format!("flat {name}"), format!("{xs}{rs}  return {expr}\n")));
+        let inner = expr.replace("xs", "ys");
+        cases.push((format!("nested {name}"), format!("{xs}{rs}  return map([xs, List.reverse(xs)], (ys) => {inner})\n")));
+    }
+    let folds = [
+        ("reduce", "reduce(xs, (acc, x) => {B}, {S})"),
+        ("indexFold", "List.indexFold(xs, (acc, x, i) => {B}, {S})"),
+        ("reduceRight", "List.reduceRight(xs, (acc, x) => {B}, {S})"),
+        ("foldUntil", "List.foldUntil(xs, (acc, x) => { return { value: {B}, done: x == 9 } }, {S})"),
+        ("range", "Number.range(0, 6, (acc, x) => {B}, {S})"),
+        ("scan", "List.scan(xs, (acc, x) => {B}, {S})"),
+        ("mapFold", "List.mapFold(xs, (acc, x) => [{B}, x], {S})"),
+    ];
+    for (name, shape) in folds {
+        for (kind, body, start) in [("number", "acc + x", "0"), ("list", "List.compact(acc, x)", "[]"), ("text", "\"${acc}-${x}\"", "\"\"")] {
+            cases.push((format!("fold {name} builds a {kind}"), format!("{xs}  return {}\n", shape.replace("{B}", body).replace("{S}", start))));
+        }
+    }
+    let walks = [
+        ("where", "src-[d:Deals WHERE d.Amount > 40]->"),
+        ("order by", "src-[d:Deals ORDER BY d.Amount DESC]->"),
+        ("order by limit", "src-[d:Deals ORDER BY d.Amount DESC LIMIT 3]->"),
+        ("all three", "src-[d:Deals WHERE d.Stage != \"Lost\" ORDER BY d.Amount LIMIT 4]->"),
+        ("where call", "src-[d:Deals WHERE big(d)]->"),
+        ("order by call", "src-[d:Deals ORDER BY score(d) DESC]->"),
+        ("order by call limit", "src-[d:Deals ORDER BY score(d) DESC LIMIT 3]->"),
+        ("all three calls", "src-[d:Deals WHERE big(d) ORDER BY score(d) LIMIT 4]->"),
+    ];
+    for (name, walk) in walks {
+        cases.push((format!("walk {name}"), format!("  found = {walk} {{\n    return d.Name\n  }}\n  return found\n")));
+        cases.push((format!("walk {name} counted"), format!("  return count({walk})\n")));
+    }
+    let mut programs: Vec<Program> = cases.into_iter().map(|(name, body)| harness(&name, &body, None, None)).collect();
+    let reads_map = "  return map(src-[d:Deals ORDER BY d.Name]->, (d) => d.Amount * d.Value)\n";
+    let reads_fold = "  return reduce(src-[d:Deals ORDER BY d.Name]->, (c, d) => c + d.Amount * d.Value, 0)\n";
+    let priced_map = "  return map(src-[d:Deals ORDER BY d.Name]->, (d) => { page = fetchUrl(d.Name)\n    return d.Amount })\n";
+    let priced_fold = "  return reduce(src-[d:Deals ORDER BY d.Name]->, (c, d) => { page = fetchUrl(d.Name)\n    return c + d.Amount }, 0)\n";
+    let fails_map = "  xs = [1, 2, 3, 4, 5]\n  return map(xs, (x) => only(List.repeat(x, x == 3 ? 2 : 1)))\n";
+    let fails_fold = "  xs = [1, 2, 3, 4, 5]\n  return reduce(xs, (c, x) => c + (only(List.repeat(x, x == 3 ? 2 : 1)) ?? 0), 0)\n";
+    let parks_map = "  xs = [1, 2, 3, 4, 5]\n  return map(xs, (x) => {\n    if (x == 3) {\n      await sleep(1h)\n    }\n    return x * 2\n  })\n";
+    let parks_fold = "  xs = [1, 2, 3, 4, 5]\n  return reduce(xs, (c, x) => {\n    if (x == 3) {\n      await sleep(1h)\n    }\n    return List.compact(c, x)\n  }, [0])\n";
+    let parks_fold_twice = "  xs = [1, 2, 3, 4, 5]\n  return reduce(xs, (c, x) => {\n    if (x == 2 || x == 4) {\n      await sleep(1h)\n    }\n    return \"${c}${x}\"\n  }, \"\")\n";
+    let parks_indexfold = "  xs = [1, 2, 3, 4, 5]\n  return List.indexFold(xs, (c, x, i) => {\n    if (i == 2) {\n      await sleep(1h)\n    }\n    return c + x * i\n  }, 0)\n";
+    let parks_folduntil = "  xs = [1, 2, 3, 4, 5]\n  return List.foldUntil(xs, (c, x) => {\n    if (x == 2) {\n      await sleep(1h)\n    }\n    return { value: c + x, done: x == 4 }\n  }, 0)\n";
+    let parks_range = "  return Number.range(0, 5, (c, i) => {\n    if (i == 3) {\n      await sleep(1h)\n    }\n    return c + i\n  }, 10)\n";
+    let parks_reduce_right = "  xs = [1, 2, 3, 4, 5]\n  return List.reduceRight(xs, (c, x) => {\n    if (x == 2) {\n      await sleep(1h)\n    }\n    return c - x\n  }, 100)\n";
+    let parks_reduce_nostart = "  xs = [1, 2, 3, 4, 5]\n  return reduce(xs, (c, x) => {\n    if (x == 4) {\n      await sleep(1h)\n    }\n    return c + x\n  })\n";
+    for (name, body, cancel, cap) in [
+        ("map reads", reads_map, None, None),
+        ("fold reads", reads_fold, None, None),
+        ("map reads, cancelled", reads_map, Some(9), None),
+        ("fold reads, cancelled", reads_fold, Some(9), None),
+        ("map pays, cost cap", priced_map, None, Some(4_000_000.0)),
+        ("fold pays, cost cap", priced_fold, None, Some(4_000_000.0)),
+        ("map fails in the middle", fails_map, None, None),
+        ("fold fails in the middle", fails_fold, None, None),
+        ("map parks", parks_map, None, None),
+        ("fold parks", parks_fold, None, None),
+        ("fold parks twice", parks_fold_twice, None, None),
+        ("indexFold parks", parks_indexfold, None, None),
+        ("foldUntil parks", parks_folduntil, None, None),
+        ("range parks", parks_range, None, None),
+        ("reduceRight parks", parks_reduce_right, None, None),
+        ("reduce no start parks", parks_reduce_nostart, None, None),
+    ] {
+        programs.push(harness(name, body, cancel, cap));
+    }
+    programs
+}
+
+fn harness(name: &str, body: &str, cancel_after: Option<usize>, cap: Option<f64>) -> Program {
+    let mut program = own(name, body);
+    program.name = format!("harness|{name}");
+    if cancel_after.is_some() {
+        program.input["cancelCheckEvery"] = json!(1);
+    }
+    if let Some(cap) = cap {
+        program.input["spend"] = json!({ "priorMicrodollars": 0.0, "capBaselineMicrodollars": 0.0, "capMicrodollars": cap });
+    }
+    program.cancel_after = cancel_after;
+    program
 }
 
 /// This tool's own programs: each kind of place a run can pause, in a
@@ -64,6 +208,7 @@ pub fn own_programs() -> Vec<Program> {
     ]
     .into_iter()
     .map(|(name, body)| own(name, &body))
+    .chain(smallest_programs())
     .collect()
 }
 
@@ -99,7 +244,7 @@ pub fn corpus_programs(path: &str) -> Vec<Program> {
             }
             for function in functions_of(source) {
                 let name = format!("{}|{key}|{function}", case["name"].as_str().expect("a source's name"));
-                programs.push(Program { name, input: template(source, &catalog, &function) });
+                programs.push(Program::new(name, template(source, &catalog, &function)));
             }
         }
     }
@@ -108,7 +253,9 @@ pub fn corpus_programs(path: &str) -> Vec<Program> {
         if let Some(input) = input.as_object_mut() {
             input.remove("checkCache");
         }
-        programs.push(Program { name: format!("input|{}", case["name"].as_str().expect("an input's name")), input });
+        let mut program = Program::new(format!("input|{}", case["name"].as_str().expect("an input's name")), input);
+        program.recorded = true;
+        programs.push(program);
     }
     // A transcript keys a program by its name, so a repeated one is numbered.
     let mut seen = std::collections::BTreeMap::<String, usize>::new();

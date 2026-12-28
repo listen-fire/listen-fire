@@ -8,52 +8,117 @@
 //!   "segment"`): the state it woke from, what the host kept before it, the
 //!   addresses it was handed, the hash of its output (its `done` and every
 //!   request the host saw), and the hash of each state it saved.
-//! - `blobs.jsonl`: `{sha, text}`, each output and state once, in full.
+//! - `states-<n>.jsonl`: `{sha, text}`, each saved state (and each store
+//!   the host kept) once, in full, for the programs whose states are kept.
+//! - `outputs-<n>.jsonl`: `{sha, text}`, each output once, in full, for
+//!   the programs in the sample and for every run that differs from its
+//!   straight run (and that straight run).
 //! - `summary.json`: the counts and the time.
 //!
+//! No file passes `FILE_LIMIT`: a blob file is followed by the next number
+//! before it would, and the writing stops with a message if the transcript
+//! file would, or the folder would pass its limit.
+//!
 //! Two builds are compared line by line on the hashes, and where a hash
-//! differs the full texts show the first member that differs. A state one
-//! build saved is woken by another from its full text.
+//! differs the full texts, when both are kept, show the first member that
+//! differs. A state one build saved is woken by another from its full text.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{BufRead, BufWriter, Write};
-use std::path::Path;
+use std::io::{BufRead, BufWriter, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value as Json, json};
 
 use crate::corpus::Program;
 use crate::host::{self, Kept, sha256};
-use crate::pause::{self, Run};
+use crate::pause::{self, Keep, Run, Wake};
+
+pub const FILE_LIMIT: usize = 200 << 20;
+
+/// A blob file is followed by the next before it passes this.
+const BLOB_FILE: usize = 190 << 20;
+
+/// Numbered files of `{sha, text}` lines.
+struct Blobs {
+    dir: PathBuf,
+    stem: &'static str,
+    number: usize,
+    file: BufWriter<std::fs::File>,
+    bytes: usize,
+}
+
+impl Blobs {
+    fn create(dir: &Path, stem: &'static str) -> Blobs {
+        Blobs { dir: dir.to_path_buf(), stem, number: 0, file: create(&dir.join(format!("{stem}-0.jsonl"))), bytes: 0 }
+    }
+
+    /// Writes one line; the bytes written.
+    fn write(&mut self, sha: &str, text: &str) -> usize {
+        let line = format!("{{\"sha\":\"{sha}\",\"text\":{}}}\n", serde_json::to_string(text).unwrap());
+        assert!(line.len() <= BLOB_FILE, "a {} text of {} MB passes the file limit: stopped", self.stem, line.len() >> 20);
+        if self.bytes + line.len() > BLOB_FILE {
+            self.file.flush().expect("a blob file flushed");
+            self.number += 1;
+            self.file = create(&self.dir.join(format!("{}-{}.jsonl", self.stem, self.number)));
+            self.bytes = 0;
+        }
+        self.file.write_all(line.as_bytes()).expect("a blob written");
+        self.bytes += line.len();
+        line.len()
+    }
+}
+
+fn create(path: &Path) -> BufWriter<std::fs::File> {
+    BufWriter::new(std::fs::File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+}
 
 pub struct Writer {
     transcript: BufWriter<std::fs::File>,
-    blobs: BufWriter<std::fs::File>,
+    transcript_bytes: usize,
+    states: Blobs,
+    outputs: Blobs,
     seen: BTreeSet<String>,
+    /// Whether the program in hand keeps its states, and its outputs, in full.
+    pub keep_states: bool,
+    pub keep_outputs: bool,
+    /// The most the folder may hold.
+    limit: usize,
     pub bytes: usize,
 }
 
 impl Writer {
-    pub fn create(dir: &Path) -> Writer {
+    pub fn create(dir: &Path, limit: usize) -> Writer {
         std::fs::create_dir_all(dir).expect("the transcript folder");
-        let file = |name: &str| BufWriter::new(std::fs::File::create(dir.join(name)).expect("a transcript file"));
-        Writer { transcript: file("transcript.jsonl"), blobs: file("blobs.jsonl"), seen: BTreeSet::new(), bytes: 0 }
+        for entry in std::fs::read_dir(dir).expect("the transcript folder reads").flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".jsonl") && (name.starts_with("states-") || name.starts_with("outputs-") || name == "transcript.jsonl") {
+                std::fs::remove_file(entry.path()).expect("an old transcript file removed");
+            }
+        }
+        Writer {
+            transcript: create(&dir.join("transcript.jsonl")),
+            transcript_bytes: 0,
+            states: Blobs::create(dir, "states"),
+            outputs: Blobs::create(dir, "outputs"),
+            seen: BTreeSet::new(),
+            keep_states: true,
+            keep_outputs: false,
+            limit,
+            bytes: 0,
+        }
     }
 
-    /// Keeps `text` once, by its hash.
-    fn blob(&mut self, text: String) -> String {
-        let sha = sha256(&text);
-        if self.seen.insert(sha.clone()) {
-            let line = json!({ "sha": sha, "text": text }).to_string();
-            self.bytes += line.len() + 1;
-            writeln!(self.blobs, "{line}").expect("a blob written");
-        }
-        sha
+    fn count(&mut self, bytes: usize) {
+        self.bytes += bytes;
+        assert!(self.bytes <= self.limit, "the transcript folder would pass {} MB: stopped", self.limit >> 20);
     }
 
     fn line(&mut self, line: Json) {
-        let line = line.to_string();
-        self.bytes += line.len() + 1;
-        writeln!(self.transcript, "{line}").expect("a transcript line written");
+        let line = format!("{line}\n");
+        self.transcript_bytes += line.len();
+        assert!(self.transcript_bytes <= FILE_LIMIT, "transcript.jsonl would pass {} MB: stopped", FILE_LIMIT >> 20);
+        self.transcript.write_all(line.as_bytes()).expect("a transcript line written");
+        self.count(line.len());
     }
 
     pub fn run(&mut self, program: &Program, name: &str, run: &Run, differences: &[String]) {
@@ -64,22 +129,40 @@ impl Writer {
         }));
         let index: BTreeMap<&String, usize> = run.handed.iter().enumerate().map(|(i, a)| (a, i)).collect();
         for segment in &run.segments {
-            let resume = segment.resume.as_ref().map(|state| self.blob(state.to_string()));
-            let kept = segment.kept.as_ref().map(|kept| self.blob(kept.to_string()));
-            let out = self.blob(json!({ "done": segment.driven.done, "requests": segment.driven.requests }).to_string());
-            let parks: Vec<Json> = segment.driven.parks.iter().map(|(method, args)| json!([method, args["address"], self.blob(args["state"].to_string())])).collect();
+            let parks: Vec<Json> = segment.parks.iter().map(|(method, address, sha)| json!([method, address, sha])).collect();
             let handed: Vec<usize> = segment.suspend_at.iter().map(|a| index[a]).collect();
             self.line(json!({
-                "line": "segment", "program": program.name, "run": name, "label": segment.label, "resume": resume, "reenter": segment.reenter,
-                "kept": kept, "suspendAt": bits(&handed, run.handed.len()), "out": out, "parks": parks, "spent": segment.spent,
+                "line": "segment", "program": program.name, "run": name, "label": segment.label, "resume": segment.resume, "reenter": segment.reenter,
+                "spend": segment.spend, "kept": segment.kept, "suspendAt": bits(&handed, run.handed.len()), "out": segment.out, "parks": parks, "spent": segment.spent,
             }));
         }
     }
 
     pub fn finish(mut self, dir: &Path, summary: &Json) {
         self.transcript.flush().expect("the transcript flushed");
-        self.blobs.flush().expect("the blobs flushed");
+        self.states.file.flush().expect("the states flushed");
+        self.outputs.file.flush().expect("the outputs flushed");
         std::fs::write(dir.join("summary.json"), serde_json::to_string_pretty(summary).unwrap()).expect("the summary written");
+    }
+}
+
+impl Keep for Writer {
+    fn state(&mut self, text: String) -> String {
+        let sha = sha256(&text);
+        if self.keep_states && self.seen.insert(sha.clone()) {
+            let n = self.states.write(&sha, &text);
+            self.count(n);
+        }
+        sha
+    }
+
+    fn output(&mut self, text: String) -> String {
+        let sha = sha256(&text);
+        if self.keep_outputs && self.seen.insert(sha.clone()) {
+            let n = self.outputs.write(&sha, &text);
+            self.count(n);
+        }
+        sha
     }
 }
 
@@ -107,23 +190,43 @@ fn unbits(hex: &str, handed: &[String]) -> Vec<String> {
     out
 }
 
+/// A transcript as read: its lines, and where each kept text lies on disk
+/// (texts are read when asked for, never all held).
 pub struct Transcript {
     pub lines: Vec<Json>,
-    blobs: BTreeMap<String, String>,
+    blobs: BTreeMap<String, (PathBuf, u64)>,
 }
 
 impl Transcript {
     pub fn read(dir: &Path) -> Transcript {
-        let lines = |name: &str| -> Vec<Json> {
-            let file = std::fs::File::open(dir.join(name)).unwrap_or_else(|e| panic!("{}: {e}", dir.join(name).display()));
-            std::io::BufReader::new(file).lines().map(|l| serde_json::from_str(&l.expect("a line")).expect("a JSON line")).collect()
-        };
-        let blobs = lines("blobs.jsonl").into_iter().map(|b| (b["sha"].as_str().unwrap().to_string(), b["text"].as_str().unwrap().to_string())).collect();
-        Transcript { lines: lines("transcript.jsonl"), blobs }
+        let open = |path: &Path| std::io::BufReader::new(std::fs::File::open(path).unwrap_or_else(|e| panic!("{}: {e}", path.display())));
+        let lines = open(&dir.join("transcript.jsonl")).lines().map(|l| serde_json::from_str(&l.expect("a line")).expect("a JSON line")).collect();
+        let mut blobs = BTreeMap::new();
+        for entry in std::fs::read_dir(dir).expect("the transcript folder reads").flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !(name.ends_with(".jsonl") && (name.starts_with("states-") || name.starts_with("outputs-"))) {
+                continue;
+            }
+            let mut reader = open(&entry.path());
+            let (mut offset, mut line) = (0u64, String::new());
+            while reader.read_line(&mut line).expect("a blob line") > 0 {
+                let sha = line.get(8..72).expect("a blob line starts with its sha");
+                blobs.insert(sha.to_string(), (entry.path(), offset));
+                offset += line.len() as u64;
+                line.clear();
+            }
+        }
+        Transcript { lines, blobs }
     }
 
-    fn text(&self, sha: &Json) -> Option<&String> {
-        sha.as_str().and_then(|sha| self.blobs.get(sha))
+    fn text(&self, sha: &Json) -> Option<String> {
+        let (path, offset) = self.blobs.get(sha.as_str()?)?;
+        let mut file = std::fs::File::open(path).ok()?;
+        file.seek(SeekFrom::Start(*offset)).ok()?;
+        let mut line = String::new();
+        std::io::BufReader::new(file).read_line(&mut line).ok()?;
+        let blob: Json = serde_json::from_str(&line).ok()?;
+        blob["text"].as_str().map(String::from)
     }
 }
 
@@ -158,26 +261,27 @@ pub fn first_json_difference(a: &Json, b: &Json, at: &str) -> String {
     }
 }
 
+fn parse(text: &str) -> Json {
+    serde_json::from_str::<Json>(text).unwrap_or(Json::String(text.into()))
+}
+
 fn blob_difference(a: &Transcript, b: &Transcript, sha_a: &Json, sha_b: &Json) -> String {
     match (a.text(sha_a), b.text(sha_b)) {
-        (Some(x), Some(y)) => {
-            let parse = |t: &str| serde_json::from_str::<Json>(t).unwrap_or(Json::String(t.into()));
-            first_json_difference(&parse(x), &parse(y), "")
-        }
-        _ => format!("{sha_a} | {sha_b} (no full text kept)"),
+        (Some(x), Some(y)) => first_json_difference(&parse(&x), &parse(&y), ""),
+        _ => format!("{sha_a} | {sha_b} (no full text kept on both sides)"),
     }
 }
 
 /// Command 5: the first difference per program between two transcripts.
 pub fn compare(a: &Path, b: &Path) -> Vec<String> {
     let (ta, tb) = (Transcript::read(a), Transcript::read(b));
-    let by_program = |t: &Transcript| {
-        let mut programs: BTreeMap<String, Vec<Json>> = BTreeMap::new();
+    fn by_program(t: &Transcript) -> BTreeMap<String, Vec<&Json>> {
+        let mut programs: BTreeMap<String, Vec<&Json>> = BTreeMap::new();
         for line in &t.lines {
-            programs.entry(line["program"].as_str().unwrap_or_default().to_string()).or_default().push(line.clone());
+            programs.entry(line["program"].as_str().unwrap_or_default().to_string()).or_default().push(line);
         }
         programs
-    };
+    }
     let (pa, pb) = (by_program(&ta), by_program(&tb));
     let mut found = Vec::new();
     for name in pa.keys().chain(pb.keys()).collect::<BTreeSet<_>>() {
@@ -193,7 +297,7 @@ pub fn compare(a: &Path, b: &Path) -> Vec<String> {
             if key(x) != key(y) {
                 return Some(format!("line {i}: {} | {}", key(x), key(y)));
             }
-            let member = ["out", "resume", "kept", "suspendAt", "parks", "spent", "handed", "refused", "differences", "segments"].into_iter().find(|m| x.get(*m) != y.get(*m)).unwrap_or("?");
+            let member = ["out", "resume", "kept", "spend", "suspendAt", "parks", "spent", "handed", "refused", "differences", "segments"].into_iter().find(|m| x.get(*m) != y.get(*m)).unwrap_or("?");
             let detail = match member {
                 "out" | "resume" | "kept" => blob_difference(&ta, &tb, &x[member], &y[member]),
                 "parks" => {
@@ -257,38 +361,40 @@ pub fn wake(from: &Path, programs: &[Program]) -> Woken {
             differed.insert(program);
             continue;
         };
-        let (Some(state), kept) = (t.text(&line["resume"]), line.get("kept").filter(|k| !k.is_null()).map(|k| t.text(k))) else {
+        let Some(state) = t.text(&line["resume"]) else {
             woken.without_full_state += 1;
             continue;
         };
-        let mut store = match kept {
-            Some(Some(kept)) => Kept::from_json(&serde_json::from_str(kept).expect("a kept store")),
-            Some(None) => {
-                woken.without_full_state += 1;
-                continue;
-            }
-            None => Kept::default(),
+        let mut store = match line.get("kept").filter(|k| !k.is_null()) {
+            Some(sha) => match t.text(sha) {
+                Some(kept) => Kept::from_json(&serde_json::from_str(&kept).expect("a kept store"), source.cancel_after),
+                None => {
+                    woken.without_full_state += 1;
+                    continue;
+                }
+            },
+            None => Kept::new(source.cancel_after),
         };
         let suspend_at = unbits(line["suspendAt"].as_str().unwrap_or_default(), &handed[&(program.clone(), run.clone())]);
-        let state: Json = serde_json::from_str(state).expect("a saved state");
-        let input = pause::segment_input(&pause::with_recording(&source.input), Some(&state), line["reenter"] == true, &suspend_at);
+        let state: Json = serde_json::from_str(&state).expect("a saved state");
+        let spend = line.get("spend").filter(|s| !s.is_null());
+        let input = pause::segment_input(&pause::with_recording(&source.input), Some(Wake { state: &state, reenter: line["reenter"] == true }), spend, &suspend_at);
         let driven = host::drive(&input, &mut store);
         woken.woken += 1;
         let (out, parks) = recorded(&driven);
         let label = format!("{run} | {}", line["label"].as_str().unwrap_or_default());
         let difference = if json!(out) != line["out"] {
             let now = json!({ "done": driven.done, "requests": driven.requests });
-            let then = t.text(&line["out"]).and_then(|text| serde_json::from_str::<Json>(text).ok());
-            Some(match then {
-                Some(then) => format!("output {}", first_json_difference(&then, &now, "")),
-                None => "output differs (no full text kept)".into(),
+            Some(match t.text(&line["out"]) {
+                Some(then) => format!("output {}", first_json_difference(&parse(&then), &now, "")),
+                None => format!("output differs (its full text was not kept; this build's begins {})", now.to_string().chars().take(300).collect::<String>()),
             })
         } else if json!(parks) != line["parks"] {
             let (then, now) = (line["parks"].as_array().cloned().unwrap_or_default(), parks);
             let k = (0..then.len().max(now.len())).find(|&k| then.get(k) != now.get(k)).unwrap_or(0);
             let detail = match (then.get(k), driven.parks.get(k)) {
-                (Some(p), Some((_, args))) => match t.text(&p[2]).and_then(|text| serde_json::from_str::<Json>(text).ok()) {
-                    Some(saved) => first_json_difference(&saved, &args["state"], ""),
+                (Some(p), Some((_, args))) => match t.text(&p[2]) {
+                    Some(saved) => first_json_difference(&parse(&saved), &args["state"], ""),
                     None => "no full text kept".into(),
                 },
                 (p, q) => format!("{p:?} | {:?}", q.map(|q| &q.0)),

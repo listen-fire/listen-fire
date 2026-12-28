@@ -4,9 +4,11 @@
 //! `crm` module's records), never by what was asked before it, so a run
 //! paused anywhere is answered as the run that never paused. Only what a
 //! host persists across segments (joins, branch exports) is kept, in
-//! `Kept`, as a store would keep it.
+//! `Kept`, as a store would keep it. A program that is cancelled is
+//! cancelled once the run has read a number of distinct fields, kept the
+//! same way, so a pause that reads a field again moves nothing.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use movement_engine::env;
 use movement_engine::executor::{PendingRequest, Step};
@@ -63,22 +65,32 @@ fn related(adapter: &str, field: &str, from: &str) -> Vec<Js> {
 pub struct Kept {
     exports: BTreeMap<String, Vec<(String, i64, Json)>>,
     joins: BTreeMap<String, i64>,
+    /// The fields the run has read, `record.field`, kept only for a program that is cancelled.
+    reads: BTreeSet<String>,
+    /// The program's: cancel once the run has read this many distinct fields.
+    cancel_after: Option<usize>,
 }
 
 impl Kept {
+    pub fn new(cancel_after: Option<usize>) -> Kept {
+        Kept { cancel_after, ..Kept::default() }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.exports.is_empty() && self.joins.is_empty()
+        self.exports.is_empty() && self.joins.is_empty() && self.reads.is_empty()
     }
 
     /// As a transcript keeps it, so another build's wake starts from the same store.
     pub fn to_json(&self) -> Json {
-        json!({ "exports": self.exports, "joins": self.joins })
+        json!({ "exports": self.exports, "joins": self.joins, "reads": self.reads })
     }
 
-    pub fn from_json(kept: &Json) -> Kept {
+    pub fn from_json(kept: &Json, cancel_after: Option<usize>) -> Kept {
         Kept {
             exports: serde_json::from_value(kept["exports"].clone()).expect("a kept store's exports"),
             joins: serde_json::from_value(kept["joins"].clone()).expect("a kept store's joins"),
+            reads: serde_json::from_value(kept.get("reads").cloned().unwrap_or(json!([]))).expect("a kept store's reads"),
+            cancel_after,
         }
     }
 }
@@ -136,7 +148,7 @@ fn serve(request: &PendingRequest, kept: &mut Kept, parks: &mut Vec<(String, Jso
     let text = |k: &str| a[k].as_str().unwrap_or_default().to_string();
     Ok(match (request.family, request.method.as_str()) {
         ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
-        ("control.cancel", _) => json!({ "value": false }),
+        ("control.cancel", _) => json!({ "value": kept.cancel_after.is_some_and(|n| kept.reads.len() >= n) }),
         ("trace", _) | ("segment", _) => json!({}),
         ("clock", "now") => json!({ "value": { "nowIso": NOW } }),
         ("ids", "mint") => json!({ "value": "id-1" }),
@@ -199,6 +211,9 @@ fn serve(request: &PendingRequest, kept: &mut Kept, parks: &mut Vec<(String, Jso
                     Js::array(related(adapter, &field, &from).into_iter().map(|p| env::object_of(vec![("position", p)])).collect())
                 }
                 "getFieldValue" => {
+                    if kept.cancel_after.is_some() {
+                        kept.reads.insert(format!("{}.{field}", get(&get(&position, "identity"), "recordId").to_js_string()));
+                    }
                     if matches!(position, Js::Null) { Js::Null } else { get(&get(&get(&position, "identity"), "data"), &field) }
                 }
                 _ => Js::Null,
