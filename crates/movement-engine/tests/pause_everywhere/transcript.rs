@@ -297,7 +297,8 @@ pub fn compare(a: &Path, b: &Path) -> Vec<String> {
             if key(x) != key(y) {
                 return Some(format!("line {i}: {} | {}", key(x), key(y)));
             }
-            let member = ["out", "resume", "kept", "spend", "suspendAt", "parks", "spent", "handed", "refused", "differences", "segments"].into_iter().find(|m| x.get(*m) != y.get(*m)).unwrap_or("?");
+            // Saved states first: they are kept in full, so their difference can be shown member by member.
+            let member = ["parks", "resume", "kept", "out", "spend", "suspendAt", "spent", "handed", "refused", "differences", "segments"].into_iter().find(|m| x.get(*m) != y.get(*m)).unwrap_or("?");
             let detail = match member {
                 "out" | "resume" | "kept" => blob_difference(&ta, &tb, &x[member], &y[member]),
                 "parks" => {
