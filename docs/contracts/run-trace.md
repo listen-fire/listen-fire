@@ -2,7 +2,7 @@
 
 Version: 2
 
-The run trace is what the engine tells its host about a run as it goes: a statement at a time, over the `trace.append` request ([host-families.md](host-families.md)). A host that asks for step recording also learns where each step is written, and if it asks, what each step set or saw. A debugger reads it to step through a run line by line.
+The run trace is what the engine tells its host about a run as it goes, over the `trace.append` request ([host-families.md](host-families.md)): held until the engine next asks the host for something, or a statement at a time for a host that asks for that ([The hand-over](#the-hand-over)). A host that asks for step recording also learns where each step is written, and if it asks, what each step set or saw. A debugger reads it to step through a run line by line.
 
 - **The option:** `RunInput.recording` (`packages/engine-contracts/run_input.ts`; the Rust engine's `SegmentInput.recording` and the embedding's `RunInput::recording`). The host passes it on every entry of the run: the first segment, each resume and each race settlement.
 - **The type:** `MovementTraceEntry` (`@listen-fire/engine`'s `public/trace.ts`).
@@ -26,7 +26,7 @@ interface Recording {
 }
 ```
 
-- **Absent:** the trace exactly as it was before recording existed. Every entry keeps its members in their order, and the host gets the same `trace.append` requests. A host in another repository refuses kinds it does not know, so a new kind appears only when a host asks.
+- **Absent:** the trace exactly as it was before recording existed. Every entry keeps its members in their order, and the host gets the same `trace.append` requests as it does at any level. A host in another repository refuses kinds it does not know, so a new kind appears only when a host asks.
 - **`none`:** today's kinds only, with no place and no address. Each loses the members that carry the event's or a connected system's data (below).
 - **`places`:** `none`'s entries, each with its place and address, and the kinds a debugger steps through. No entry carries a value.
 - **`values`:** `places`, with what each step set or saw (capped), and today's members kept whole.
@@ -128,7 +128,26 @@ interface RecordedValue {
 
 ## The hand-over
 
-- A statement whose new entries are all of the kinds recording adds asks for no `trace.append`. A collection built-in's `block` counts as one of them. They go with the next statement that traces one of today's kinds, or as the segment closes. So a host gets as many requests as it did before it asked to record.
+The run's input says when the entries reach the host (`RunInput.traceHandOver`, the Rust engine's `SegmentInput.traceHandOver`), on every entry of the run:
+
+```ts
+traceHandOver?: 'held' | 'eachStatement';   // default 'held'
+maxHeldTraceEntries?: number;               // default 256, a whole number from 1
+```
+
+- **Held, the default.** The engine keeps the entries each statement traced. It hands them all over in one `trace.append` at the first of:
+  - just before it sends the host any other request: a read, a write, a wait, a model call, a log line. The ask whether the run was cancelled is the one exception;
+  - just before the members of a collection function or the arms of a `parallel` start, since they may ask the host side by side;
+  - when the kept entries reach `maxHeldTraceEntries`;
+  - as the segment ends: a completion, a park or a failure.
+- **`eachStatement`.** After each statement that traced one of today's kinds, in one `trace.append`, and once more as the segment ends. This is the hand-over before holding existed. A host that shows the trace to a person while the run goes asks for it.
+- **The same entries either way.** Every entry, in the same order, with the same members. Only the number of requests changes: a run of three `if`s, a read, two `if`s and its end makes three `trace.append`s, then the read, then two more with `eachStatement`; held, it makes one `trace.append`, then the read, then one more as the segment ends.
+- **Awaited before the request it precedes.** The engine waits for the `trace.append`'s answer before it sends the read or write it precedes. So a host that stores the entries before it answers has stored them before it serves that request.
+- **What a held trace can lose.** An engine that dies without ending its segment loses the entries it still held: up to `maxHeldTraceEntries`, where after each statement it lost at most one statement's.
+- **The request is unchanged.** A host written for the hand-over after each statement reads held entries unchanged: it gets fewer, larger requests.
+- **What a member or an arm holds** is held until it joins, under either setting, as before.
+- **Refused:** a `traceHandOver` of another value is declined, `trace_hand_over_unknown`; a `maxHeldTraceEntries` of 0, `max_held_trace_entries_zero`.
+- **Recording asks for no request of its own.** A statement whose new entries are all of the kinds recording adds asks for no `trace.append`. A collection built-in's `block` counts as one of them. They go with the next hand-over of today's kinds, or as the segment closes. So a host gets as many requests as it did before it asked to record.
 
 ## Changes
 
@@ -140,3 +159,4 @@ interface RecordedValue {
 - **Still version 2, one optional member added (0.17.1):** a `write` its refusal handler took carries `refused`, the kind, under any recording option. Only a program that writes `else (why) { … }` makes one, so no earlier trace changes. A reader that does not know `refused` still reads a write that did not land.
 - **Still version 2, one optional member added:** a traversal's `block` carries `pages` when its head read a module a page at a time, under any recording option. A reader that does not know `pages` loses nothing it read before.
 - **Still version 2, one kind added (unreleased):** `random`, under any recording option. Only a program that calls `Number.random`, `List.shuffle` or `List.sample` makes one, and no earlier release reads such a program, so no earlier trace changes and a reader of version 2 meets it only with the release that writes it. That is why the version stays, against the rule that a new kind moves it.
+- **Still version 2, no kind or member changed (unreleased):** the trace is held until the engine next asks the host for something, and `traceHandOver: 'eachStatement'` restores the hand-over after each statement ([The hand-over](#the-hand-over)). Every entry and its order are as before; only the number of `trace.append` requests falls.
