@@ -1069,7 +1069,7 @@ impl Run<'_> {
                         None => (&line.slot, scope),
                     };
                     let expr = crate::run::lowered(slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression").map_err(thrown)?;
-                    let span = env::js_of_json(&serde_json::to_value(line.slot.span).expect("a span is JSON"));
+                    let span = self.prepared.slot(&line.slot).span.clone();
                     let evaluated = self.evaluate_with(&expr, at, Some(span), None, Some(functions)).await?;
                     out_of(evaluated, at)
                 }

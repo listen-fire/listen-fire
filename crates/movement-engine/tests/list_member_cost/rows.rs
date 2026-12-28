@@ -28,33 +28,33 @@ const fn ceiling(allocs: f64, bytes: f64, steps: f64, messages: f64, traced: f64
 /// The scaling benchmark's rows (packages/embed/bench/scale.ts) that run a
 /// function a member or walk records, and the shapes it lacked.
 pub const ROWS: &[(Row, Ceiling)] = &[
-    (row("map (x) => x + 1", Members::Numbers, "  return count(map(xs, (x) => x + 1))"), ceiling(60.1, 21_470.0, 4.0, 0.004, 0.0)),
-    (row("map (x) => x", Members::Numbers, "  return count(map(xs, (x) => x))"), ceiling(43.1, 18_757.0, 2.0, 0.004, 0.0)),
-    (row("map reads a field, adds one", Members::Records, "  return count(map(rs, (r) => r.Amount + 1))"), ceiling(63.1, 21_825.0, 4.0, 0.004, 0.0)),
-    (row("filter (x) => x > 70", Members::Numbers, "  return count(filter(xs, (x) => x > 70))"), ceiling(60.1, 21_388.0, 4.0, 0.004, 0.0)),
-    (row("filter (x) => x % 2 == 0", Members::Numbers, "  return count(filter(xs, (x) => x % 2 == 0))"), ceiling(76.1, 24_128.0, 6.0, 0.004, 0.0)),
-    (row("reduce (c, x) => c + x", Members::Numbers, "  return reduce(xs, (c, x) => c + x, 0)"), ceiling(51.1, 20_699.0, 4.0, 0.004, 0.0)),
-    (row("List.indexMap (x, i) => x + i", Members::Numbers, "  return count(List.indexMap(xs, (x, i) => x + i))"), ceiling(51.1, 20_911.0, 4.0, 0.004, 0.0)),
+    (row("map (x) => x + 1", Members::Numbers, "  return count(map(xs, (x) => x + 1))"), ceiling(39.1, 18_834.0, 4.0, 0.004, 0.0)),
+    (row("map (x) => x", Members::Numbers, "  return count(map(xs, (x) => x))"), ceiling(22.1, 16_121.0, 2.0, 0.004, 0.0)),
+    (row("map reads a field, adds one", Members::Records, "  return count(map(rs, (r) => r.Amount + 1))"), ceiling(42.1, 19_189.0, 4.0, 0.004, 0.0)),
+    (row("filter (x) => x > 70", Members::Numbers, "  return count(filter(xs, (x) => x > 70))"), ceiling(39.1, 18_752.0, 4.0, 0.004, 0.0)),
+    (row("filter (x) => x % 2 == 0", Members::Numbers, "  return count(filter(xs, (x) => x % 2 == 0))"), ceiling(55.1, 21_492.0, 6.0, 0.004, 0.0)),
+    (row("reduce (c, x) => c + x", Members::Numbers, "  return reduce(xs, (c, x) => c + x, 0)"), ceiling(30.1, 18_063.0, 4.0, 0.004, 0.0)),
+    (row("List.indexMap (x, i) => x + i", Members::Numbers, "  return count(List.indexMap(xs, (x, i) => x + i))"), ceiling(30.1, 18_275.0, 4.0, 0.004, 0.0)),
     (
         row("map with an if", Members::Numbers, "  return count(map(xs, (x) => {\n    if (x > 70) {\n      return 1\n    }\n    return 0\n  }))"),
         // The one trace entry a member is the `if`'s gate.
-        ceiling(177.7, 39_074.0, 6.0, 0.008, 1.0),
+        ceiling(135.7, 33_802.0, 6.0, 0.008, 1.0),
     ),
     (
         row("map, four statements", Members::Numbers, "  return count(map(xs, (x) => {\n    s0 = x\n    s1 = s0 + 1\n    s2 = s1 + 1\n    s3 = s2 + 1\n    return s3\n  }))"),
-        ceiling(220.2, 44_862.0, 16.0, 0.02, 0.0),
+        ceiling(115.2, 31_681.0, 16.0, 0.02, 0.0),
     ),
-    (Row { functions: INC, ..row("map calls a function", Members::Numbers, "  return count(map(xs, (x) => inc(x)))") }, ceiling(131.1, 55_693.0, 6.0, 0.008, 0.0)),
+    (Row { functions: INC, ..row("map calls a function", Members::Numbers, "  return count(map(xs, (x) => inc(x)))") }, ceiling(89.1, 50_421.0, 6.0, 0.008, 0.0)),
     (
         Row { functions: INC2, ..row("map calls a function calling a function", Members::Numbers, "  return count(map(xs, (x) => inc2(x)))") },
         // The call inside `inc(x) + 1` is read again and rewritten as text a member.
-        ceiling(533.1, 146_136.0, 12.0, 0.012, 0.0),
+        ceiling(428.1, 132_956.0, 12.0, 0.012, 0.0),
     ),
-    (row("map builds a text", Members::Numbers, "  return count(map(xs, (x) => \"Deal number ${x} of the long pipeline xx\"))"), ceiling(85.2, 23_537.0, 5.0, 0.004, 0.0)),
+    (row("map builds a text", Members::Numbers, "  return count(map(xs, (x) => \"Deal number ${x} of the long pipeline xx\"))"), ceiling(64.2, 20_901.0, 5.0, 0.004, 0.0)),
     // Half the members pass the filter, so a member here is one filtered and half a mapped.
-    (row("filter then map", Members::Numbers, "  return count(map(filter(xs, (x) => x % 2 == 0), (x) => x * 2))"), ceiling(106.1, 34_924.0, 8.0, 0.006, 0.0)),
+    (row("filter then map", Members::Numbers, "  return count(map(filter(xs, (x) => x % 2 == 0), (x) => x * 2))"), ceiling(74.6, 30_970.0, 8.0, 0.006, 0.0)),
     // A walk asks the module for each record's field, and the cancel gate before each ask.
-    (row("walk block", Members::Walked, "  vs = src-[d:Deals]-> { return d.Amount }\n  return count(vs)"), ceiling(185.1, 31_973.0, 2.0, 2.0, 0.0)),
+    (row("walk block", Members::Walked, "  vs = src-[d:Deals]-> { return d.Amount }\n  return count(vs)"), ceiling(164.1, 29_337.0, 2.0, 2.0, 0.0)),
     (row("walk WHERE", Members::Walked, "  return count(src-[d:Deals WHERE d.Amount > 500]->)"), ceiling(153.6, 14_901.0, 1.0, 2.0, 0.0)),
-    (row("map over a walk", Members::Walked, "  return count(map(src-[d:Deals]->, (d) => d.Amount))"), ceiling(194.1, 33_110.0, 2.0, 2.0, 0.0)),
+    (row("map over a walk", Members::Walked, "  return count(map(src-[d:Deals]->, (d) => d.Amount))"), ceiling(173.1, 30_474.0, 2.0, 2.0, 0.0)),
 ];

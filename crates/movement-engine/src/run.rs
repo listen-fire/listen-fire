@@ -610,6 +610,9 @@ pub(crate) struct Run<'a> {
     /// member, and its text is parsed and lowered once per run.
     pub(crate) parsed_texts: RefCell<std::collections::HashMap<String, Rc<movement_parser::tree::MExpr>>>,
     pub(crate) lowered_texts: RefCell<std::collections::HashMap<String, Rc<Expression>>>,
+    /// What each expression slot's place fixes, prepared the first time it
+    /// runs (crate::prepared).
+    pub(crate) prepared: crate::prepared::Prepared,
     /// The body boundaries the running flow is inside (`boundaries`).
     pub(crate) boundaries: RefCell<Vec<crate::flow::Boundary>>,
     /// Where the running flow's next write falls in program order.
@@ -788,6 +791,7 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         slot_paths: RefCell::default(),
         parsed_texts: RefCell::default(),
         lowered_texts: RefCell::default(),
+        prepared: Default::default(),
         boundaries: RefCell::default(),
         write_order: RefCell::default(),
         held_locks: RefCell::default(),
@@ -2429,7 +2433,7 @@ impl Run<'_> {
                 }
                 MovementCondition::Expr { expr } => Ok(self.evaluate(expr, scope, at.slot).await?.value.truthy()),
                 MovementCondition::IsTest { subject_raw, type_ } => {
-                    let span = env::js_of_json(&serde_json::to_value(at.slot.span).expect("a span is JSON"));
+                    let span = self.prepared.slot(at.slot).span.clone();
                     let test = crate::is_test::TypeTest { subject_raw, type_, condition: at.path, span: &span };
                     self.is_test(&test, scope).await.map_err(Stop::Thrown)
                 }
@@ -2442,7 +2446,7 @@ impl Run<'_> {
     pub(crate) async fn evaluate(&self, expr: &Expression, scope: &Rc<Scope>, slot: &ExprSlot) -> Result<Evaluated, Stop> {
         // Each literal the evaluation reads is an origin in the program text:
         // the slot's span.
-        let span = env::js_of_json(&serde_json::to_value(slot.span).expect("a span is JSON"));
+        let span = self.prepared.slot(slot).span.clone();
         self.evaluate_in(expr, scope, Some(span), None).await
     }
 
@@ -4981,6 +4985,7 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         slot_paths: RefCell::default(),
         parsed_texts: RefCell::default(),
         lowered_texts: RefCell::default(),
+        prepared: Default::default(),
         boundaries: RefCell::default(),
         write_order: RefCell::default(),
         held_locks: RefCell::default(),
