@@ -17,6 +17,24 @@
     "reason": "A write's number counts from 0 in each segment; the writes themselves, in order, are compared whole."
   },
   {
+    "id": "write-index-cited-by-provenance",
+    "stream": "writes",
+    "rule": "drop-member",
+    "matches": {},
+    "member": "/provenance/*/*/write",
+    "contract": "docs/contracts/run-trace.md:105: \"the number a write's provenance cites (`{ kind: 'write', write }`, `origin.writeIndex`)\"; run-trace.md:111: \"The index space is the segment's.\"",
+    "reason": "A field's provenance that cites an earlier write cites its number in its own segment's list, as the write's own `origin.writeIndex` does."
+  },
+  {
+    "id": "F6-a-woken-run-lists-an-origin-again",
+    "stream": "writes",
+    "rule": "dedupe-elements",
+    "matches": {},
+    "member": "/provenance/*",
+    "contract": "none: finding F6. docs/contracts/run-trace.md:108: \"Write provenance names its file\" says what an origin holds, not how often a field lists one; a run that has not paused lists fewer copies.",
+    "reason": "A field built from several values derived from one list lists the list's origin once per use when the run was woken between them, and fewer times when it was not. Equal origins in a field's list are compared once, in order; the distinct origins and their order are still compared."
+  },
+  {
     "id": "branches-write-in-wake-order",
     "stream": "writes",
     "rule": "any-order-when-joined",
@@ -119,6 +137,31 @@
     "reason": "A re-entered statement replays its finished calls, not its reads: a field it read before the pause is read again."
   },
   {
+    "id": "extraction-replayed",
+    "stream": "requests",
+    "rule": "first-of-each",
+    "matches": { "f": "llm.extractCall", "m": "call" },
+    "contract": "docs/contracts/host-families.md:609: \"The resume re-enters at the statement and replays the calls it had finished.\"",
+    "reason": "An extraction a re-entered statement had finished is asked of the host again with the same request."
+  },
+  {
+    "id": "clock-asked-again",
+    "stream": "requests",
+    "rule": "first-of-each",
+    "matches": { "f": "clock", "m": "now" },
+    "contract": "docs/contracts/host-families.md:609: \"The resume re-enters at the statement and replays the calls it had finished.\"",
+    "reason": "A re-entered statement asks for the time again when its finished calls are replayed, and so does a segment that begins by reading it."
+  },
+  {
+    "id": "winning-arm-leaf-is-the-resumed-park",
+    "stream": "requests",
+    "rule": "drop-member",
+    "matches": { "f": "park.sink", "m": "cancelSubtrees" },
+    "member": "/a/excludeLeaf",
+    "contract": "docs/contracts/host-families.md:557: \"once an arm wins, every park at or below each prefix (except `excludeLeaf`) is withdrawn\"",
+    "reason": "The leaf kept is the park the winning arm was woken from. A pause inside the arm makes the park it was last woken from a later statement, so the leaf named differs. The prefixes withdrawn are still compared."
+  },
+  {
     "id": "recording-opens-each-segment",
     "stream": "trace",
     "rule": "first-of-each",
@@ -199,6 +242,22 @@
     "matches": { "kind": "assign" },
     "contract": "none: finding F3. docs/contracts/run-trace.md:82: \"// A name was bound; `value` at values.\"",
     "reason": "When a woken branch closes a fan-out's join (a walk's block, say), the statement's name is bound with no `assign` entry. Set aside only at the address of a join the paused run recorded."
+  },
+  {
+    "id": "F4-a-sort-woken-in-its-key-function-loses-its-settings",
+    "stream": "ends",
+    "rule": "set-run-aside",
+    "matches": { "failed": { "error": { "message": "**was given settings it cannot run with**" } } },
+    "contract": "none: finding F4. docs/contracts/host-families.md:609: \"The resume re-enters at the statement and replays the calls it had finished.\" The run is to go on as it would have.",
+    "reason": "A run woken inside the key function of `Text.sort` or `Number.sort` written with settings (`{ order: \"desc\" }`) fails with 'was given settings it cannot run with' where the straight run returns. Only a paused run that fails so is set aside, whole."
+  },
+  {
+    "id": "F5-an-await-until-woken-in-its-condition-fails",
+    "stream": "ends",
+    "rule": "set-run-aside",
+    "matches": { "failed": { "error": { "message": "resume: address descends 'branch' 0 into a 'await' statement**" } } },
+    "contract": "none: finding F5. docs/contracts/host-families.md:609: \"The resume re-enters at the statement and replays the calls it had finished.\" The run is to go on as it would have.",
+    "reason": "A run woken at an address inside the condition closure of `await until(...)` fails to resume ('address descends branch 0 into a await statement') where the straight run returns. Only a paused run that fails so is set aside, whole."
   },
   {
     "id": "branches-request-in-wake-order",

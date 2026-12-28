@@ -55,6 +55,13 @@ enum Rule {
     AnyOrderWhenJoined,
     /// Amounts (`{source, microdollars}`) compared as one total per source.
     TotalBySource,
+    /// A finding that stops the paused run where the straight run goes on:
+    /// the program is not compared once the paused run holds a matching item,
+    /// since everything after it differs for that one reason.
+    SetRunAside,
+    /// Each list at `member` (a `*` step standing for every member) keeps the
+    /// first of equal elements, in order: a repeat is set aside.
+    DedupeElements,
 }
 
 impl Rule {
@@ -69,6 +76,8 @@ impl Rule {
             "by-address" => Rule::ByAddress,
             "any-order-when-joined" => Rule::AnyOrderWhenJoined,
             "total-by-source" => Rule::TotalBySource,
+            "set-run-aside" => Rule::SetRunAside,
+            "dedupe-elements" => Rule::DedupeElements,
             other => panic!("known-differences.json names no rule `{other}`"),
         }
     }
@@ -76,8 +85,8 @@ impl Rule {
     /// Applied to one item as its segment ends.
     fn on_one_item(self) -> bool {
         match self {
-            Rule::Drop | Rule::DropMember | Rule::PositionByHandle => true,
-            Rule::FirstOfEach | Rule::ReturnOfResumedFrame | Rule::AssignOfJoinedStatement | Rule::ByAddress | Rule::AnyOrderWhenJoined | Rule::TotalBySource => false,
+            Rule::Drop | Rule::DropMember | Rule::PositionByHandle | Rule::DedupeElements => true,
+            Rule::FirstOfEach | Rule::ReturnOfResumedFrame | Rule::AssignOfJoinedStatement | Rule::ByAddress | Rule::AnyOrderWhenJoined | Rule::TotalBySource | Rule::SetRunAside => false,
         }
     }
 }
@@ -237,6 +246,12 @@ impl View {
                             self.applied.insert(k);
                             continue 'items;
                         }
+                        Rule::DedupeElements if fits(&item, &entry.matches) => {
+                            let steps: Vec<&str> = entry.member.as_deref().expect("a dedupe-elements names its member").split('/').skip(1).collect();
+                            if dedupe_at(&mut item, &steps) {
+                                self.applied.insert(k);
+                            }
+                        }
                         Rule::DropMember if fits(&item, &entry.matches) => {
                             if remove_at(&mut item, entry.member.as_deref().expect("a drop-member names its member")) {
                                 self.applied.insert(k);
@@ -329,7 +344,8 @@ fn normalised(stream: &str, view: &View, known: &[&Known], context: &Context, ap
                 }));
                 rest
             }
-            Rule::Drop | Rule::DropMember | Rule::PositionByHandle => unreachable!("applied to one item as its segment ends"),
+            Rule::SetRunAside => items,
+            Rule::Drop | Rule::DropMember | Rule::PositionByHandle | Rule::DedupeElements => unreachable!("applied to one item as its segment ends"),
         };
         if items.len() < before {
             applied.insert(k);
@@ -338,13 +354,42 @@ fn normalised(stream: &str, view: &View, known: &[&Known], context: &Context, ap
     items
 }
 
-/// Removes the member at `pointer`; whether there was one.
-fn remove_at(item: &mut Json, pointer: &str) -> bool {
-    let Some((parent, last)) = pointer.rsplit_once('/') else { return false };
-    match item.pointer_mut(parent) {
-        Some(Json::Object(members)) => members.remove(last).is_some(),
+/// Keeps the first of equal elements in each list `steps` names; whether any was removed.
+fn dedupe_at(item: &mut Json, steps: &[&str]) -> bool {
+    match (steps, item) {
+        ([], Json::Array(elements)) => {
+            let before = elements.len();
+            let mut seen = Vec::new();
+            elements.retain(|element| {
+                let fresh = !seen.contains(element);
+                if fresh {
+                    seen.push(element.clone());
+                }
+                fresh
+            });
+            elements.len() < before
+        }
+        ([step, rest @ ..], Json::Object(members)) if *step == "*" => members.values_mut().fold(false, |any, member| dedupe_at(member, rest) | any),
+        ([step, rest @ ..], Json::Object(members)) => members.get_mut(*step).is_some_and(|member| dedupe_at(member, rest)),
         _ => false,
     }
+}
+
+/// Removes the member at `pointer`, a step `*` standing for every member or
+/// element at that step; whether there was one.
+fn remove_at(item: &mut Json, pointer: &str) -> bool {
+    fn remove(item: &mut Json, steps: &[&str]) -> bool {
+        match (steps, item) {
+            ([], _) => false,
+            ([last], Json::Object(members)) => members.remove(*last).is_some(),
+            ([step, rest @ ..], Json::Object(members)) if *step == "*" => members.values_mut().fold(false, |any, member| remove(member, rest) | any),
+            ([step, rest @ ..], Json::Array(elements)) if *step == "*" => elements.iter_mut().fold(false, |any, element| remove(element, rest) | any),
+            ([step, rest @ ..], Json::Object(members)) => members.get_mut(*step).is_some_and(|member| remove(member, rest)),
+            _ => false,
+        }
+    }
+    let steps: Vec<&str> = pointer.split('/').skip(1).collect();
+    remove(item, &steps)
 }
 
 /// The first place two streams part, as a line a reader can act on.
@@ -359,6 +404,13 @@ fn first_difference(stream: &str, a: &[Item], b: &[Item]) -> Option<String> {
 /// applied to either run.
 pub fn differences(straight: &View, paused: &View, context: &Context, known: &[&Known]) -> (Vec<String>, BTreeSet<usize>) {
     let mut applied: BTreeSet<usize> = straight.applied.union(&paused.applied).copied().collect();
+    let set_aside = known.iter().enumerate().find(|(k, entry)| {
+        entry.rule == Rule::SetRunAside && paused.streams.get(entry.stream.as_str()).is_some_and(|items| items.iter().any(|item| item.fits.contains(k)))
+    });
+    if let Some((k, _)) = set_aside {
+        applied.insert(k);
+        return (Vec::new(), applied);
+    }
     let found = STREAMS
         .iter()
         .filter_map(|stream| {

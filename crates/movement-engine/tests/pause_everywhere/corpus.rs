@@ -82,6 +82,9 @@ const CONNECTED: &str = "import { crm } from adapters\nimport { north } from cre
 pub fn smallest_programs() -> Vec<Program> {
     vec![
         whole("F1 smallest", "function one() {\n  return 1\n}\n\nfunction Go() {\n  return one()\n}\n"),
+        whole("F4 smallest", "function Go() {\n  rs = [{ Name: \"a\" }, { Name: \"b\" }]\n  return Text.sort(rs, (r) => r.Name, { order: \"desc\" })\n}\n"),
+        own("F6 smallest", "  amounts = [1200, 400, 900]\n  average = Number.average(amounts)\n  lowest = Number.smallest(amounts)\n  highest = Number.largest(amounts)\n  w = write src-[:Deals]-> { Name: \"${average}/${Number.toText(lowest) ?? \"\"}/${Number.toText(highest) ?? \"\"}\", Amount: 1 }\n  return 1\n"),
+        whole("F5 smallest", "function Go() {\n  await until(() => {\n    return true\n  }, { every: 1h })\n  return 1\n}\n"),
         whole("F2 smallest", "function Go() {\n  return map([1, 2], (x) => x)\n}\n"),        whole("F3 smallest", &format!("{CONNECTED}\nfunction Go() {{\n  found = src-[d:Deals]-> {{\n    return d.Name\n  }}\n  return found\n}}\n")),
     ]
 }
@@ -225,9 +228,41 @@ pub fn own_programs() -> Vec<Program> {
     ]
     .into_iter()
     .map(|(name, body)| own(name, &body))
+    .chain(gap_programs())
     .chain(smallest_programs())
     .collect()
 }
+
+/// One program for each shape the next engine change touches (how the engine
+/// finds an expression's parsed form) that no program above pauses inside.
+/// Already covered, by a program that pauses inside the shape and wakes: a
+/// walk's WHERE and ORDER BY that call a function (the corpus's `harness|walk
+/// where call`, `harness|walk order by call`, `harness|walk all three calls`
+/// and the own `walk order by a function`; the engine refuses a pause there,
+/// so each runs straight through), and a write's fields that call a function
+/// (the own `write`).
+fn gap_programs() -> Vec<Program> {
+    [
+        ("an if condition calls", "  if (twice(2) > 3) {\n    return 1\n  } else {\n    return 0\n  }\n"),
+        ("a call in a larger expression", "  a = 10 + twice(3) * 2 - twice(1)\n  return a\n"),
+        ("a call inside a call", "  a = twice(twice(2))\n  return a\n"),
+        ("the same function twice in one statement", "  a = twice(3) + twice(3)\n  return a\n"),
+        ("and, the right side skipped", "  a = twice(1) > 5 && twice(2) > 0\n  return a\n"),
+        ("and, the right side evaluated", "  a = twice(1) > 1 && twice(2) > 3\n  return a\n"),
+        ("or, the right side skipped", "  a = twice(1) > 1 || twice(2) > 0\n  return a\n"),
+        ("or, the right side evaluated", "  a = twice(1) > 5 || twice(2) > 3\n  return a\n"),
+        ("coalesce, the right side evaluated", "  a = (twice(1) > 5 ? twice(2) : null) ?? twice(3)\n  return a\n"),
+        ("coalesce, the right side skipped", "  a = (twice(1) > 1 ? twice(2) : null) ?? twice(3)\n  return a\n"),
+        ("a conditional, the first arm", "  a = twice(1) > 1 ? twice(2) : twice(3)\n  return a\n"),
+        ("a conditional, the second arm", "  a = twice(1) > 5 ? twice(2) : twice(3)\n  return a\n"),
+        ("a race of two waits", "  r = race(() => {\n    await sleep(1h)\n    return 1\n  }, () => { await sleep(2d) })\n  return r\n"),
+        ("a literal written to a system","  w = write src-[:Deals]-> { Name: \"n\", Amount: 5 }\n  b = twice(1)\n  return b\n"),
+    ]
+    .into_iter()
+    .map(|(name, body)| own(name, body))
+    .collect()
+}
+
 
 /// Every program of the corpus file at `path`: a source under each catalog
 /// it names, once per function the scripted host can start (`fit`); a source
