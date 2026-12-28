@@ -389,6 +389,37 @@ impl TraceEntry {
     }
 }
 
+/// When the run's trace reaches its host (docs/contracts/run-trace.md, "The
+/// hand-over"): the run's input's `traceHandOver` and
+/// `maxHeldTraceEntries`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandOver {
+    /// What a statement would have handed over is kept, and handed over in
+    /// one `trace.append` just before the engine's next other request, as
+    /// the segment ends, or once `most` entries are kept.
+    Held { most: usize },
+    /// After each statement that traced one of the kinds every host reads:
+    /// for a host that shows the trace while the run goes.
+    EachStatement,
+}
+
+/// The most entries held when the host names no number.
+pub const DEFAULT_MOST_HELD: usize = 256;
+
+impl HandOver {
+    /// The hand-over the run's input asks for, or the name of its refusal.
+    pub fn asked(hand_over: Option<&str>, most: usize) -> Result<HandOver, &'static str> {
+        if most == 0 {
+            return Err("max_held_trace_entries_zero");
+        }
+        match hand_over {
+            None | Some("held") => Ok(HandOver::Held { most }),
+            Some("eachStatement") => Ok(HandOver::EachStatement),
+            Some(_) => Err("trace_hand_over_unknown"),
+        }
+    }
+}
+
 /// One flow's trace entries not yet handed to the host, in the order they
 /// landed.
 ///

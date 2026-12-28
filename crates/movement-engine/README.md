@@ -441,7 +441,7 @@ TypeScript takes through its host is a host request here:
 | `check.program` | first, unless the input sets `nativeCheck` (every run segment the host opens does), when the engine checks the program itself | program_check.ts ("The check" below) |
 | `adapters.resolve` | the source instance (`prepareMovement`); each write's target, once per instance (`targetAdapterFor`) | `host.adapters.resolve`: the instance as data (its opaque id, its `adapterType`, the `methods` it implements); a rehearsed target is resolved `dryRun`, and the host captures its writes. The credential id is the run's input (`credentialIds`), by the import's credential name |
 | `adapters.call` `listEntryPoints` | a discriminated event (`naturalRootTypeName`) | `host.adapters.call` |
-| `trace.append` | after each statement that traced one of today's kinds, at any depth, its entries in one request (a statement that traced only the kinds a recording adds asks nothing: those go with the next); once more as the segment ends, for what a park or a failure left (run.ts publishes the same way, `interpretBody`) | the segment's trace (the result's), handed on to `host.trace` |
+| `trace.append` | held (the default): what the statements since the last hand-over traced, in one request, just before the next other request (the cancel gate's ask aside), before a collection op's members or a combinator's arms start, or once `maxHeldTraceEntries` are held; once more as the segment ends, for what was held and what a park or a failure left. With `traceHandOver: "eachStatement"`: after each statement that traced one of today's kinds, at any depth, its entries in one request (a statement that traced only the kinds a recording adds asks nothing: those go with the next), as run.ts publishes (`interpretBody`); and as the segment ends | the segment's trace (the result's), handed on to `host.trace` |
 | `control.cancel.cancelled` | before a segment's first statement, before a request other than the trace, a log line and a lock's release (not the first request of a statement whose own ask just answered no), and before a statement that follows `cancelCheckEvery` statements (256 when absent; `cancel_gate`) with no ask, unless the input says nothing can cancel the run (`cancellable: false`, which the shim sends for a host whose gate is `NEVER_CANCELLED`) | `host.control.cancel.cancelled` |
 | `adapters.call` `getFieldValue` | each read of an event field or a landed record's, in evaluation order; the position by handle (below) | `host.adapters.call`, through the surface-read wrapper's restamp (done here) |
 | `adapters.resolve` (`role: "source"`) | a block head rooted at an instance or a write's handle, once per instance (`instanceSourceRead`) | `host.adapters.resolve` |
@@ -1015,7 +1015,7 @@ alone refuses it). What it writes is Unicode text, so it holds none.
 **The input** (`engine_start`): `{entry: "segment", source, languageVersion,
 movementName?, event, args?, segmentId, credentialIds?, spend?, now, seed?,
 catalog, dryRun?, nativeCheck?, snapshotModels?, checkCache?, resume?, triggerMark?, settle?, limitPaused?, suspendAt?, serves,
-extractionFileChars?, maxCallDepth?, extractionTiers?, limits?, recordsReturned?, maxReturnedDepth?, recording?, cancellable?, cancelCheckEvery?}`. `args` starts the run from the arguments a `fire` sent (`runs.fire`), each a saved descriptor on the eval wire, in the function's parameter order, in place of an event; `segmentId` is the segment the run host opened (`segment.open`),
+extractionFileChars?, maxCallDepth?, extractionTiers?, limits?, recordsReturned?, maxReturnedDepth?, recording?, cancellable?, cancelCheckEvery?, traceHandOver?, maxHeldTraceEntries?}`. `args` starts the run from the arguments a `fire` sent (`runs.fire`), each a saved descriptor on the eval wire, in the function's parameter order, in place of an event; `segmentId` is the segment the run host opened (`segment.open`),
 named on every host request; `credentialIds` maps an import's credential name
 to its id; `spend` is the run's account as the segment starts
 (`{priorMicrodollars, capBaselineMicrodollars, capMicrodollars?}`). `dryRun` is a
@@ -1061,7 +1061,12 @@ completes, and `returnedUnwritable` says `a value nested more than N levels
 deep can not be handed to the host` with the asker's N; `recording` is
 what the trace records (docs/contracts/run-trace.md: `{level: "none" |
 "places" | "values", maxTextChars?, maxListItems?, maxIterations?,
-maxValueBytes?}`), absent for the trace as it was before recording existed.
+maxValueBytes?}`), absent for the trace as it was before recording existed;
+`traceHandOver` is when the trace reaches the host (run-trace.md, "The
+hand-over"): `"held"`, the default, or `"eachStatement"`, any other value
+declined as `trace_hand_over_unknown`; `maxHeldTraceEntries` is the most
+entries held before they go anyway (256 when absent; 0 is declined as
+`max_held_trace_entries_zero`).
 Other members are ignored.
 
 **Requests and answers.** An answer is `{value}`, `{}` for `undefined`, or

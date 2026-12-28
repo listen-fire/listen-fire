@@ -120,6 +120,10 @@ impl Run<'_> {
             return Ok(());
         }
         let (on_error, concurrency) = self.combinator_settings(expr, arms.len())?;
+        // The arms ask the host side by side: what was held goes before any
+        // of them starts, so their requests leave in the order they do when
+        // each statement's trace goes alone.
+        self.hand_over_held().await.map_err(Stop::Thrown)?;
         let fork = self.fork_writes();
         // Each arm's scope is the code it runs: a function named as an arm
         // may be written in another file than the combinator.

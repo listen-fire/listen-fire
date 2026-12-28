@@ -219,6 +219,19 @@ pub struct SegmentInput {
     /// The shim reads it, so the engine reads no environment. Absent: 256.
     #[serde(default = "check_every_by_default")]
     pub cancel_check_every: u32,
+    /// When the trace reaches the host (crate::trace::HandOver): `held`, or
+    /// `eachStatement` for a host that shows it while the run goes. Another
+    /// value is refused. Absent: held.
+    #[serde(default)]
+    pub trace_hand_over: Option<String>,
+    /// Held, the most entries kept before they are handed over anyway, 1 or
+    /// more. Absent: 256.
+    #[serde(default = "most_held_by_default")]
+    pub max_held_trace_entries: usize,
+}
+
+fn most_held_by_default() -> usize {
+    crate::trace::DEFAULT_MOST_HELD
 }
 
 fn cancellable_by_default() -> bool {
@@ -532,6 +545,14 @@ pub(crate) struct Run<'a> {
     pub(crate) draws: crate::random::Draws,
     /// When the segment next asks whether the run was cancelled.
     pub(crate) cancel: crate::cancel_gate::CancelGate,
+    /// When the trace reaches the host.
+    pub(crate) hand_over: crate::trace::HandOver,
+    /// Held, what the statements since the last hand-over would have handed
+    /// over, in order.
+    pub(crate) held_trace: RefCell<Vec<crate::recording::Traced>>,
+    /// The held trace on its way to the host: a request another flow makes
+    /// meanwhile waits for its answer.
+    pub(crate) handing: RefCell<Option<Rc<crate::flow::Shared<Result<(), Failure>>>>>,
     pub(crate) catalog: CatalogSnapshot,
     pub(crate) checked: Checked,
     /// Aliased imports: local name → the catalog's name.
@@ -678,6 +699,7 @@ async fn run(host: &Host, input: &SegmentInput, ledger: &crate::ledger::Ledger) 
 /// parsed, checked and linked against its catalog, and its event read; no
 /// statement has run.
 pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'a crate::ledger::Ledger) -> Result<Run<'a>, Stop> {
+    let hand_over = crate::trace::HandOver::asked(input.trace_hand_over.as_deref(), input.max_held_trace_entries).map_err(|refusal| Stop::Declined(refusal.into()))?;
     if let Some(refusal) = movement_parser::version::refusal(&input.language_version, movement_parser::version::LANGUAGE_VERSION) {
         return Err(Stop::Thrown(Failure::engine("MOVENG_LANGUAGE_VERSION", refusal)));
     }
@@ -755,6 +777,9 @@ pub(crate) async fn open<'a>(host: &'a Host, input: &'a SegmentInput, ledger: &'
         now_ms,
         draws,
         cancel: crate::cancel_gate::CancelGate::new(input.cancel_check_every),
+        hand_over,
+        held_trace: RefCell::default(),
+        handing: RefCell::default(),
         catalog,
         checked,
         recorder,
@@ -2936,14 +2961,14 @@ impl Run<'_> {
         Traced { entry, address: Some(site.address.encode()), place }
     }
 
-    /// The run's flow's buffered entries, in one `trace.append`; nothing
-    /// asked when there are none.
+    /// The run's flow's buffered entries, in one `trace.append`, or held
+    /// with what earlier statements held; nothing asked when there are none.
     async fn publish_trace(&self) -> Result<(), Failure> {
         self.hand_over_trace(false).await
     }
 
     /// `closing`: the hand-over as the segment ends, whose failure is the
-    /// shim's to log and never the run's.
+    /// shim's to log and never the run's. It carries what was held too.
     pub(crate) async fn hand_over_trace(&self, closing: bool) -> Result<(), Failure> {
         let lines = std::mem::take(&mut *self.log_lines.borrow_mut());
         if !lines.is_empty() {
@@ -2959,11 +2984,67 @@ impl Run<'_> {
             self.trace.push(Traced { entry: left_out, address: None, place: None });
         }
         let mut entries = self.trace.take();
-        if entries.is_empty() {
-            return Ok(());
-        }
         self.renumber_trace_writes(&mut entries);
-        self.ask(host::trace::append(self.segment(), &entries, closing)).await.map(|_| ())
+        match self.hand_over {
+            crate::trace::HandOver::Held { most } if !closing => {
+                if entries.is_empty() {
+                    return Ok(());
+                }
+                // The cancel gate is told of this statement's hand-over as
+                // if it were made, so it asks before exactly the requests it
+                // asks before when each statement's goes alone.
+                self.cancel.exchanged();
+                let held = {
+                    let mut held = self.held_trace.borrow_mut();
+                    // Taken whole when nothing waits, so a statement's
+                    // entries are never copied on their way.
+                    if held.is_empty() {
+                        *held = entries;
+                    } else {
+                        held.extend(entries);
+                    }
+                    held.len()
+                };
+                if held >= most { self.hand_over_held().await } else { Ok(()) }
+            }
+            crate::trace::HandOver::Held { .. } | crate::trace::HandOver::EachStatement => {
+                let mut all = std::mem::take(&mut *self.held_trace.borrow_mut());
+                if all.is_empty() {
+                    all = entries;
+                } else {
+                    all.extend(entries);
+                }
+                if all.is_empty() {
+                    return Ok(());
+                }
+                self.ask(host::trace::append(self.segment(), &all, closing)).await.map(|_| ())
+            }
+        }
+    }
+
+    /// The held entries in one `trace.append`, awaited; a request another
+    /// flow makes meanwhile waits for the same answer, so nothing the run
+    /// asks after the entries reaches the host before them. It passes the
+    /// cancel gate by and leaves it as it was (the hand-over it stands for
+    /// was counted where its statement ended).
+    pub(crate) async fn hand_over_held(&self) -> Result<(), Failure> {
+        loop {
+            let handing = self.handing.borrow().clone();
+            if let Some(handing) = handing {
+                handing.wait().await?;
+                continue;
+            }
+            let entries = std::mem::take(&mut *self.held_trace.borrow_mut());
+            if entries.is_empty() {
+                return Ok(());
+            }
+            let shared = Rc::new(crate::flow::Shared::default());
+            *self.handing.borrow_mut() = Some(shared.clone());
+            let answer = self.host.request(host::trace::append(self.segment(), &entries, false)).await.map(|_| ()).map_err(Failure::Host);
+            *self.handing.borrow_mut() = None;
+            shared.settle(answer.clone());
+            return answer;
+        }
     }
 
     /// A line on the platform's log where the TypeScript engine writes one,
@@ -3007,7 +3088,12 @@ impl Run<'_> {
     }
 
     pub(crate) async fn ask(&self, request: host::Request) -> Result<Option<Json>, Failure> {
-        let gated = self.input.cancellable && crate::cancel_gate::leaves_the_run(&request);
+        // Before the cancel gate, which then asks before what it asked
+        // before when each statement's trace went alone.
+        if !matches!(request.family, host::Family::Trace) {
+            self.hand_over_held().await?;
+        }
+        let gated =self.input.cancellable && crate::cancel_gate::leaves_the_run(&request);
         if gated && self.cancel.request_due() && self.cancel_requested(host::control::cancelled(self.segment())).await? {
             return Err(cancelled_before_request());
         }
@@ -3685,7 +3771,11 @@ mod tests {
     fn a_run_reads_binds_and_branches_through_its_host() {
         let source = "import { email } from adapters\ninbox = email()\nmovement m(msg: <inbox-[:message]->>) {\n  s = msg.`subject`\n  if s == \"Hi\" {\n    t = \"${s}!\"\n    return t\n  }\n  u = msg.`text`\n}";
         let payload = json!({ "subject": "Hi" });
-        let (done, seen) = drive(source, json!(["o", [["subject", "Hi"]]]), plain_host(payload));
+        // A host that asks for the trace after each statement, as the
+        // TypeScript publishes it (crate::trace_hand_over_tests holds it).
+        let mut input = segment_input(source, json!(["o", [["subject", "Hi"]]]), &[]);
+        input["traceHandOver"] = json!("eachStatement");
+        let (done, seen) = drive_input(input, plain_host(payload));
         assert_eq!(done, json!({ "result": { "movementName": "m", "writes": ["l", []] } }));
         let calls: Vec<String> = seen.iter().map(|r| format!("{}.{}", r.family, r.method)).collect();
         assert_eq!(
@@ -4925,6 +5015,9 @@ pub(crate) fn with_bare_run<T>(source: &str, body: impl FnOnce(&mut Run<'_>) -> 
         now_ms: 0.0,
         draws: crate::random::Draws::default(),
         cancel: crate::cancel_gate::CancelGate::new(input.cancel_check_every),
+        hand_over: crate::trace::HandOver::Held { most: crate::trace::DEFAULT_MOST_HELD },
+        held_trace: RefCell::default(),
+        handing: RefCell::default(),
         catalog: movement_parser::catalog::types::CatalogSnapshot::load(input.catalog.get()).unwrap(),
         recorder: Recorder::new(None, &checked, 0),
         placed_failure: RefCell::default(),

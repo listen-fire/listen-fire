@@ -86,6 +86,8 @@ pub mod stamp;
 pub mod stdlib;
 pub mod still_runs;
 pub mod trace;
+#[cfg(test)]
+mod trace_hand_over_tests;
 pub mod traverse;
 pub mod unique;
 pub mod url_parts;

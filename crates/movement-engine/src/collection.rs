@@ -544,6 +544,10 @@ impl Run<'_> {
     /// those running have finished the earliest member's is the op's.
     pub(crate) async fn run_members(&self, run: &CollectionRun, indices: &[usize], answers: Vec<Option<Option<Js>>>) -> Result<Binding, Stop> {
         let spelling = spelling(&run.op);
+        // The members ask the host side by side: what was held goes before
+        // any of them starts, so their requests leave in the order they do
+        // when each statement's trace goes alone.
+        self.hand_over_held().await.map_err(Stop::Thrown)?;
         let fork = self.fork_writes();
         // An op that stops at a member runs one member at a time (it takes no
         // settings), so once an answer stops it nothing after it starts; on a

@@ -148,7 +148,21 @@ export interface RunInput {
    *  passed on every entry of the run. Absent ⇒ the trace exactly as it was
    *  before recording existed. (The Rust engine.) */
   recording?: Recording;
+  /** When the run's trace reaches the host (docs/contracts/run-trace.md, "The
+   *  hand-over"), passed on every entry of the run. Absent ⇒ `held`.
+   *  (The Rust engine.) */
+  traceHandOver?: TraceHandOver;
+  /** Held, the most trace entries the engine keeps before it hands them over
+   *  anyway, a whole number from 1. Absent ⇒ 256. (The Rust engine.) */
+  maxHeldTraceEntries?: number;
 }
+
+/** When a run's trace reaches the host: `held` keeps what each statement
+ *  traced and hands it over in one `trace.append` just before the engine's
+ *  next other request, as the segment ends, or once `maxHeldTraceEntries`
+ *  are kept; `eachStatement` hands it over after each statement, for a host
+ *  that shows the trace while the run goes. Any other value is declined. */
+export type TraceHandOver = 'held' | 'eachStatement';
 
 /** How much a run's trace records (docs/contracts/run-trace.md): `none` keeps
  *  today's kinds without the members that carry the event's or a connected
