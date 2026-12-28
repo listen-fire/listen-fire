@@ -888,8 +888,8 @@ impl Run<'_> {
             Some(PathRoot::Expression { .. }) => EXPRESSION_ROOT_PROBE.into(),
             None => String::new(),
         };
-        let probe = head_probe(&probe_root, &head.hops_raw, &[]).map_err(Stop::Thrown)?;
-        let span = env::js_of_serialized(&head.span);
+        let prepared = self.prepared.head(head, &probe_root).map_err(Stop::Thrown)?;
+        let (probe, span) = (&*prepared.probe, &prepared.span);
         let (binding, root) = match &head.root {
             Some(PathRoot::Name { name }) => (scope.resolve(name), spell_name(name)),
             Some(PathRoot::Expression { expr }) => (Some(self.bind_slot_binding_counting(expr, scope, walking.pages).await?), expr.raw.clone()),
@@ -897,7 +897,7 @@ impl Run<'_> {
         };
         let binding = binding
             .ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this"))))?;
-        self.head_iterations_from(binding, &root, &probe, scope, &span, walking).await
+        self.head_iterations_from(binding, &root, probe, scope, span, walking).await
     }
 
     /// `headIterationsFrom`: the head's hops off one root — each of a
@@ -1241,7 +1241,7 @@ impl Run<'_> {
     /// The records `FIRST`/`LAST`/`ONLY` of a bare walk picks from
     /// (`selectedPositionBinding`): the walk a block head takes.
     pub(crate) async fn selection_landings(&self, root: &str, steps: &[TraversalStep], scope: &Rc<Scope>, slot: &movement_parser::ast::ExprSlot, pages: &Cell<usize>) -> Result<Vec<Rc<Landed>>, Failure> {
-        let span = env::js_of_serialized(&slot.span);
+        let span = self.prepared.slot(slot).span_in_order(&slot.span);
         let binding = scope.resolve(root).ok_or_else(|| Failure::engine("MOVENG_RUNTIME", format!("'{root}' is not in scope — the checker should have caught this")))?;
         let (start, _) = self.walk_start(root, &binding).await?;
         let paths = self.source_head_paths(start, steps, scope, &span, Walking { pages, reads: &FieldReads::default(), held: &Cell::new(0) }).await?;

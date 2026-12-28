@@ -2405,13 +2405,11 @@ impl Run<'_> {
     /// `evaluateCondition`: the condition's conjuncts, each an expression's
     /// truthiness.
     pub(crate) async fn condition(&self, at: &ConditionAt<'_>, scope: &Rc<Scope>) -> Result<bool, Stop> {
-        let slot = at.slot;
         // Staged first, as `evaluateCondition` stages it.
         if let Some(held) = self.staged_condition(at, scope).await? {
             return Ok(held);
         }
-        let condition = lowered(slot, |tree| movement_parser::lowering::lower_condition(tree, &slot.raw), "condition")
-            .map_err(Stop::Thrown)?;
+        let condition = self.prepared_condition(at.slot).map_err(Stop::Thrown)?;
         self.parsed_condition(&condition, scope, at).await
     }
 
@@ -2911,18 +2909,18 @@ impl Run<'_> {
     /// text reads that holds data, in the order first read, with its value.
     pub(crate) fn condition_reads(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Option<Vec<(String, crate::recording::RecordedValue)>> {
         let recorder = self.values_here()?;
-        let tree = movement_parser::expr::parse_expression(&slot.raw).ok()?;
+        let names = self.prepared.slot(slot).names_read()?;
         let mut reads: Vec<(String, crate::recording::RecordedValue)> = Vec::new();
-        for name in movement_parser::tree::names_read(&tree) {
-            if reads.iter().any(|(read, _)| *read == name) {
+        for name in names.iter() {
+            if reads.iter().any(|(read, _)| read == name) {
                 continue;
             }
-            let Some(bound) = scope.resolve(&name) else { continue };
+            let Some(bound) = scope.resolve(name) else { continue };
             if matches!(bound, Binding::Movement(_) | Binding::Closure(_) | Binding::Plugin(_) | Binding::Instance(_) | Binding::Opaque { .. } | Binding::Shape(_)) {
                 continue;
             }
             if let Some(value) = recorder.value(&bound) {
-                reads.push((name, value));
+                reads.push((name.clone(), value));
             }
         }
         recorder.admit(&reads.iter().map(|(_, value)| value).collect::<Vec<_>>()).then_some(reads)

@@ -1068,7 +1068,7 @@ impl Run<'_> {
                         Some((slot, scratch)) => (slot, scratch),
                         None => (&line.slot, scope),
                     };
-                    let expr = crate::run::lowered(slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression").map_err(thrown)?;
+                    let expr = self.lowered_expression(slot).map_err(thrown)?;
                     let span = self.prepared.slot(&line.slot).span.clone();
                     let evaluated = self.evaluate_with(&expr, at, Some(span), None, Some(functions)).await?;
                     out_of(evaluated, at)
@@ -1166,7 +1166,7 @@ impl Run<'_> {
             let mut non_key: Vec<Expression> = Vec::new();
             for part in unique::split_conjuncts(&clause.predicate.raw) {
                 let slot = ast::ExprSlot { raw: part.raw.clone(), span: clause.predicate.span, eager: false };
-                let expr = crate::run::lowered(&slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression").map_err(thrown)?;
+                let expr = self.lowered_expression(&slot).map_err(thrown)?;
                 for conjunct in unique::and_conjuncts(&expr) {
                     match unique::identity_key(conjunct) {
                         None => non_key.push(conjunct.clone()),
