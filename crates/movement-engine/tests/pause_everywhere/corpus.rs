@@ -234,7 +234,9 @@ pub fn own_programs() -> Vec<Program> {
 }
 
 /// One program for each shape the next engine change touches (how the engine
-/// finds an expression's parsed form) that no program above pauses inside.
+/// finds an expression's parsed form) that no program above pauses inside;
+/// an index, a unary operator and a `match` had no running program in the
+/// corpus either.
 /// Already covered, by a program that pauses inside the shape and wakes: a
 /// walk's WHERE and ORDER BY that call a function (the corpus's `harness|walk
 /// where call`, `harness|walk order by call`, `harness|walk all three calls`
@@ -257,6 +259,10 @@ fn gap_programs() -> Vec<Program> {
         ("a conditional, the second arm", "  a = twice(1) > 5 ? twice(2) : twice(3)\n  return a\n"),
         ("a race of two waits", "  r = race(() => {\n    await sleep(1h)\n    return 1\n  }, () => { await sleep(2d) })\n  return r\n"),
         ("a literal written to a system","  w = write src-[:Deals]-> { Name: \"n\", Amount: 5 }\n  b = twice(1)\n  return b\n"),
+        ("a call inside an index", "  xs = [5, 3, 8]\n  a = (xs[twice(1) - 1] ?? 0) + 1\n  return a\n"),
+        ("a call under a minus", "  a = -twice(2) + 1\n  return a\n"),
+        ("a call under a not", "  a = !(twice(1) > 5) && twice(2) > 3\n  return a\n"),
+        ("a match whose field calls", "  m = match src-[:Deals]-> { unique by (Name), Name: \"n\", Amount: twice(2) }\n  b = twice(1)\n  return b\n"),
     ]
     .into_iter()
     .map(|(name, body)| own(name, body))
