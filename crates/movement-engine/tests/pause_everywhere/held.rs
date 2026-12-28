@@ -85,9 +85,9 @@ fn others_with_entries_before(driven: &Driven) -> Vec<(Json, usize)> {
 /// statement, or nothing. It passes only if the requests other than the
 /// trace are the same, in the same order, with the same bodies; the
 /// entries of all hand overs joined end to end are the same; before each
-/// of those requests the host had been handed at least as many entries as
-/// it had by then after each statement; and the segment ends the same and
-/// saves the same states.
+/// of those requests but the cancel gate's ask, the host had been handed at
+/// least as many entries as it had by then after each statement; and the
+/// segment ends the same and saves the same states.
 pub fn differences(held: &Driven, each: &Driven) -> Option<String> {
     if held.done != each.done {
         return Some(format!("held: the segment ends otherwise: {}", crate::transcript::first_json_difference(&each.done, &held.done, "")));
@@ -102,7 +102,10 @@ pub fn differences(held: &Driven, each: &Driven) -> Option<String> {
         let k = (0..held_entries.len().max(each_entries.len())).find(|&k| held_entries.get(k) != each_entries.get(k)).unwrap_or(0);
         return Some(format!("held: trace entry {k} differs ({} entries | {} held): {:?} | {:?}", each_entries.len(), held_entries.len(), each_entries.get(k), held_entries.get(k)));
     }
-    if let Some(((request, held_before), (_, each_before))) = held_others.iter().zip(&each_others).find(|((_, h), (_, e))| h < e) {
+    // The ask whether the run was cancelled is the one request a held trace
+    // need not go before: it reads nothing the trace says.
+    let short = |((request, h), (_, e)): &(&(Json, usize), &(Json, usize))| request["f"] != "control.cancel" && h < e;
+    if let Some(((request, held_before), (_, each_before))) = held_others.iter().zip(&each_others).find(short) {
         return Some(format!("held: {held_before} entries handed before {} {}, {each_before} after each statement", request["f"], request["m"]));
     }
     if held.parks != each.parks {
