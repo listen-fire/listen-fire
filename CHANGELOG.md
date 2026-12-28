@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+### Changed
+
+- **The engine holds a run's trace until it next asks its host for something.** A host used to get one `trace.append` after each statement that traced, an `if`'s outcome say. Now the engine keeps those entries and sends them all in one `trace.append` just before its next read, write, wait or model call, before a list's members or a `parallel`'s arms start, once it holds 256, and as the segment ends. Take a run of three `if`s, a read, two `if`s and its end: the host got three `trace.append`s, the read, then two more; now it gets one, the read, then one. The entries, their order, the run's result and every saved state are the same, and the engine waits for each `trace.append`'s answer before it sends the read it precedes. Who it affects: a host that shows the trace to a person while the run goes, who sees a stretch of statements appear at once. What to do: such a host passes `traceHandOver: 'eachStatement'` on the run's input to get one request per statement again; `maxHeldTraceEntries` changes the 256. A host that only stores the trace needs no change. If the engine dies without ending its segment, the entries it still held are lost, up to 256, where before at most one statement's were.
+
 ## [0.18.4] - 2026-12-28
 
 A patch of the 0.18 key. It fixes four programs that checked clean on 0.18.3 and then failed at run or were refused later, and gives six parse and check messages the remedy. **Which pins it reads:** `0.18.x`, as 0.18.3 did. It drops no pins and holds no break: no program that checked clean on 0.18.3 is refused now, and no diagnostic code is added or renamed.
