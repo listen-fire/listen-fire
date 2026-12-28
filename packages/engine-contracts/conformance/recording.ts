@@ -104,6 +104,8 @@ const runInputSchema = z.object({
     })
     .strict()
     .optional(),
+  traceHandOver: z.enum(['held', 'eachStatement']).optional(),
+  maxHeldTraceEntries: z.number().int().optional(),
 });
 
 const resumeInputSchema = runInputSchema.extend({
