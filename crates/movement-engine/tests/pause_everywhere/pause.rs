@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value as Json, json};
 
 use crate::corpus::Program;
-use crate::host::{self, Driven, Kept};
+use crate::host::{Driven, Kept};
 use crate::within::{Context, Known, View};
 
 /// How many members of a collection op or a walk the trace names, and so
@@ -87,6 +87,9 @@ pub struct Run {
     pub points: Points,
     /// The program's own waits it woke.
     pub own_waits: usize,
+    /// Each segment's held trace that differs from its trace handed over
+    /// after each statement (crate::held), by the segment's label.
+    pub held: Vec<String>,
 }
 
 impl Run {
@@ -330,6 +333,7 @@ struct Queued {
 pub struct With<'a> {
     pub keep: &'a mut dyn Keep,
     pub known: &'a [&'a Known],
+    pub hand_over: crate::held::HandOver,
 }
 
 pub fn run(program: &Program, pausing: &Pausing, with: &mut With) -> Run {
@@ -350,7 +354,7 @@ pub fn run(program: &Program, pausing: &Pausing, with: &mut With) -> Run {
     let cap = program.input.get("spend").cloned();
     let mut spent_so_far = cap.as_ref().and_then(|s| s["priorMicrodollars"].as_f64()).unwrap_or(0.0);
     let mut kept = Kept::new(program.cancel_after);
-    let mut out = Run { segments: Vec::new(), refused: Vec::new(), handed: Vec::new(), cut_short: false, view: View::default(), points: Points::default(), own_waits: 0 };
+    let mut out = Run { segments: Vec::new(), refused: Vec::new(), handed: Vec::new(), cut_short: false, view: View::default(), points: Points::default(), own_waits: 0, held: Vec::new() };
     // Woken depth first, the latest park first, as one host's queue would.
     let first_baseline = cap.as_ref().and_then(|s| s["capBaselineMicrodollars"].as_f64()).unwrap_or(0.0);
     let mut queue = vec![Queued { label: "0".into(), wake: None, waits: 0, baseline: first_baseline }];
@@ -365,8 +369,9 @@ pub fn run(program: &Program, pausing: &Pausing, with: &mut With) -> Run {
             let before = kept.clone();
             let suspend_at: Vec<String> = pending.iter().cloned().collect();
             let woken = wake.as_ref().map(|(state, reenter)| Wake { state, reenter: *reenter });
-            let driven = host::drive(&segment_input(&start, woken, spend.as_ref(), &suspend_at), &mut kept);
+            let (driven, held) = crate::held::drive(&segment_input(&start, woken, spend.as_ref(), &suspend_at), &mut kept, with.hand_over);
             let kept_before = (!before.is_empty()).then(|| before.to_json());
+            out.held.extend(held.map(|difference| format!("segment {label}: {difference}")));
             let Some((leaf, why)) = refused_at(&driven.done) else { break (driven, suspend_at, kept_before) };
             let Some(address) = spent_at(&leaf, &pending) else { break (driven, suspend_at, kept_before) };
             pending.remove(&address);

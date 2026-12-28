@@ -330,6 +330,12 @@ fn recorded(driven: &host::Driven) -> (String, Vec<Json>) {
     (out, parks)
 }
 
+/// What a wake runs: the programs, and how each woken segment hands over its trace.
+pub struct Waking<'a> {
+    pub programs: &'a [Program],
+    pub hand_over: crate::held::HandOver,
+}
+
 pub struct Woken {
     pub woken: usize,
     pub without_full_state: usize,
@@ -340,9 +346,9 @@ pub struct Woken {
 /// build with what the writing build handed its wake, and its
 /// continuation compared with what that build recorded. The first
 /// difference per program.
-pub fn wake(from: &Path, programs: &[Program]) -> Woken {
+pub fn wake(from: &Path, waking: &Waking) -> Woken {
     let t = Transcript::read(from);
-    let by_name: BTreeMap<&str, &Program> = programs.iter().map(|p| (p.name.as_str(), p)).collect();
+    let by_name: BTreeMap<&str, &Program> = waking.programs.iter().map(|p| (p.name.as_str(), p)).collect();
     let mut handed: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     let mut woken = Woken { woken: 0, without_full_state: 0, differences: Vec::new() };
     let mut differed: BTreeSet<String> = BTreeSet::new();
@@ -380,11 +386,13 @@ pub fn wake(from: &Path, programs: &[Program]) -> Woken {
         let state: Json = serde_json::from_str(&state).expect("a saved state");
         let spend = line.get("spend").filter(|s| !s.is_null());
         let input = pause::segment_input(&pause::with_recording(&source.input), Some(Wake { state: &state, reenter: line["reenter"] == true }), spend, &suspend_at);
-        let driven = host::drive(&input, &mut store);
+        let (driven, held) = crate::held::drive(&input, &mut store, waking.hand_over);
         woken.woken += 1;
         let (out, parks) = recorded(&driven);
         let label = format!("{run} | {}", line["label"].as_str().unwrap_or_default());
-        let difference = if json!(out) != line["out"] {
+        let difference = if let Some(held) = held {
+            Some(held)
+        } else if json!(out) != line["out"] {
             let now = json!({ "done": driven.done, "requests": driven.requests });
             Some(match t.text(&line["out"]) {
                 Some(then) => format!("output {}", first_json_difference(&parse(&then), &now, "")),

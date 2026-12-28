@@ -110,45 +110,49 @@ pub struct Driven {
     pub requests: Vec<Json>,
     /// Each park the segment committed: its sink method and arguments.
     pub parks: Vec<(String, Json)>,
+    /// For each request, how many answers the host had given when the
+    /// engine sent it: the requests one step sends were all sent before
+    /// any of them was answered. Not part of the output a transcript hashes.
+    pub sent_after: Vec<usize>,
 }
 
 const MAX_ANSWERS: usize = 200_000;
 
 pub fn drive(input: &Json, kept: &mut Kept) -> Driven {
-    let mut requests = Vec::new();
-    let mut parks = Vec::new();
+    let mut driven = Driven { done: Json::Null, requests: Vec::new(), parks: Vec::new(), sent_after: Vec::new() };
     let mut positions: BTreeMap<u64, Js> = BTreeMap::new();
-    let finish = |done: Json, requests: Vec<Json>, parks: Vec<(String, Json)>| Driven { done, requests, parks };
+    let finish = |done: Json, driven: Driven| Driven { done, ..driven };
     let mut segment = match movement_engine::begin(&input.to_string()) {
         Ok(segment) => segment,
-        Err(e) => return finish(json!({ "begin": format!("{e:?}") }), requests, parks),
+        Err(e) => return finish(json!({ "begin": format!("{e:?}") }), driven),
     };
     let mut step = match segment.start() {
         Ok(step) => step,
-        Err(e) => return finish(json!({ "start": format!("{e:?}") }), requests, parks),
+        Err(e) => return finish(json!({ "start": format!("{e:?}") }), driven),
     };
     let world = World::of(input);
-    let mut outstanding = VecDeque::<PendingRequest>::new();
-    for _ in 0..MAX_ANSWERS {
+    let mut outstanding = VecDeque::<(PendingRequest, usize)>::new();
+    for answered in 0..MAX_ANSWERS {
         match step {
-            Step::Done(done) => return finish(done, requests, parks),
+            Step::Done(done) => return finish(done, driven),
             Step::Pending(pending) => {
-                outstanding.extend(pending);
-                let Some(request) = outstanding.pop_front() else { return finish(json!({ "stuck": true }), requests, parks) };
-                requests.push(json!({ "f": request.family, "m": request.method, "id": request.id, "a": request.args }));
-                let answer = match serve(&request, kept, &mut parks, &mut positions, &world) {
+                outstanding.extend(pending.into_iter().map(|request| (request, answered)));
+                let Some((request, sent_after)) = outstanding.pop_front() else { return finish(json!({ "stuck": true }), driven) };
+                driven.requests.push(json!({ "f": request.family, "m": request.method, "id": request.id, "a": request.args }));
+                driven.sent_after.push(sent_after);
+                let answer = match serve(&request, kept, &mut driven.parks, &mut positions, &world) {
                     Ok(answer) => answer,
-                    Err(e) => return finish(json!({ "serve": e }), requests, parks),
+                    Err(e) => return finish(json!({ "serve": e }), driven),
                 };
                 let answer = movement_engine::read_answer(&answer.to_string()).expect("the scripted host answers on the wire");
                 step = match segment.answer(request.id, answer) {
                     Ok(step) => step,
-                    Err(e) => return finish(json!({ "answer": format!("{e:?}") }), requests, parks),
+                    Err(e) => return finish(json!({ "answer": format!("{e:?}") }), driven),
                 };
             }
         }
     }
-    finish(json!({ "steps": "too many" }), requests, parks)
+    finish(json!({ "steps": "too many" }), driven)
 }
 
 fn serve(request: &PendingRequest, kept: &mut Kept, parks: &mut Vec<(String, Json)>, positions: &mut BTreeMap<u64, Js>, world: &World) -> Result<Json, String> {

@@ -43,6 +43,13 @@
 //! - `PAUSE_EVERYWHERE_MAX_MB` (1000): the writing stops with a message
 //!   before the folder passes this. No file passes 200 MB.
 //!
+//! `PAUSE_EVERYWHERE_HAND_OVER` (`eachStatement` or `held`) sets how every
+//! segment the commands write or wake hands over its trace; absent, the
+//! engine's default. Held, each segment is also driven after each statement
+//! and the two compared (crate::held): a transcript written held compares
+//! with one written after each statement, and a held difference is one of
+//! the run's differences.
+//!
 //! And `PAUSE_EVERYWHERE_ONLY=<text>` runs only the programs whose name
 //! holds it; `PAUSE_EVERYWHERE_WITHOUT=<id>,<id>` leaves those known
 //! differences out, to show what each sets aside.
@@ -50,6 +57,7 @@
 mod corpus;
 mod cover;
 mod fit;
+mod held;
 mod host;
 mod pause;
 mod transcript;
@@ -64,6 +72,7 @@ use std::time::Instant;
 use serde_json::{Value as Json, json};
 
 use corpus::Program;
+use held::HandOver;
 use pause::{Pausing, Run, With};
 use transcript::Writer;
 
@@ -77,6 +86,7 @@ struct Settings {
     max_bytes: usize,
     /// Known differences left out, by id.
     without: Vec<String>,
+    hand_over: HandOver,
 }
 
 impl Settings {
@@ -90,6 +100,7 @@ impl Settings {
             states_every: number("PAUSE_EVERYWHERE_STATES_EVERY", 1),
             max_bytes: number("PAUSE_EVERYWHERE_MAX_MB", 1000) << 20,
             without: std::env::var("PAUSE_EVERYWHERE_WITHOUT").unwrap_or_default().split(',').filter(|s| !s.is_empty()).map(String::from).collect(),
+            hand_over: HandOver::from_env(),
         }
     }
 }
@@ -113,12 +124,18 @@ struct Counts {
     findings: Vec<String>,
 }
 
+/// What a run is judged by: the known differences, and how its trace is handed over.
+struct Judged<'a> {
+    known: &'a [&'a within::Known],
+    hand_over: HandOver,
+}
+
 /// Runs `pausing` again with every output kept in full, so a run that
 /// differs can be read; a finding if it does not repeat itself.
-fn keep_in_full(writer: &mut Writer, program: &Program, pausing: &Pausing, before: &Run, known: &[&within::Known]) -> Option<String> {
+fn keep_in_full(writer: &mut Writer, program: &Program, pausing: &Pausing, before: &Run, judged: &Judged) -> Option<String> {
     let was = writer.keep_outputs;
     writer.keep_outputs = true;
-    let again = pause::run(program, pausing, &mut With { keep: writer, known });
+    let again = pause::run(program, pausing, &mut With { keep: writer, known: judged.known, hand_over: judged.hand_over });
     writer.keep_outputs = was;
     let outs = |run: &Run| run.segments.iter().map(|s| s.out.clone()).collect::<Vec<_>>();
     (outs(&again) != outs(before)).then(|| format!("{}: the run gave other outputs when run again", program.name))
@@ -136,8 +153,10 @@ fn write(programs: &[Program], dir: &Path, settings: &Settings) -> Counts {
         counts.programs += 1;
         writer.keep_states = n % settings.states_every == 0;
         writer.keep_outputs = n % settings.outputs_every == 0;
-        let straight = pause::run(program, &Pausing::Straight, &mut With { keep: &mut writer, known: &known });
-        writer.run(program, "straight", &straight, &[]);
+        let judged = Judged { known: &known, hand_over: settings.hand_over };
+        let straight = pause::run(program, &Pausing::Straight, &mut With { keep: &mut writer, known: &known, hand_over: settings.hand_over });
+        writer.run(program, "straight", &straight, &straight.held);
+        counts.findings.extend(straight.held.iter().map(|d| format!("{} | straight | {d}", program.name)));
         let points = &straight.points;
         let cap =if program.recorded { settings.recorded_cap } else { settings.cap };
         let (all, at) = (points.all().len(), pause::spread(points, cap));
@@ -146,18 +165,19 @@ fn write(programs: &[Program], dir: &Path, settings: &Settings) -> Counts {
         }
         let mut straight_kept = writer.keep_outputs;
         let mut compare = |writer: &mut Writer, counts: &mut Counts, name: &str, pausing: &Pausing| {
-            let paused = pause::run(program, pausing, &mut With { keep: writer, known: &known });
+            let paused = pause::run(program, pausing, &mut With { keep: writer, known: &known, hand_over: settings.hand_over });
             let (mut differences, applied) = within::differences(&straight.view, &paused.view, &paused.context(), &known);
+            differences.extend(paused.held.iter().cloned());
             counts.compared += 1;
             for k in applied {
                 *counts.applied.entry(known[k].id.clone()).or_default() += 1;
             }
             if !differences.is_empty() && !writer.keep_outputs {
                 if !straight_kept {
-                    differences.extend(keep_in_full(writer, program, &Pausing::Straight, &straight, &known));
+                    differences.extend(keep_in_full(writer, program, &Pausing::Straight, &straight, &judged));
                     straight_kept = true;
                 }
-                differences.extend(keep_in_full(writer, program, pausing, &paused, &known));
+                differences.extend(keep_in_full(writer, program, pausing, &paused, &judged));
             }
             writer.run(program, name, &paused, &differences);
             counts.findings.extend(differences.iter().map(|d| format!("{} | {name} | {d}", program.name)));
@@ -270,7 +290,7 @@ fn compare_transcripts() {
 #[test]
 #[ignore = "a command: wakes another build's saved states (see the top of this file)"]
 fn wake_transcript() {
-    let woken = transcript::wake(&folder("PAUSE_EVERYWHERE_FROM"), &programs_from_env());
+    let woken = transcript::wake(&folder("PAUSE_EVERYWHERE_FROM"), &transcript::Waking { programs: &programs_from_env(), hand_over: HandOver::from_env() });
     for line in &woken.differences {
         println!("DIFFERS {line}");
     }
@@ -285,9 +305,25 @@ fn wake_transcript() {
 /// recorded. So every command runs on every `cargo test`.
 #[test]
 fn own_programs_pause_everywhere_and_agree() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pause_everywhere_own");
+    own_programs_agree("pause_everywhere_own", HandOver::EngineDefault);
+}
+
+/// Held, every segment of the own programs hands over the trace a host
+/// asking for it after each statement is handed, in fewer requests and
+/// never later; and the transcript compares equal with one written
+/// after each statement.
+#[test]
+fn own_programs_agree_with_their_trace_held() {
+    let held = own_programs_agree("pause_everywhere_own_held", HandOver::Held);
+    let each = own_programs_agree("pause_everywhere_own_each", HandOver::EachStatement);
+    let found = transcript::compare(&each, &held);
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+fn own_programs_agree(name: &str, hand_over: HandOver) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     let programs = corpus::own_programs();
-    let settings = Settings { alone_every: 1, cap: usize::MAX, recorded_cap: usize::MAX, outputs_every: 1, states_every: 1, max_bytes: 200 << 20, without: Vec::new() };
+    let settings = Settings { alone_every: 1, cap: usize::MAX, recorded_cap: usize::MAX, outputs_every: 1, states_every: 1, max_bytes: 200 << 20, without: Vec::new(), hand_over };
     let counts = write(&programs, &dir, &settings);
     assert!(counts.findings.is_empty(), "{:#?}", counts.findings);
     assert!(counts.cut_short.is_empty(), "{:?}", counts.cut_short);
@@ -306,7 +342,8 @@ fn own_programs_pause_everywhere_and_agree() {
     }
     assert!(counts.refused.keys().any(|k| k.starts_with("before a call a walk's WHERE or ORDER BY makes")), "{:?}", counts.refused);
     assert!(transcript::compare(&dir, &dir).is_empty());
-    let woken = transcript::wake(&dir, &programs);
+    let woken = transcript::wake(&dir, &transcript::Waking { programs: &programs, hand_over });
     assert!(woken.differences.is_empty(), "{:#?}", woken.differences);
     assert!(woken.woken > 100 && woken.without_full_state == 0, "{} woken, {} without a full state", woken.woken, woken.without_full_state);
+    dir
 }
