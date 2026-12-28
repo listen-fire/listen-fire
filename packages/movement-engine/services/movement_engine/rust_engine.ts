@@ -509,6 +509,9 @@ function segmentInput(
       ...(input.triggerMark !== undefined ? { triggerMark: input.triggerMark } : {}),
       // What the trace records (docs/contracts/run-trace.md); absent, today's.
       ...(input.recording !== undefined ? { recording: input.recording } : {}),
+      // When the trace reaches the host (docs/contracts/run-trace.md); absent, held.
+      ...(input.traceHandOver !== undefined ? { traceHandOver: input.traceHandOver } : {}),
+      ...(input.maxHeldTraceEntries !== undefined ? { maxHeldTraceEntries: input.maxHeldTraceEntries } : {}),
       source: input.source,
       // The engine checks the program itself (the Rust checker): a run on
       // this engine is held to it, and the host is never asked.

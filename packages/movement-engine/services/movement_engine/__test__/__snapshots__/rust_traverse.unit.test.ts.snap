@@ -4923,8 +4923,6 @@ exports[`the expression tail, on both engines tests a record IS of a kind, from 
           "kind": "gate",
           "outcome": true,
         },
-      ],
-      [
         {
           "kind": "gate",
           "outcome": false,
@@ -4935,8 +4933,6 @@ exports[`the expression tail, on both engines tests a record IS of a kind, from 
           "kind": "gate",
           "outcome": true,
         },
-      ],
-      [
         {
           "kind": "gate",
           "outcome": false,
@@ -4952,8 +4948,6 @@ exports[`the expression tail, on both engines tests a record IS of a kind, from 
           "kind": "gate",
           "outcome": true,
         },
-      ],
-      [
         {
           "kind": "gate",
           "outcome": false,

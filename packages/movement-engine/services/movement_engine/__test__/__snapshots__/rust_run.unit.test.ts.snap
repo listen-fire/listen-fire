@@ -126,8 +126,6 @@ exports[`a whole run in the Rust engine asks no cancel gate of a host nothing ca
         "kind": "gate",
         "outcome": true,
       },
-    ],
-    [
       {
         "kind": "gate",
         "outcome": false,
@@ -232,8 +230,6 @@ exports[`a whole run in the Rust engine asks no cancel gate of a host nothing ca
         "kind": "gate",
         "outcome": true,
       },
-    ],
-    [
       {
         "kind": "gate",
         "outcome": false,
@@ -1386,8 +1382,6 @@ exports[`a whole run in the Rust engine reads the event, binds, interpolates and
         "kind": "gate",
         "outcome": true,
       },
-    ],
-    [
       {
         "kind": "gate",
         "outcome": false,
@@ -1505,8 +1499,6 @@ exports[`a whole run in the Rust engine reads the event, binds, interpolates and
         "kind": "gate",
         "outcome": true,
       },
-    ],
-    [
       {
         "kind": "gate",
         "outcome": false,
@@ -2500,8 +2492,6 @@ exports[`a whole run in the Rust engine stops at the cancel gate, keeping what i
         "kind": "gate",
         "outcome": true,
       },
-    ],
-    [
       {
         "kind": "gate",
         "outcome": false,

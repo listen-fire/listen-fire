@@ -11,7 +11,7 @@
 
 import { LANGUAGE_VERSION, mockCatalogSnapshot, type InstanceSchema } from 'movement-lang';
 
-import { tenantIdOf, type Recording } from 'engine-contracts';
+import { tenantIdOf, type Recording, type TraceHandOver } from 'engine-contracts';
 import type { Adapter } from '../../translation_graph/adapter';
 import type { TriggerEvent } from '../../translation_graph/triggers/types';
 import type { MovementTraceEntry } from '../run_types';
@@ -143,6 +143,8 @@ interface Case {
   recording?: Recording;
   /** A run a fire started: its arguments, as the fire's request carried them. */
   args?: unknown[];
+  /** When the trace reaches the host; absent, held until the engine next asks. */
+  traceHandOver?: TraceHandOver;
 }
 
 /** One run: what it returned or threw, what the adapters were asked, what
@@ -162,6 +164,7 @@ async function runOn(c: Case) {
     ...(c.firedAt !== undefined ? { firedAt: c.firedAt } : {}),
     ...(c.recording !== undefined ? { recording: c.recording } : {}),
     ...(c.args !== undefined ? { args: c.args } : {}),
+    ...(c.traceHandOver !== undefined ? { traceHandOver: c.traceHandOver } : {}),
     host: makeTestHost({
       adapters: {
         resolve: (request) => {
@@ -205,9 +208,9 @@ function observed(run: Awaited<ReturnType<typeof runOn>>) {
   ) as unknown;
 }
 
-/** The case on the Rust engine, whole: the host is handed the trace a
- *  statement at a time, and a run that fails its check ends there, before
- *  its segment opens. */
+/** The case on the Rust engine, whole: the host is handed the trace held
+ *  until the engine next asks it for something, and a run that fails its
+ *  check ends there, before its segment opens. */
 async function run(c: Case) {
   resetRustRunStats();
   const ran = await runOn(c);
@@ -246,6 +249,16 @@ describe('a whole run in the Rust engine', () => {
         text.includes('deal') ? ['gate', 'gate'] : ['gate', 'field_miss', 'gate', 'gate'],
       );
     }
+  });
+
+  it('hands the trace over after each statement when the input asks, and the same entries either way', async () => {
+    const event = webhook({ subject: 'Acme', text: '  quiet  ' });
+    const held = await runOn({ source: BINDINGS_AND_IF, event });
+    const each = await runOn({ source: BINDINGS_AND_IF, event, traceHandOver: 'eachStatement' });
+    expect(each.appends.flat()).toEqual(held.appends.flat());
+    // Both `if`s end before the next read, so held they reach the host together.
+    expect(each.appends.map((a) => a.map((e) => e.kind))).toEqual([['gate', 'field_miss', 'gate'], ['gate']]);
+    expect(held.appends.map((a) => a.map((e) => e.kind))).toEqual([['gate', 'field_miss', 'gate', 'gate']]);
   });
 
   it('traces a field the payload does not carry, once per field', async () => {
