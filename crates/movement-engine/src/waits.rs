@@ -141,12 +141,17 @@ impl Run<'_> {
     /// The edges stamped at `path` as opening waits, and the mark taken now,
     /// before the record enters; none where no wait opens.
     pub(crate) async fn entry_at(&self, path: &str) -> Result<Option<Entry>, Stop> {
-        let Some(Stamp::OpensWaits(edges)) = self.checked.stamp(path) else { return Ok(None) };
+        self.entry_stamped(self.checked.stamp(path).as_ref()).await
+    }
+
+    /// `entry_at` of a statement whose stamp was looked up once.
+    pub(crate) async fn entry_stamped(&self, stamp: Option<&Stamp>) -> Result<Option<Entry>, Stop> {
+        let Some(Stamp::OpensWaits(edges)) = stamp else { return Ok(None) };
         if !self.opens_waits() {
             return Ok(None);
         }
         let since = self.mark().await.map_err(Stop::Thrown)?;
-        Ok(Some(Entry { edges, since }))
+        Ok(Some(Entry { edges: edges.clone(), since }))
     }
 
     /// The records `entered` entered at `entry`: their waits open.

@@ -128,7 +128,7 @@ impl Place {
 #[derive(Debug, Clone)]
 pub struct Traced {
     pub entry: TraceEntry,
-    pub address: Option<String>,
+    pub address: Option<Rc<str>>,
     pub place: Option<Place>,
 }
 
@@ -144,7 +144,7 @@ impl Traced {
             _ => JsObject::new(),
         };
         if let Some(address) = &self.address {
-            object.set("address".into(), Js::str(address.clone()));
+            object.set("address".into(), Js::str(&**address));
         }
         if let Some(place) = &self.place {
             object.set("place".into(), place.to_js());
@@ -257,13 +257,13 @@ impl Recorder {
         matches!(self.level(), Some(Level::None | Level::Places))
     }
 
-    /// Where `at` is in `file`, at `places` and `values`.
-    pub fn place(&self, file: &DeclaringFile, at: Loc) -> Option<Place> {
-        if !self.adds_kinds() {
-            return None;
-        }
-        let (_, hash) = self.files.iter().find(|(declared, _)| declared == file)?;
-        Some(Place { file: hash.clone(), line: at.line, col: at.col })
+    /// `file`'s name and, for a statement starting at `start`, its place:
+    /// what a site keeps so that each entry it places cites them without
+    /// finding the file again.
+    pub(crate) fn written(&self, file: &DeclaringFile, start: Option<Loc>) -> crate::flow::Written {
+        let file = self.file_name(file);
+        let place = file.as_ref().zip(start).map(|(file, at)| Place { file: Rc::clone(file), line: at.line, col: at.col });
+        crate::flow::Written { file, place }
     }
 
     /// The name `file`'s text goes by, at `places` and `values`: what a

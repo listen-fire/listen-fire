@@ -170,15 +170,30 @@ pub(crate) struct Site {
     pub address: Address,
     pub scope: Rc<Scope>,
     pub calls: RefCell<Calls>,
-    pub place: Option<Place>,
+    pub written: Written,
     /// Counted afresh each time the statement runs, so a statement run again
     /// on a resume draws in its places as it first did (crate::random).
     pub draws: std::cell::Cell<usize>,
+    /// The address as its entries carry it, encoded for the first of them.
+    address_text: std::cell::OnceCell<Rc<str>>,
+}
+
+/// Where a site's statement is written, at `places` and `values`: the
+/// name of its file, which every entry the statement places cites, and
+/// the statement's own place.
+#[derive(Debug, Default)]
+pub(crate) struct Written {
+    pub file: Option<Rc<str>>,
+    pub place: Option<Place>,
 }
 
 impl Site {
-    pub fn new(address: Address, scope: Rc<Scope>, replay: Vec<(usize, CallRecord)>, place: Option<Place>) -> Rc<Site> {
-        Rc::new(Site { address, scope, calls: RefCell::new(Calls { replay, ..Calls::default() }), place, draws: std::cell::Cell::new(0) })
+    pub fn new(address: Address, scope: Rc<Scope>, calls: Calls, written: Written) -> Rc<Site> {
+        Rc::new(Site { address, scope, calls: RefCell::new(calls), written, draws: std::cell::Cell::new(0), address_text: std::cell::OnceCell::new() })
+    }
+
+    pub fn address_text(&self) -> Rc<str> {
+        Rc::clone(self.address_text.get_or_init(|| Rc::from(self.address.encode())))
     }
 
     /// The place of the next draw at random this statement makes.

@@ -735,7 +735,7 @@ mod tests {
     fn gate(reads: Option<Vec<(&str, RecordedValue)>>, placed: bool) -> Traced {
         let reads = reads.map(|reads| reads.into_iter().map(|(name, read)| (std::rc::Rc::from(name), read)).collect());
         let place = placed.then(|| Place { file: "sha256:ab".into(), line: 3, col: 7 });
-        Traced { entry: TraceEntry::Gate { outcome: placed, reads }, address: placed.then(|| "s1.b0.s2".to_string()), place }
+        Traced { entry: TraceEntry::Gate { outcome: placed, reads }, address: placed.then(|| "s1.b0.s2".into()), place }
     }
 
     fn nested(levels: usize) -> Js {

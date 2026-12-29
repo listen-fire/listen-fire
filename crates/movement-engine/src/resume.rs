@@ -245,7 +245,8 @@ impl Run<'_> {
                 }
                 let next = id_of(at(&frame, "next")).unwrap_or(0) as usize;
                 let journal = self.rehydrate_journal(&items(at(&frame, "journal")), &park).await?;
-                let site = Rc::new(Site { address: stmt_address.clone(), scope: scope.clone(), calls: RefCell::new(crate::flow::Calls { next, completed: journal, ..crate::flow::Calls::default() }), place: statements.get(index).and_then(|statement| self.recorder.place(&scope.written_in(), statement.span().start)), draws: std::cell::Cell::new(0) });
+                let written = self.recorder.written(&scope.written_in(), statements.get(index).map(|statement| statement.span().start));
+                let site = Site::new(stmt_address.clone(), scope.clone(), crate::flow::Calls { next, completed: journal, ..crate::flow::Calls::default() }, written);
                 segment += 1;
                 let chain = chains.get(segment).cloned().unwrap_or_default();
                 let call_address = stmt_address.call(descent_index);

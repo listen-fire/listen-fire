@@ -8,7 +8,8 @@
 //! is a function of those two alone; a slot the engine builds (a staged
 //! piece of another's text) carries its origin's span and its own text, so
 //! it has an entry of its own. A walk's head is known the same way, by its
-//! span and the text it probes.
+//! span and the text it probes, and a statement by its span and the body
+//! path and index it is run at.
 //!
 //! The table lives as long as the run that fills it, one segment, and is
 //! never saved: a waiting run records its place by the tree's paths and a
@@ -20,7 +21,7 @@ use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
-use movement_parser::ast::{ExprSlot, PathHead, RValue, Span};
+use movement_parser::ast::{ExprSlot, PathHead, RValue, Span, Statement};
 use movement_parser::lowering::condition::MovementCondition;
 use movement_parser::lowering::expression::Expression;
 use movement_parser::tree::{At, MExpr};
@@ -28,7 +29,7 @@ use movement_parser::util::utf16::Utf16;
 
 use crate::env;
 use crate::js::Js;
-use crate::program::DeclaringFile;
+use crate::program::{Checked, DeclaringFile, Stamp};
 use crate::run::{Failure, Run};
 use crate::traverse::Probe;
 
@@ -63,6 +64,41 @@ pub(crate) struct PreparedHead {
     pub(crate) probe: Rc<Probe>,
     /// The head's span as its walk cites it.
     pub(crate) span: Js,
+}
+
+/// One statement, prepared: what its place in the program fixes.
+pub(crate) struct PreparedStatement {
+    /// The path of the body it is written in, and its index there.
+    body: String,
+    index: usize,
+    /// Its AST path, `<body>/<index>`.
+    pub(crate) path: Rc<str>,
+    /// The check's note filed under that path.
+    stamp: OnceCell<Option<Stamp>>,
+    /// The paths of the parts written inside it.
+    within: RefCell<Vec<(Within, Rc<str>)>>,
+}
+
+/// A part of a statement with an AST path of its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Within {
+    ArmCondition(usize),
+    ArmBody(usize),
+    ElseBody,
+    ValueCall,
+    ValueConstruct,
+}
+
+impl Within {
+    fn path(self, statement: &str) -> String {
+        match self {
+            Within::ArmCondition(index) => format!("{statement}/arms/{index}/condition"),
+            Within::ArmBody(index) => format!("{statement}/arms/{index}/body"),
+            Within::ElseBody => format!("{statement}/elseArm/body"),
+            Within::ValueCall => format!("{statement}/value/call"),
+            Within::ValueConstruct => format!("{statement}/value/construct"),
+        }
+    }
 }
 
 type SpanKey = (usize, usize, usize, usize);
@@ -117,6 +153,7 @@ impl<T> BySpan<T> {
 pub(crate) struct Prepared {
     slots: BySpan<PreparedSlot>,
     heads: BySpan<PreparedHead>,
+    statements: BySpan<PreparedStatement>,
 }
 
 fn key_of(span: &Span) -> SpanKey {
@@ -154,6 +191,35 @@ impl Prepared {
         }
         let probe = Rc::new(crate::traverse::head_probe(root, &head.hops_raw, &[])?);
         Ok(self.heads.keep(&head.span, PreparedHead { root: root.to_string(), hops: head.hops_raw.clone(), probe, span: env::js_of_serialized(&head.span) }))
+    }
+
+    /// The statement at `index` of the body at `body`, made the first time
+    /// it is asked for. Its span is not enough to know it by: a body built
+    /// at run time (a plugin's arm) can hold a statement with another's span.
+    pub(crate) fn statement(&self, statement: &Statement, body: &str, index: usize) -> Rc<PreparedStatement> {
+        let span = statement.span();
+        self.statements.find(&span, |p| p.index == index && p.body == body).unwrap_or_else(|| {
+            self.statements.keep(
+                &span,
+                PreparedStatement { body: body.to_string(), index, path: Rc::from(format!("{body}/{index}")), stamp: OnceCell::new(), within: RefCell::default() },
+            )
+        })
+    }
+}
+
+impl PreparedStatement {
+    /// The check's note under the statement's path, looked up once.
+    pub(crate) fn stamp(&self, checked: &Checked) -> Option<&Stamp> {
+        self.stamp.get_or_init(|| checked.stamp(&self.path)).as_ref()
+    }
+
+    pub(crate) fn within(&self, part: Within) -> Rc<str> {
+        if let Some((_, path)) = self.within.borrow().iter().find(|(held, _)| *held == part) {
+            return Rc::clone(path);
+        }
+        let path: Rc<str> = Rc::from(part.path(&self.path));
+        self.within.borrow_mut().push((part, Rc::clone(&path)));
+        path
     }
 }
 

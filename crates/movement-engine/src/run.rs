@@ -67,6 +67,7 @@ use crate::eval::{Ask, ErrorClass, EvalError, Evaluated, Evaluating, Evaluator, 
 use crate::executor::{Host, HostError};
 use crate::host::{self, Instance, ResolveAdapter, Role};
 use crate::js::{self, Js, JsObject};
+use crate::prepared::{PreparedStatement, Within};
 use crate::program::{self, Checked, DeclaredShape, DeclaringFile};
 use crate::stdlib::Surroundings;
 use crate::recording::{Recorder, Recording, Traced};
@@ -1925,11 +1926,13 @@ impl Run<'_> {
                 }
                 self.cancel.statement_runs();
                 // The statement is the site of the calls it makes.
-                let place = self.recorder.place(&scope.written_in(), statement.span().start);
-                let site = crate::flow::Site::new(at.clone(), scope.clone(), replay.take().unwrap_or_default(), place);
+                let written = self.recorder.written(&scope.written_in(), Some(statement.span().start));
+                let calls = crate::flow::Calls { replay: replay.take().unwrap_or_default(), ..crate::flow::Calls::default() };
+                let site = crate::flow::Site::new(at.clone(), scope.clone(), calls, written);
                 self.call_sites.borrow_mut().push(site);
                 self.record(TraceEntry::Statement);
-                let ran = match self.statement_at(statement, scope, &at, &format!("{path}/{index}")).await {
+                let prepared = self.prepared.statement(statement, path, index);
+                let ran = match self.statement_at(statement, scope, &at, &prepared).await {
                     // A request the statement made met the cancel: the run
                     // stops as it would at the boundary, with no failure.
                     Err(Stop::Thrown(_)) if self.cancel.found() => Err(Stop::Cancelled),
@@ -1967,23 +1970,24 @@ impl Run<'_> {
     /// `suspendAt` address; the host refusing a priced call once the run has
     /// spent its cap means this statement was about to spend, so the flow
     /// suspends just before it, its finished calls journalled.
-    async fn statement_at(&self, statement: &Statement, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
+    async fn statement_at(&self, statement: &Statement, scope: &Rc<Scope>, at: &Address, prepared: &PreparedStatement) -> Result<Flow, Stop> {
         self.room_on_the_stack()?;
         self.suspend_before(at, scope).await?;
         self.meter.step(&self.input.limits).map_err(|limit| Stop::Thrown(Failure::Limit(limit)))?;
-        match self.statement(statement, scope, at, path).await {
+        match self.statement(statement, scope, at, prepared).await {
             Err(Stop::Thrown(Failure::CapExceeded(cap))) => Err(self.suspend_at_limit(cap, at, scope).await),
             other => other,
         }
     }
 
-    async fn statement(&self, statement: &Statement, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
+    async fn statement(&self, statement: &Statement, scope: &Rc<Scope>, at: &Address, prepared: &PreparedStatement) -> Result<Flow, Stop> {
+        let path: &str = &prepared.path;
         match statement {
             Statement::Assign(assign) => {
                 // A write is its own entry (`assign`).
                 let entry = match assign.value {
                     RValue::Write { .. } | RValue::Lazy { .. } => None,
-                    _ => self.entry_at(path).await?,
+                    _ => self.entry_stamped(prepared.stamp(&self.checked)).await?,
                 };
                 if let Flow::Returned = self.assign(&assign.name, &assign.value, scope, at, path).await? {
                     return Ok(Flow::Returned);
@@ -2037,7 +2041,7 @@ impl Run<'_> {
                 // what the call returns — and, when it returns nothing,
                 // nothing (`conciseCall`).
                 if ret.concise
-                    && let Some((call, call_path)) = self.concise_call(&ret.value, scope, path)
+                    && let Some((call, call_path)) = self.concise_call(&ret.value, scope, prepared)
                 {
                     return match self.call(&call, scope, at, &call_path).await? {
                         None => Ok(Flow::FellThrough),
@@ -2090,16 +2094,16 @@ impl Run<'_> {
             }
             Statement::If(statement) => {
                 for (index, arm) in statement.arms.iter().enumerate() {
-                    let condition = format!("{path}/arms/{index}/condition");
+                    let condition = prepared.within(Within::ArmCondition(index));
                     let taken = self.condition(&ConditionAt { slot: &arm.condition, path: &condition }, scope).await?;
                     let reads = self.condition_reads(&arm.condition, scope);
                     self.trace_placed(TraceEntry::Gate { outcome: taken, reads }, arm.condition.span.start);
                     if taken {
-                        return self.arm(&arm.body, scope, &at.branch(index), &format!("{path}/arms/{index}/body")).await;
+                        return self.arm(&arm.body, scope, &at.branch(index), &prepared.within(Within::ArmBody(index))).await;
                     }
                 }
                 match &statement.else_arm {
-                    Some(arm) => self.arm(&arm.body, scope, &at.branch(statement.arms.len()), &format!("{path}/elseArm/body")).await,
+                    Some(arm) => self.arm(&arm.body, scope, &at.branch(statement.arms.len()), &prepared.within(Within::ElseBody)).await,
                     None => Ok(Flow::FellThrough),
                 }
             }
@@ -2240,17 +2244,17 @@ impl Run<'_> {
     /// `conciseCall`: a concise body's call, when its callee is a function
     /// (a movement, a plugin or a closure), with its AST path; `None` for a
     /// construction or a built-in, which the ordinary `return` evaluates.
-    fn concise_call(&self, value: &RValue, scope: &Scope, path: &str) -> Option<(ast::CallStatement, String)> {
+    fn concise_call<'v>(&self, value: &'v RValue, scope: &Scope, prepared: &PreparedStatement) -> Option<(std::borrow::Cow<'v, ast::CallStatement>, Rc<str>)> {
         let (call, call_path) = match value {
-            RValue::Call { call } => (call.clone(), format!("{path}/value/call")),
+            RValue::Call { call } => (std::borrow::Cow::Borrowed(call), prepared.within(Within::ValueCall)),
             RValue::Construct { construct } => (
-                ast::CallStatement {
+                std::borrow::Cow::Owned(ast::CallStatement {
                     callee: construct.callee.clone(),
                     args: construct.args.iter().map(|a| ast::CallArg::Expr { name: Some(a.name.clone()), expr: a.value.clone() }).collect(),
                     expression: None,
                     span: construct.span,
-                },
-                format!("{path}/value/construct"),
+                }),
+                prepared.within(Within::ValueConstruct),
             ),
             _ => return None,
         };
@@ -2872,8 +2876,8 @@ impl Run<'_> {
             return;
         }
         let entry = build(&self.recorder);
-        let place = self.call_sites.borrow().last().and_then(|site| site.place.clone());
-        self.trace.push(Traced { entry, address: Some(address.encode()), place });
+        let place = self.call_sites.borrow().last().and_then(|site| site.written.place.clone());
+        self.trace.push(Traced { entry, address: Some(Rc::from(address.encode())), place });
     }
 
     /// The function the listen fired, entered as a call is: no statement
@@ -2959,11 +2963,12 @@ impl Run<'_> {
         let Some(site) = sites.last().filter(|site| self.recorder.places(&site.address)) else {
             return Traced { entry, address: None, place: None };
         };
+        // The site's file is the one its scope is written in.
         let place = match at {
-            Some(at) => self.recorder.place(&site.scope.written_in(), at),
-            None => site.place.clone(),
+            Some(at) => site.written.file.as_ref().map(|file| crate::recording::Place { file: Rc::clone(file), line: at.line, col: at.col }),
+            None => site.written.place.clone(),
         };
-        Traced { entry, address: Some(site.address.encode()), place }
+        Traced { entry, address: Some(site.address_text()), place }
     }
 
     /// The run's flow's buffered entries, in one `trace.append`, or held
