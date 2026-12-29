@@ -652,7 +652,8 @@ pub(crate) struct Run<'a> {
     /// request.
     pub(crate) resolutions: RefCell<Vec<(String, Resolution)>>,
     /// The movements running, the dispatched one first (`callStack`).
-    pub(crate) call_stack: RefCell<Vec<String>>,
+    /// A function's name is shared with its prepared entry, not copied per call.
+    pub(crate) call_stack: RefCell<Vec<Rc<str>>>,
     /// How the segment came by its check's answer, for a host that keeps
     /// checks (crate::check_cache); taken as the segment ends.
     pub(crate) check_report: RefCell<Option<crate::check_cache::CheckReport>>,
@@ -1507,7 +1508,7 @@ impl Run<'_> {
             // states the type of (`-[:Requests]-><Payment>`): its fields.
             Some(Binding::Shape(_)) if type_ref.hops_raw.is_none() => {
                 *self.file_scope.borrow_mut() = Some(file.clone());
-                self.call_stack.borrow_mut().push(movement.name.clone());
+                self.call_stack.borrow_mut().push(Rc::from(movement.name.as_str()));
                 let movement_scope = file.child();
                 let payload = match event_get(&self.event, "arrival") {
                     arrival @ Js::Object(_) => event_get(&event_get(&arrival, "landing"), "fields"),
@@ -1543,7 +1544,7 @@ impl Run<'_> {
         }
         *self.source_instance.borrow_mut() = Some(source_instance.clone());
         *self.file_scope.borrow_mut() = Some(file.clone());
-        self.call_stack.borrow_mut().push(movement.name.clone());
+        self.call_stack.borrow_mut().push(Rc::from(movement.name.as_str()));
         let movement_scope = file.child();
         movement_scope.declare_at(param.name.clone(), self.trigger_binding(), Some(Declared::at(movement_scope.written_in(), param.span.start)));
         crate::call::declare_left_out(&movement.params, 1, &movement_scope);
@@ -1560,7 +1561,7 @@ impl Run<'_> {
             )));
         }
         *self.file_scope.borrow_mut() = Some(file.clone());
-        self.call_stack.borrow_mut().push(movement.name.clone());
+        self.call_stack.borrow_mut().push(Rc::from(movement.name.as_str()));
         let movement_scope = file.child();
         for (param, arg) in movement.params.iter().zip(args) {
             let descriptor = env::decode(arg)
@@ -1962,7 +1963,12 @@ impl Run<'_> {
         if !crate::deep::stack_is_low() {
             return Ok(());
         }
-        Err(Stop::Thrown(Failure::Limit(crate::limits::LimitExceeded::stack_ran_out(self.input.max_call_depth, self.call_stack.borrow().clone()))))
+        Err(Stop::Thrown(Failure::Limit(crate::limits::LimitExceeded::stack_ran_out(self.input.max_call_depth, self.call_chain()))))
+    }
+
+    /// The call stack's names, the dispatched movement's first, as a failure names them.
+    pub(crate) fn call_chain(&self) -> Vec<String> {
+        self.call_stack.borrow().iter().map(|name| name.to_string()).collect()
     }
 
     /// One statement inside its site: a paused run (its cap met here or

@@ -390,7 +390,7 @@ pub(crate) struct FlowState {
     /// (crate::trace `FlowTrace`).
     pub urgent: bool,
     /// The functions this flow is inside (`callStack`, copied at the fork).
-    pub call_stack: Vec<String>,
+    pub call_stack: Vec<Rc<str>>,
     /// The statements this flow is inside, innermost last.
     pub sites: Vec<Rc<Site>>,
     /// The body boundaries this flow is inside, outermost first.

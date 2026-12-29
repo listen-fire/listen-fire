@@ -429,7 +429,7 @@ impl Run<'_> {
     /// not measured against the limit.
     pub(crate) async fn within_called_name<T>(&self, name: Option<&str>, future: impl std::future::Future<Output = T>) -> T {
         let Some(name) = name else { return future.await };
-        self.call_stack.borrow_mut().push(name.to_string());
+        self.call_stack.borrow_mut().push(Rc::from(name));
         let outcome = future.await;
         self.call_stack.borrow_mut().pop();
         outcome

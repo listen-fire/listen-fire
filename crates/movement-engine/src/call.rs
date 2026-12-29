@@ -45,6 +45,19 @@ pub(crate) struct CallEvent {
 }
 type Bound<'s> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Binding, Stop>> + 's>>;
 
+/// An argument's AST path, `{call}/args/{position}`: written out only
+/// where something reads it, which a value argument never does.
+struct ArgPath<'p> {
+    call: &'p str,
+    position: usize,
+}
+
+impl std::fmt::Display for ArgPath<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/args/{}", self.call, self.position)
+    }
+}
+
 impl Run<'_> {
     /// Whether `written` names a plugin (`runCall`'s `callee.kind ===
     /// 'plugin'`).
@@ -76,9 +89,9 @@ impl Run<'_> {
     /// order, its body run inside the call's boundary.
     fn run_call<'s>(&'s self, call: &'s CallStatement, scope: &'s Rc<Scope>, at: &'s Address, path: &'s str, event: &'s CallEvent) -> Called<'s> {
         Box::pin(async move {
-            let name = call.callee.clone();
+            let name: &str = &call.callee;
             let declared_file;
-            let callee = scope.resolve(&name);
+            let callee = scope.resolve(name);
             let declaration = match callee {
                 Some(Binding::Movement(declared)) => {
                     declared_file = declared.file.clone();
@@ -125,9 +138,9 @@ impl Run<'_> {
                 callee.declare_at(name, binding, Some(crate::bindings::Declared::at(callee.written_in(), param.span.start)));
             }
             self.enter_parameters(entries, &declaration.params, &callee).await?;
-            self.call_stack.borrow_mut().push(declaration.name.clone());
+            self.call_stack.borrow_mut().push(Rc::clone(&function.name));
             let address = self.call_address(event, at);
-            let ran = self.within_call(event, &name, &evaluated, self.body(&declaration.body, &callee, &address, body_path, 0)).await;
+            let ran = self.within_call(event, name, &evaluated, self.body(&declaration.body, &callee, &address, body_path, 0)).await;
             self.call_stack.borrow_mut().pop();
             let returned = match ran {
                 Ok(Flow::Returned) => callee.resolve_own(crate::run::RETURN_SLOT),
@@ -137,7 +150,7 @@ impl Run<'_> {
                 Err(Stop::EndedQuietly) => None,
                 Err(other) => return Err(other),
             };
-            self.trace_return(&name, &address, returned.as_ref());
+            self.trace_return(name, &address, returned.as_ref());
             Ok(returned)
         })
     }
@@ -146,19 +159,20 @@ impl Run<'_> {
     /// positional one the parameter declared at its index; evaluated in the
     /// caller's source order, a later one for the same parameter replacing
     /// an earlier. `path` is the call's AST path.
-    pub(crate) async fn argument_bindings(
+    /// The parameters' names are the declaration's own, not copies.
+    pub(crate) async fn argument_bindings<'d>(
         &self,
         call: &CallStatement,
-        declaration: &MovementDeclaration,
+        declaration: &'d MovementDeclaration,
         declared_file: &program::DeclaringFile,
         scope: &Rc<Scope>,
         at: &Address,
         path: &str,
-    ) -> Result<Vec<(String, Binding)>, Stop> {
-        let mut evaluated: Vec<(String, Binding)> = Vec::new();
+    ) -> Result<Vec<(&'d str, Binding)>, Stop> {
+        let mut evaluated: Vec<(&'d str, Binding)> = Vec::new();
         for (position, arg) in call.args.iter().enumerate() {
-            let param = arg.name().map(String::from).or_else(|| declaration.params.get(position).map(|p| p.name.clone()));
-            let Some(declared) = param.as_deref().and_then(|p| declaration.params.iter().find(|d| d.name == p)) else {
+            let param = arg.name().or_else(|| declaration.params.get(position).map(|p| p.name.as_str()));
+            let Some(declared) = param.and_then(|p| declaration.params.iter().find(|d| d.name == p)) else {
                 let which = arg.name().map_or_else(|| "for this argument".to_string(), |n| format!("'{n}'"));
                 return Err(Stop::Thrown(Failure::engine(
                     "MOVENG_RUNTIME",
@@ -167,10 +181,10 @@ impl Run<'_> {
             };
             // A parameter typed by a refinement names one the callee's file declares.
             let takes_value = self.takes_value(declared, declared_file);
-            let bound = self.call_arg(arg, scope, at, &format!("{path}/args/{position}"), takes_value).await?;
+            let bound = self.argument(arg, scope, at, &ArgPath { call: path, position }, takes_value).await?;
             match evaluated.iter_mut().find(|(p, _)| *p == declared.name) {
                 Some(slot) => slot.1 = bound,
-                None => evaluated.push((declared.name.clone(), bound)),
+                None => evaluated.push((&declared.name, bound)),
             }
         }
         Ok(evaluated)
@@ -222,19 +236,19 @@ impl Run<'_> {
                 // a record included.
                 let untyped = declared.type_.is_none();
                 let takes_value = untyped || self.takes_value(declared, &scope.file_env());
-                let binding = self.call_arg(arg, scope, at, &format!("{path}/args/{position}"), takes_value).await?;
+                let binding = self.argument(arg, scope, at, &ArgPath { call: path, position }, takes_value).await?;
                 match bound.iter_mut().find(|(p, _)| *p == declared.name) {
                     Some(slot) => slot.1 = binding,
                     None => bound.push((declared.name.clone(), binding)),
                 }
             }
             for (position, arg) in extra.iter().enumerate() {
-                self.call_arg(arg, scope, at, &format!("{path}/args/{}", kept + position), true).await?;
+                self.argument(arg, scope, at, &ArgPath { call: path, position: kept + position }, true).await?;
             }
-            let name = call.callee.clone();
+            let name: &str = &call.callee;
             let address = self.call_address(event, at);
             let args = bound.clone();
-            let ran = self.within_call(event, &name, &args, self.within_named_call(Some(&name), self.invoke_closure_bound(closure, bound, entries, &address))).await;
+            let ran = self.within_call(event, name, &args, self.within_named_call(Some(name),self.invoke_closure_bound(closure, bound, entries, &address))).await;
             let returned = match ran {
                 Ok((Flow::Returned, child)) => child.resolve_own(crate::run::RETURN_SLOT),
                 Ok((Flow::FellThrough, _)) => fell_through(&closure.code.ast.body),
@@ -243,7 +257,7 @@ impl Run<'_> {
                 Err(Stop::EndedQuietly) => None,
                 Err(other) => return Err(other),
             };
-            self.trace_return(&name, &address, returned.as_ref());
+            self.trace_return(name, &address, returned.as_ref());
             Ok(returned)
         })
     }
@@ -352,7 +366,7 @@ impl Run<'_> {
     /// below it records how to get back, the call's entry on the trace
     /// before it. A call made outside any statement has no statement to be
     /// re-run by, and runs as it always did.
-    pub(crate) async fn within_call<T>(&self, event: &CallEvent, callee: &str, args: &[(String, Binding)], future: impl std::future::Future<Output = T>) -> T {
+    pub(crate) async fn within_call<T, N: AsRef<str>>(&self, event: &CallEvent, callee: &str, args: &[(N, Binding)], future: impl std::future::Future<Output = T>) -> T {
         let Some(site) = &event.site else { return future.await };
         self.record_with(|recorder| TraceEntry::Call {
             callee: callee.to_string(),
@@ -382,7 +396,7 @@ impl Run<'_> {
     fn enter_call(&self, callee: &str) -> Result<(), Stop> {
         self.room_on_the_stack()?;
         let stack = self.call_stack.borrow();
-        let chain = || stack.iter().cloned().chain(std::iter::once(callee.to_string())).collect::<Vec<_>>();
+        let chain = || stack.iter().map(|name| name.to_string()).chain(std::iter::once(callee.to_string())).collect::<Vec<_>>();
         let limit = self.input.max_call_depth;
         if stack.len().saturating_sub(1) < limit {
             return Ok(());
@@ -439,20 +453,32 @@ impl Run<'_> {
     /// A plugin's call or node argument (`pluginArgValue`): bound as a
     /// value parameter's argument is.
     pub(crate) async fn plugin_bound_arg(&self, arg: &CallArg, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Binding, Stop> {
-        self.call_arg(arg, scope, at, path, true).await
+        self.call_arg(arg, scope, at, &path, true).await
+    }
+
+    /// `evaluateCallArg` of a function's argument at `path`: a value
+    /// argument is evaluated in this call's own future, without the box a
+    /// call, a write or a node in an argument needs.
+    async fn argument(&self, arg: &CallArg, scope: &Rc<Scope>, at: &Address, path: &ArgPath<'_>, takes_value: bool) -> Result<Binding, Stop> {
+        match arg {
+            CallArg::Expr { expr, .. } if takes_value => self.value_argument(expr, scope).await,
+            _ => self.call_arg(arg, scope, at, path, takes_value).await,
+        }
+    }
+
+    /// `bindValue`: a record a value parameter is handed binds as the
+    /// record it is.
+    async fn value_argument(&self, expr: &movement_parser::ast::ExprSlot, scope: &Rc<Scope>) -> Result<Binding, Stop> {
+        let evaluated = self.evaluate_slot(expr, scope).await?;
+        let trail = self.trail_or_none(&evaluated.prov, scope);
+        Ok(crate::record::bind_value(evaluated.value, Some(trail), false))
     }
 
     /// `evaluateCallArg`.
-    fn call_arg<'s>(&'s self, arg: &'s CallArg, scope: &'s Rc<Scope>, at: &'s Address, path: &'s str, takes_value: bool) -> Bound<'s> {
+    fn call_arg<'s>(&'s self, arg: &'s CallArg, scope: &'s Rc<Scope>, at: &'s Address, path: &'s dyn std::fmt::Display, takes_value: bool) -> Bound<'s> {
         Box::pin(async move {
             match arg {
-                // `bindValue`: a record a value parameter is handed binds as
-                // the record it is.
-                CallArg::Expr { expr, .. } if takes_value => {
-                    let evaluated = self.evaluate_slot(expr, scope).await?;
-                    let trail = self.trail_or_none(&evaluated.prov, scope);
-                    Ok(crate::record::bind_value(evaluated.value, Some(trail), false))
-                }
+                CallArg::Expr { expr, .. } if takes_value => self.value_argument(expr, scope).await,
                 CallArg::Write { write, .. } => self.write(write, None, scope, &format!("{path}/write")).await,
                 CallArg::Node { node, .. } => Ok(Binding::Node(self.synthesise_node(node, scope, &format!("{path}/node")).await?)),
                 // A built-in called here is the value it computes; any other
@@ -572,10 +598,10 @@ impl Run<'_> {
         let entries = self.function_parameter_entries(&function, declaration.params.len()).await?;
         let file = self.scope_of_file(&declared.file).ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", "no file scope for a movement call".into())))?;
         let callee = file.child();
-        let mut evaluated: Vec<(String, Binding)> = Vec::new();
+        let mut evaluated: Vec<(&str, Binding)> = Vec::new();
         for (arg, param) in args.iter().zip(&declaration.params) {
             let bound = self.expression_argument(arg, param, &declared.file, scope, at).await?;
-            evaluated.push((param.name.clone(), bound));
+            evaluated.push((&param.name, bound));
         }
         let key = self.call_key(&event, written, evaluated.iter().map(|(_, bound)| bound));
         if let Some(replayed) = self.replayed_by_key(&event, key.as_deref()) {
@@ -587,7 +613,7 @@ impl Run<'_> {
         }
         declare_left_out(&declaration.params, args.len(), &callee);
         self.enter_parameters(entries, &declaration.params, &callee).await?;
-        self.call_stack.borrow_mut().push(declaration.name.clone());
+        self.call_stack.borrow_mut().push(Rc::clone(&function.name));
         let address = self.call_address(&event, &Address::default());
         let ran = self.within_call(&event, written, &evaluated, self.body(&declaration.body, &callee, &address, body_path, 0)).await;
         self.call_stack.borrow_mut().pop();
@@ -801,13 +827,13 @@ pub(crate) fn takes(params: &[MovementParam]) -> String {
 /// function declares them; an optional last parameter nothing was given
 /// for is bound absent. Every caller that binds a function's parameters
 /// from the arguments it was given reads them through this.
-pub(crate) fn in_declared_order(declaration: &MovementDeclaration, evaluated: &[(String, Binding)]) -> Result<Vec<(String, Binding)>, Stop> {
+pub(crate) fn in_declared_order<'d>(declaration: &'d MovementDeclaration, evaluated: &[(&str, Binding)]) -> Result<Vec<(&'d str, Binding)>, Stop> {
     declaration
         .params
         .iter()
         .map(|param| match evaluated.iter().find(|(p, _)| *p == param.name) {
-            Some((_, binding)) => Ok((param.name.clone(), binding.clone())),
-            None if param.optional => Ok((param.name.clone(), absent_binding())),
+            Some((_, binding)) => Ok((param.name.as_str(), binding.clone())),
+            None if param.optional => Ok((param.name.as_str(), absent_binding())),
             None => Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
                 format!("'{}' call supplies no argument '{}' — the checker should have caught this", declaration.name, param.name),

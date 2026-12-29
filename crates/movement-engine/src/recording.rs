@@ -363,9 +363,9 @@ impl Recorder {
 
     /// The arguments a function was entered with, at `values`, where the
     /// budget admits them whole.
-    pub fn args(&self, args: &[(String, Binding)]) -> Option<Vec<(String, RecordedValue)>> {
+    pub fn args<N: AsRef<str>>(&self, args: &[(N, Binding)]) -> Option<Vec<(String, RecordedValue)>> {
         self.adds_values()
-            .then(|| args.iter().filter_map(|(name, bound)| Some((name.clone(), self.value(bound)?))).collect::<Vec<_>>())
+            .then(|| args.iter().filter_map(|(name, bound)| Some((name.as_ref().to_string(), self.value(bound)?))).collect::<Vec<_>>())
             .filter(|args| self.admit(&args.iter().map(|(_, value)| value).collect::<Vec<_>>()))
     }
 }

@@ -82,7 +82,8 @@ pub(crate) struct PreparedStatement {
 /// One function the program declares, prepared: where it is written.
 pub(crate) struct PreparedFunction {
     file: DeclaringFile,
-    name: String,
+    /// The name it is declared by, which a call of it pushes on the call stack.
+    pub(crate) name: Rc<str>,
     /// Its place among its file's statements.
     pub(crate) index: usize,
     /// Its body's AST path.
@@ -232,12 +233,12 @@ impl Prepared {
     /// the file's statements) the first time it is asked for. What is not
     /// found is not kept.
     pub(crate) fn function(&self, file: &DeclaringFile, name: &str, find: impl FnOnce() -> Option<usize>) -> Option<Rc<PreparedFunction>> {
-        if let Some(found) = self.functions.borrow().iter().find(|f| f.name == name && f.file == *file) {
+        if let Some(found) = self.functions.borrow().iter().find(|f| *f.name == *name && f.file == *file) {
             return Some(Rc::clone(found));
         }
         let index = find()?;
         let body_path = Rc::from(crate::program::in_file(file, &format!("/statements/{index}/body")));
-        let function = Rc::new(PreparedFunction { file: file.clone(), name: name.to_string(), index, body_path, stamped: OnceCell::new() });
+        let function = Rc::new(PreparedFunction { file: file.clone(), name: Rc::from(name), index, body_path, stamped: OnceCell::new() });
         self.functions.borrow_mut().push(Rc::clone(&function));
         Some(function)
     }

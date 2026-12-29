@@ -976,7 +976,7 @@ impl Run<'_> {
         if stack.len().saturating_sub(1) < limit {
             return Ok(());
         }
-        Err(Stop::Thrown(Failure::CallDepth { limit, chain: stack.iter().cloned().chain(std::iter::once(name.to_string())).collect() }))
+        Err(Stop::Thrown(Failure::CallDepth { limit, chain: stack.iter().map(|name| name.to_string()).chain(std::iter::once(name.to_string())).collect() }))
     }
 
     /// `interpretMembers`: a closed type's values in declaration order, as

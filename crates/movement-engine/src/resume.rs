@@ -684,7 +684,7 @@ impl Run<'_> {
     /// earlier calls replayed and this one handing back that value.
     async fn finish_resumed_call(&self, frame: &Spine, inner: crate::deep::Deep<'_, Result<Completion, Stop>>) -> Result<Completion, Stop> {
         let Spine::Call { caller, boundary, site, index, next, callee, scope } = frame else { unreachable!("a call level") };
-        self.call_stack.borrow_mut().push(callee.clone());
+        self.call_stack.borrow_mut().push(Rc::from(callee.as_str()));
         let completed = match self.within_boundary(boundary.clone(), inner).await {
             Err(Stop::EndedQuietly) => Ok(Completion::Done(Flow::FellThrough)),
             other => other,
