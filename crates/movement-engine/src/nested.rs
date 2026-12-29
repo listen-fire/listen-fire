@@ -154,6 +154,12 @@ pub(crate) fn staged_calls(tree: &MExpr, runs: &dyn Fn(&MExpr) -> bool) -> Vec<A
     calls
 }
 
+/// Whether `tree` holds any call where a value is read: with none,
+/// `staged_calls` finds none, whatever the scope binds.
+pub(crate) fn holds_a_call(tree: &MExpr) -> bool {
+    matches!(tree, MExpr::Call { .. }) || value_children(tree).into_iter().any(holds_a_call)
+}
+
 /// Whether `tree` holds one of `calls` where a value is read.
 pub(crate) fn holds(tree: &MExpr, calls: &[At]) -> bool {
     (matches!(tree, MExpr::Call { .. }) && calls.contains(&tree.at())) || value_children(tree).into_iter().any(|child| holds(child, calls))
@@ -339,7 +345,7 @@ impl Run<'_> {
 
     /// `staged` of `slot`, a part of `origin` starting `offset` units in.
     async fn staged_part(&self, origin: &ExprSlot, slot: &ExprSlot, offset: usize, scope: &Rc<Scope>) -> Result<Option<(ExprSlot, Rc<Scope>)>, Stop> {
-        let Some(tree) = self.parsed(slot) else { return Ok(None) };
+        let Some(tree) = self.parsed_to_stage(slot) else { return Ok(None) };
         let calls = staged_calls(&tree, &|call| self.runs_as_call(call, scope));
         if calls.is_empty() {
             return Ok(None);
@@ -489,7 +495,7 @@ impl Run<'_> {
     /// run only once the ones before it held.
     pub(crate) async fn staged_condition(&self, at: &crate::run::ConditionAt<'_>, scope: &Rc<Scope>) -> Result<Option<bool>, Stop> {
         let slot = at.slot;
-        let Some(tree) = self.parsed(slot) else { return Ok(None) };
+        let Some(tree) = self.parsed_to_stage(slot) else { return Ok(None) };
         if staged_calls(&tree, &|call| self.runs_as_call(call, scope)).is_empty() {
             return Ok(None);
         }

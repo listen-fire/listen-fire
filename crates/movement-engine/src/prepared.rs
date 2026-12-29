@@ -39,6 +39,9 @@ pub(crate) struct PreparedSlot {
     /// The span as a literal's origin cites it (`literalSpan`).
     pub(crate) span: Js,
     parsed: OnceCell<Rc<MExpr>>,
+    /// Whether the tree holds a call where a value is read: without one,
+    /// nothing in the slot is ever staged.
+    holds_a_call: OnceCell<bool>,
     lowered: OnceCell<Rc<Expression>>,
     /// The span in its fields' written order, as a walk the slot selects
     /// from cites it.
@@ -192,6 +195,7 @@ impl Prepared {
                     raw: slot.raw.clone(),
                     span,
                     parsed: OnceCell::new(),
+                    holds_a_call: OnceCell::new(),
                     lowered: OnceCell::new(),
                     span_in_order: OnceCell::new(),
                     condition: OnceCell::new(),
@@ -261,6 +265,15 @@ impl PreparedStatement {
 }
 
 impl PreparedSlot {
+    /// The text parsed (`parse_expression`), once; `None` when it does not parse.
+    fn tree(&self) -> Option<Rc<MExpr>> {
+        if let Some(tree) = self.parsed.get() {
+            return Some(Rc::clone(tree));
+        }
+        let tree = Rc::new(movement_parser::expr::parse_expression(&self.raw).ok()?);
+        Some(Rc::clone(self.parsed.get_or_init(|| tree)))
+    }
+
     pub(crate) fn span_in_order(&self, span: &Span) -> Js {
         self.span_in_order.get_or_init(|| env::js_of_serialized(span)).clone()
     }
@@ -297,15 +310,12 @@ impl PreparedSlot {
 }
 
 impl Run<'_> {
-    /// `slot`'s text parsed (`parse_expression`), once; `None` when it does
-    /// not parse.
-    pub(crate) fn parsed(&self, slot: &ExprSlot) -> Option<Rc<MExpr>> {
+    /// `slot`'s tree when a call in it could be staged; `None` when it
+    /// holds no call where a value is read, or does not parse.
+    pub(crate) fn parsed_to_stage(&self, slot: &ExprSlot) -> Option<Rc<MExpr>> {
         let prepared = self.prepared.slot(slot);
-        if let Some(tree) = prepared.parsed.get() {
-            return Some(Rc::clone(tree));
-        }
-        let tree = Rc::new(movement_parser::expr::parse_expression(&slot.raw).ok()?);
-        Some(Rc::clone(prepared.parsed.get_or_init(|| tree)))
+        let tree = prepared.tree()?;
+        prepared.holds_a_call.get_or_init(|| crate::nested::holds_a_call(&tree)).then_some(tree)
     }
 
     /// `slot` as an expression (`expressionOfSlot`), parsed and lowered once.
