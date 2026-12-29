@@ -280,7 +280,7 @@ fn boundary_programs() -> Vec<Program> {
     [
         (
             "parts that cannot wait beside a host read, in a block",
-            "  found = src-[d:Deals]-> {\n    a = 1 + d.Amount * 2\n    b = \"Deal ${d.Name}: ${a + 1}\"\n    c = d.Amount > 40 && a > 3 ? [a, -a, d.Amount] : [0, d.Stage]\n    pair = [d, a + 1]\n    return twice(a) + c[0] + pair[1] - (b == null ? 1 : 0)\n  }\n  return found\n",
+            "  found = src-[d:Deals]-> {\n    a = 1 + d.Amount * 2\n    b = \"Deal ${d.Name}: ${a + 1}\"\n    c = d.Amount > 40 && a > 3 ? [a, -a, d.Amount] : [0, 1]\n    held = [d]\n    return [twice(a) + (c[0] ?? 0), b, b == null, held[0] == null]\n  }\n  return found\n",
         ),
         (
             "parts that cannot wait beside a host read, in a member",
