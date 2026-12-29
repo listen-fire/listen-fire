@@ -1063,13 +1063,13 @@ impl Run<'_> {
             }
             let evaluated = match &functions {
                 Some(functions) => {
-                    let staged = self.staged(&line.slot, scope).await?;
-                    let (slot, at) = match &staged {
-                        Some((slot, scratch)) => (slot, scratch),
-                        None => (&line.slot, scope),
+                    let prepared = self.prepared.slot(&line.slot);
+                    let staged = self.staged(&line.slot, &prepared, scope).await?;
+                    let (expr, at) = match &staged {
+                        Some((slot, scratch)) => (self.lowered_expression(slot).map_err(thrown)?, scratch),
+                        None => (prepared.lowered().map_err(thrown)?, scope),
                     };
-                    let expr = self.lowered_expression(slot).map_err(thrown)?;
-                    let span = self.prepared.slot(&line.slot).span.clone();
+                    let span = prepared.span.clone();
                     let evaluated = self.evaluate_with(&expr, at, Some(span), None, Some(functions)).await?;
                     out_of(evaluated, at)
                 }
@@ -1139,12 +1139,13 @@ impl Run<'_> {
     /// A slot evaluated as `evaluateSlot` evaluates it: lowered, its literals
     /// citing the slot's span.
     pub(crate) async fn evaluate_slot(&self, slot: &ast::ExprSlot, scope: &Rc<Scope>) -> Result<Evaluated, Stop> {
-        if let Some((staged, scratch)) = self.staged(slot, scope).await? {
+        let prepared = self.prepared.slot(slot);
+        if let Some((staged, scratch)) = self.staged(slot, &prepared, scope).await? {
             let evaluated = Box::pin(self.evaluate_slot(&staged, &scratch)).await?;
             return Ok(out_of(evaluated, &scratch));
         }
-        let expr = self.lowered_expression(slot).map_err(thrown)?;
-        self.evaluate(&expr, scope, slot).await
+        let expr = prepared.lowered().map_err(thrown)?;
+        self.evaluate(&expr, scope, &prepared).await
     }
 
     pub(crate) fn trail_of(&self, prov: &Prov, scope: &Scope) -> Option<Trail> {

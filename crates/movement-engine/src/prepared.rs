@@ -309,32 +309,36 @@ impl PreparedSlot {
     }
 }
 
-impl Run<'_> {
-    /// `slot`'s tree when a call in it could be staged; `None` when it
-    /// holds no call where a value is read, or does not parse.
-    pub(crate) fn parsed_to_stage(&self, slot: &ExprSlot) -> Option<Rc<MExpr>> {
-        let prepared = self.prepared.slot(slot);
-        let tree = prepared.tree()?;
-        prepared.holds_a_call.get_or_init(|| crate::nested::holds_a_call(&tree)).then_some(tree)
+impl PreparedSlot {
+    /// The tree when a call in it could be staged; `None` when it holds no
+    /// call where a value is read, or does not parse.
+    pub(crate) fn to_stage(&self) -> Option<Rc<MExpr>> {
+        let tree = self.tree()?;
+        self.holds_a_call.get_or_init(|| crate::nested::holds_a_call(&tree)).then_some(tree)
     }
 
-    /// `slot` as an expression (`expressionOfSlot`), parsed and lowered once.
-    pub(crate) fn lowered_expression(&self, slot: &ExprSlot) -> Result<Rc<Expression>, Failure> {
-        let prepared = self.prepared.slot(slot);
-        if let Some(expr) = prepared.lowered.get() {
+    /// The slot as an expression (`expressionOfSlot`), parsed and lowered once.
+    pub(crate) fn lowered(&self) -> Result<Rc<Expression>, Failure> {
+        if let Some(expr) = self.lowered.get() {
             return Ok(Rc::clone(expr));
         }
-        let expr = Rc::new(crate::run::lowered(slot, |tree| movement_parser::lowering::lower_expression(tree, &slot.raw), "expression")?);
-        Ok(Rc::clone(prepared.lowered.get_or_init(|| expr)))
+        let expr = Rc::new(crate::run::lowered(&self.raw, |tree| movement_parser::lowering::lower_expression(tree, &self.raw), "expression")?);
+        Ok(Rc::clone(self.lowered.get_or_init(|| expr)))
     }
 
-    /// `slot` lowered as a condition (`conditionOfSlot`), once.
-    pub(crate) fn prepared_condition(&self, slot: &ExprSlot) -> Result<Rc<MovementCondition>, Failure> {
-        let prepared = self.prepared.slot(slot);
-        if let Some(condition) = prepared.condition.get() {
+    /// The slot lowered as a condition (`conditionOfSlot`), once.
+    pub(crate) fn condition(&self) -> Result<Rc<MovementCondition>, Failure> {
+        if let Some(condition) = self.condition.get() {
             return Ok(Rc::clone(condition));
         }
-        let condition = Rc::new(crate::run::lowered(slot, |tree| movement_parser::lowering::lower_condition(tree, &slot.raw), "condition")?);
-        Ok(Rc::clone(prepared.condition.get_or_init(|| condition)))
+        let condition = Rc::new(crate::run::lowered(&self.raw, |tree| movement_parser::lowering::lower_condition(tree, &self.raw), "condition")?);
+        Ok(Rc::clone(self.condition.get_or_init(|| condition)))
+    }
+}
+
+impl Run<'_> {
+    /// `slot` as an expression, where its caller holds no entry of it.
+    pub(crate) fn lowered_expression(&self, slot: &ExprSlot) -> Result<Rc<Expression>, Failure> {
+        self.prepared.slot(slot).lowered()
     }
 }

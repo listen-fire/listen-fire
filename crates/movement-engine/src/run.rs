@@ -67,7 +67,7 @@ use crate::eval::{Ask, ErrorClass, EvalError, Evaluated, Evaluating, Evaluator, 
 use crate::executor::{Host, HostError};
 use crate::host::{self, Instance, ResolveAdapter, Role};
 use crate::js::{self, Js, JsObject};
-use crate::prepared::{PreparedStatement, Within};
+use crate::prepared::{PreparedSlot, PreparedStatement, Within};
 use crate::program::{self, Checked, DeclaredShape, DeclaringFile};
 use crate::stdlib::Surroundings;
 use crate::recording::{Recorder, Recording, Traced};
@@ -2338,11 +2338,12 @@ impl Run<'_> {
     /// `bind_slot_binding`, adding to `pages` each page a `FIRST`/`LAST`/`ONLY`
     /// walk in it reads: a block's head counts those of its root expression.
     pub(crate) async fn bind_slot_binding_counting(&self, slot: &ExprSlot, scope: &Rc<Scope>, pages: &std::cell::Cell<usize>) -> Result<Binding, Stop> {
+        let prepared = self.prepared.slot(slot);
         // Staged first, as `bindSlotValue` stages before `evaluateSlot`.
-        if let Some((staged, scratch)) = self.staged(slot, scope).await? {
+        if let Some((staged, scratch)) = self.staged(slot, &prepared, scope).await? {
             return Box::pin(self.bind_slot_binding_counting(&staged, &scratch, pages)).await;
         }
-        let expr = self.lowered_expression(slot).map_err(Stop::Thrown)?;
+        let expr = prepared.lowered().map_err(Stop::Thrown)?;
         if let Expression::Property { property_type_id: name, field_only: false } | Expression::AliasRef { name } = &*expr
             && let Some(binding) = scope.resolve(name)
             && self.aliases(&binding)
@@ -2352,7 +2353,7 @@ impl Run<'_> {
         if let Some(selected) = self.selected_record(&expr, slot, scope, pages).await.map_err(Stop::Thrown)? {
             return Ok(selected);
         }
-        let bound = self.bind_evaluated(&expr, slot, scope).await?;
+        let bound = self.bind_evaluated(&expr, &prepared, scope).await?;
         Ok(crate::record::bind_value(bound.value, bound.trail, bound.many))
     }
 
@@ -2381,12 +2382,13 @@ impl Run<'_> {
     async fn bind_slot(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Result<ValueBinding, Stop> {
         // A file-level value holding a call never gets here: the checker
         // refuses it (MOV_FILE_VALUE_RUNS), so nothing stages a nested call.
-        let expr = self.lowered_expression(slot).map_err(Stop::Thrown)?;
-        self.bind_evaluated(&expr, slot, scope).await
+        let prepared = self.prepared.slot(slot);
+        let expr = prepared.lowered().map_err(Stop::Thrown)?;
+        self.bind_evaluated(&expr, &prepared, scope).await
     }
 
-    async fn bind_evaluated(&self, expr: &Expression, slot: &ExprSlot, scope: &Rc<Scope>) -> Result<ValueBinding, Stop> {
-        let evaluated = self.evaluate(expr, scope, slot).await?;
+    async fn bind_evaluated(&self, expr: &Expression, prepared: &PreparedSlot, scope: &Rc<Scope>) -> Result<ValueBinding, Stop> {
+        let evaluated = self.evaluate(expr, scope, prepared).await?;
         // `binding.provenance ?? NO_PROVENANCE`: a bound value always has a trail.
         let trail = match evaluated.prov {
             Prov::Binding(name) => Some(scope.value_of(&name).and_then(|b| b.trail).unwrap_or_default()),
@@ -2442,12 +2444,13 @@ impl Run<'_> {
     /// `evaluateCondition`: the condition's conjuncts, each an expression's
     /// truthiness.
     pub(crate) async fn condition(&self, at: &ConditionAt<'_>, scope: &Rc<Scope>) -> Result<bool, Stop> {
+        let prepared = self.prepared.slot(at.slot);
         // Staged first, as `evaluateCondition` stages it.
-        if let Some(held) = self.staged_condition(at, scope).await? {
+        if let Some(held) = self.staged_condition(at, &prepared, scope).await? {
             return Ok(held);
         }
-        let condition = self.prepared_condition(at.slot).map_err(Stop::Thrown)?;
-        self.parsed_condition(&condition, scope, at).await
+        let condition = prepared.condition().map_err(Stop::Thrown)?;
+        self.parsed_condition(&condition, scope, at, &prepared).await
     }
 
     fn parsed_condition<'s>(
@@ -2455,21 +2458,21 @@ impl Run<'_> {
         condition: &'s MovementCondition,
         scope: &'s Rc<Scope>,
         at: &'s ConditionAt<'s>,
+        prepared: &'s PreparedSlot,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, Stop>> + 's>> {
         Box::pin(async move {
             match condition {
                 MovementCondition::And { conjuncts } => {
                     for conjunct in conjuncts {
-                        if !self.parsed_condition(conjunct, scope, at).await? {
+                        if !self.parsed_condition(conjunct, scope, at, prepared).await? {
                             return Ok(false);
                         }
                     }
                     Ok(true)
                 }
-                MovementCondition::Expr { expr } => Ok(self.evaluate(expr, scope, at.slot).await?.value.truthy()),
+                MovementCondition::Expr { expr } => Ok(self.evaluate(expr, scope, prepared).await?.value.truthy()),
                 MovementCondition::IsTest { subject_raw, type_ } => {
-                    let span = self.prepared.slot(at.slot).span.clone();
-                    let test = crate::is_test::TypeTest { subject_raw, type_, condition: at.path, span: &span };
+                    let test = crate::is_test::TypeTest { subject_raw, type_, condition: at.path, span: &prepared.span };
                     self.is_test(&test, scope).await.map_err(Stop::Thrown)
                 }
             }
@@ -2478,11 +2481,10 @@ impl Run<'_> {
 
     /// One expression, evaluated as one walk: each read it makes of the host
     /// is awaited where it is made, and the walk resumes there.
-    pub(crate) async fn evaluate(&self, expr: &Expression, scope: &Rc<Scope>, slot: &ExprSlot) -> Result<Evaluated, Stop> {
+    pub(crate) async fn evaluate(&self, expr: &Expression, scope: &Rc<Scope>, prepared: &PreparedSlot) -> Result<Evaluated, Stop> {
         // Each literal the evaluation reads is an origin in the program text:
         // the slot's span.
-        let span = self.prepared.slot(slot).span.clone();
-        self.evaluate_in(expr, scope, Some(span), None).await
+        self.evaluate_in(expr, scope, Some(prepared.span.clone()), None).await
     }
 
     /// One walk, its literals' origins at `span`; scoped at `landed` (a
@@ -3411,14 +3413,14 @@ fn entry_of<'m>(movements: &[&'m ast::MovementDeclaration], wanted: Option<&str>
 /// A slot parsed and lowered (`expressionOfSlot` / `conditionOfSlot`); a
 /// refusal is the checker's miss.
 pub(crate) fn lowered<T, E: std::fmt::Debug>(
-    slot: &ExprSlot,
+    raw: &str,
     lower: impl FnOnce(&movement_parser::tree::MExpr) -> Result<T, E>,
     what: &str,
 ) -> Result<T, Failure> {
     let invalid = |message: String| {
         Failure::engine("MOVENG_RUNTIME", format!("invalid {what} (the checker should have caught this): {message}"))
     };
-    let tree = movement_parser::expr::parse_expression(&slot.raw).map_err(|e| invalid(format!("{e:?}")))?;
+    let tree = movement_parser::expr::parse_expression(raw).map_err(|e| invalid(format!("{e:?}")))?;
     lower(&tree).map_err(|e| invalid(format!("{e:?}")))
 }
 

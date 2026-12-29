@@ -34,6 +34,7 @@ use movement_parser::tree::{At, BinaryOp, ListElement, MExpr, MapMember, StringP
 use movement_parser::util::utf16::Utf16;
 
 use crate::bindings::{Binding, Scope};
+use crate::prepared::PreparedSlot;
 use crate::run::{Failure, Run, Stop};
 
 /// The built-ins that are no value: they run as calls (`form.kind !==
@@ -288,6 +289,15 @@ fn register_slots(node: &serde_json::Value, path: &str, over: bool, into: &mut S
     }
 }
 
+/// What is staged: a slot, or a conjunct of one starting `offset` units in,
+/// with its entry.
+#[derive(Clone, Copy)]
+struct Part<'s> {
+    slot: &'s ExprSlot,
+    prepared: &'s PreparedSlot,
+    offset: usize,
+}
+
 /// One slot's staging (`NestedCallStaging`).
 struct Staging<'s> {
     /// The slot as the statement holds it: where the calls' extents are
@@ -339,18 +349,19 @@ impl Run<'_> {
     /// `stageNestedCalls`: the slot with its nested calls run, as the text
     /// that reads the names they were bound to, and the scope those names
     /// are in; `None` when the slot holds none.
-    pub(crate) async fn staged(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Result<Option<(ExprSlot, Rc<Scope>)>, Stop> {
-        self.staged_part(slot, slot, 0, scope).await
+    pub(crate) async fn staged(&self, slot: &ExprSlot, prepared: &PreparedSlot, scope: &Rc<Scope>) -> Result<Option<(ExprSlot, Rc<Scope>)>, Stop> {
+        self.staged_part(slot, &Part { slot, prepared, offset: 0 }, scope).await
     }
 
-    /// `staged` of `slot`, a part of `origin` starting `offset` units in.
-    async fn staged_part(&self, origin: &ExprSlot, slot: &ExprSlot, offset: usize, scope: &Rc<Scope>) -> Result<Option<(ExprSlot, Rc<Scope>)>, Stop> {
-        let Some(tree) = self.parsed_to_stage(slot) else { return Ok(None) };
+    /// `staged` of `part`, a part of `origin`.
+    async fn staged_part(&self, origin: &ExprSlot, part: &Part<'_>, scope: &Rc<Scope>) -> Result<Option<(ExprSlot, Rc<Scope>)>, Stop> {
+        let Part { slot, prepared, offset } = *part;
+        let Some(tree) = prepared.to_stage() else { return Ok(None) };
         let calls = staged_calls(&tree, &|call| self.runs_as_call(call, scope));
         if calls.is_empty() {
             return Ok(None);
         }
-        let staging = Staging { origin, offset, slot, units: self.prepared.slot(slot).units(), scratch: scope.expression_child(), calls, scope, bound: Cell::new(0) };
+        let staging = Staging { origin, offset, slot, units: prepared.units(), scratch: scope.expression_child(), calls, scope, bound: Cell::new(0) };
         let piece = self.stage_tree(&tree, &staging).await?;
         Ok(Some((slot_of_piece(&staging.units, &piece, slot.span), staging.scratch)))
     }
@@ -493,18 +504,19 @@ impl Run<'_> {
     /// `evaluateStagedCondition`: a condition holding nested calls, its
     /// top-level `AND` conjuncts in order, each with its own nested calls
     /// run only once the ones before it held.
-    pub(crate) async fn staged_condition(&self, at: &crate::run::ConditionAt<'_>, scope: &Rc<Scope>) -> Result<Option<bool>, Stop> {
+    pub(crate) async fn staged_condition(&self, at: &crate::run::ConditionAt<'_>, prepared: &PreparedSlot, scope: &Rc<Scope>) -> Result<Option<bool>, Stop> {
         let slot = at.slot;
-        let Some(tree) = self.parsed_to_stage(slot) else { return Ok(None) };
+        let Some(tree) = prepared.to_stage() else { return Ok(None) };
         if staged_calls(&tree, &|call| self.runs_as_call(call, scope)).is_empty() {
             return Ok(None);
         }
-        let units = self.prepared.slot(slot).units();
+        let units = prepared.units();
         for conjunct in conjuncts_of(&tree) {
             let part = slot_of_piece(&units, &Piece::whole(conjunct.at()), slot.span);
+            let part_prepared = self.prepared.slot(&part);
             // A part keeps the condition's path: its `IS` tests are the
             // condition's, stamped there.
-            let held = match self.staged_part(slot, &part, conjunct.at().start, scope).await? {
+            let held = match self.staged_part(slot, &Part { slot: &part, prepared: &part_prepared, offset: conjunct.at().start }, scope).await? {
                 Some((staged, scratch)) => Box::pin(self.condition(&crate::run::ConditionAt { slot: &staged, path: at.path }, &scratch)).await?,
                 None => Box::pin(self.condition(&crate::run::ConditionAt { slot: &part, path: at.path }, scope)).await?,
             };
