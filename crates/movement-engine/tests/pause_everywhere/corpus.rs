@@ -229,6 +229,7 @@ pub fn own_programs() -> Vec<Program> {
     .into_iter()
     .map(|(name, body)| own(name, &body))
     .chain(gap_programs())
+    .chain(boundary_programs())
     .chain(smallest_programs())
     .collect()
 }
@@ -263,6 +264,28 @@ fn gap_programs() -> Vec<Program> {
         ("a call under a minus", "  a = -twice(2) + 1\n  return a\n"),
         ("a call under a not", "  a = !(twice(1) > 5) && twice(2) > 3\n  return a\n"),
         ("a match whose field calls", "  m = match src-[:Deals]-> { unique by (Name), Name: \"n\", Amount: twice(2) }\n  b = twice(1)\n  return b\n"),
+    ]
+    .into_iter()
+    .map(|(name, body)| own(name, body))
+    .collect()
+}
+
+/// One expression holding parts that can never wait beside parts that ask
+/// the host (a record's field, a list member that is a record), in a walk's
+/// block and in a member over walked records, each pausing before a call in
+/// every iteration: the shape an evaluation that skips the wrap for what
+/// cannot wait (crate::eval) splits at. No program above runs one with a
+/// pause beside it.
+fn boundary_programs() -> Vec<Program> {
+    [
+        (
+            "parts that cannot wait beside a host read, in a block",
+            "  found = src-[d:Deals]-> {\n    a = 1 + d.Amount * 2\n    b = \"Deal ${d.Name}: ${a + 1}\"\n    c = d.Amount > 40 && a > 3 ? [a, -a, d.Amount] : [0, d.Stage]\n    pair = [d, a + 1]\n    return twice(a) + c[0] + pair[1] - (b == null ? 1 : 0)\n  }\n  return found\n",
+        ),
+        (
+            "parts that cannot wait beside a host read, in a member",
+            "  return map(src-[d:Deals]->, (d) => {\n    v = [d.Amount + 1, \"${d.Name}!\", 2 * 3 > 5, d.Stage ?? \"none\"]\n    return [twice(1), v, d.Amount > 2 || 1 > 2]\n  })\n",
+        ),
     ]
     .into_iter()
     .map(|(name, body)| own(name, body))
