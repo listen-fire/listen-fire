@@ -45,7 +45,7 @@ pub(crate) struct PreparedSlot {
     condition: OnceCell<Rc<MovementCondition>>,
     /// The names the slot reads, as an `if`'s gate records them; none when
     /// it does not parse.
-    names_read: OnceCell<Option<Rc<[String]>>>,
+    names_read: OnceCell<Option<Rc<[Rc<str>]>>>,
     /// The text as UTF-16 units, the measure of a nested call's extent.
     units: OnceCell<Rc<Utf16>>,
     /// Each call written in the slot that runs as a call, read at its
@@ -162,9 +162,10 @@ impl PreparedSlot {
         self.span_in_order.get_or_init(|| env::js_of_serialized(span)).clone()
     }
 
-    pub(crate) fn names_read(&self) -> Option<Rc<[String]>> {
+    /// Each name shared, so a gate records it without copying it.
+    pub(crate) fn names_read(&self) -> Option<Rc<[Rc<str>]>> {
         self.names_read
-            .get_or_init(|| movement_parser::expr::parse_expression(&self.raw).ok().map(|tree| movement_parser::tree::names_read(&tree).into()))
+            .get_or_init(|| movement_parser::expr::parse_expression(&self.raw).ok().map(|tree| movement_parser::tree::names_read(&tree).into_iter().map(Rc::from).collect()))
             .clone()
     }
 

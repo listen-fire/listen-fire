@@ -231,7 +231,7 @@ impl Decoder<'_> {
     }
 }
 
-fn wire_text(text: &str) -> Json {
+pub(crate) fn wire_text(text: &str) -> Json {
     json!(text)
 }
 
@@ -310,6 +310,11 @@ pub(crate) const TOO_DEEP: &str = "too deep";
 /// than the limit, and copies nothing: it is asked of every value that crosses,
 /// and what it costs should follow the value's depth, not its size.
 pub(crate) fn nests_too_deep(value: &Js) -> bool {
+    nests_deeper_than(value, MAX_WIRE_NESTING)
+}
+
+/// Whether anything sits more than `levels` levels under `value`.
+fn nests_deeper_than(value: &Js, levels: usize) -> bool {
     /// A container, and how many of its members have been looked at.
     struct Open {
         container: Js,
@@ -333,7 +338,7 @@ pub(crate) fn nests_too_deep(value: &Js) -> bool {
             continue;
         };
         *seen += 1;
-        if open.len() > MAX_WIRE_NESTING {
+        if open.len() > levels {
             return true;
         }
         if let Some(container) = member {
@@ -341,6 +346,62 @@ pub(crate) fn nests_too_deep(value: &Js) -> bool {
         }
     }
     false
+}
+
+/// A list as `encode_plain` writes it whole, written member by member: a
+/// member its caller writes onto the wire itself (a trace entry) is never
+/// first built as a value only to be written out again.
+#[derive(Default)]
+pub(crate) struct PlainList {
+    /// One encoder for every member, so the event is numbered across the
+    /// list as one value's walk numbers it.
+    encoder: Encoder<'static>,
+    members: Vec<Json>,
+    too_deep: bool,
+}
+
+impl PlainList {
+    pub(crate) fn with_capacity(members: usize) -> PlainList {
+        PlainList { members: Vec::with_capacity(members), ..PlainList::default() }
+    }
+
+    /// `value`, sitting `depth` levels under the list, as the whole list's
+    /// writing writes it. Its circles are cut as the list's are: nothing above
+    /// it is anything it could hold, since the caller builds that afresh.
+    /// Where it nests past the wire's limit from the list, the list crosses
+    /// as too deep, as the whole list would.
+    pub(crate) fn value(&mut self, value: &Js, depth: usize) -> Json {
+        let cut;
+        let value = if crate::js::holds_itself(value) {
+            cut = crate::js::acyclic(value);
+            &cut
+        } else {
+            value
+        };
+        if depth > MAX_WIRE_NESTING || nests_deeper_than(value, MAX_WIRE_NESTING - depth) {
+            self.too_deep = true;
+            return Json::Null;
+        }
+        self.encoder.tree(value)
+    }
+
+    /// A member written by its caller, at the list's top level.
+    pub(crate) fn push(&mut self, member: Json) {
+        self.members.push(member);
+    }
+
+    pub(crate) fn finish(self) -> Json {
+        if self.too_deep {
+            return json!(["x", TOO_DEEP]);
+        }
+        tagged("l", self.members)
+    }
+}
+
+/// A map written onto the wire from its members, in their order, as the
+/// encoder writes a map none of whose members is `undefined`.
+pub(crate) fn wire_map<K: AsRef<str>>(members: impl IntoIterator<Item = (K, Json)>) -> Json {
+    tagged("o", members.into_iter().map(|(key, value)| Json::Array(vec![wire_text(key.as_ref()), value])).collect())
 }
 
 #[derive(Default)]
@@ -522,6 +583,72 @@ fn json_of_tree(value: &Js) -> Json {
     }
 }
 
+/// The UTF-8 length of `json_of_js(value)`'s JSON text, counted without
+/// building either: a recorded value is measured against the run's budget,
+/// and the trace writes it out only later, once.
+pub fn json_text_len(value: &Js) -> usize {
+    if crate::js::holds_itself(value) {
+        return json_text_len(&crate::js::acyclic(value));
+    }
+    let mut counted = Counted(0);
+    text_len_of_tree(value, &mut counted);
+    counted.0
+}
+
+/// Bytes written, kept nowhere.
+struct Counted(usize);
+
+impl std::io::Write for Counted {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `json_of_tree`, case by case, as serde writes each piece.
+fn text_len_of_tree(value: &Js, counted: &mut Counted) {
+    fn write<T: serde::Serialize + ?Sized>(piece: &T, counted: &mut Counted) {
+        // Neither `Counted` nor serde writing a number or a text can fail.
+        let _ = serde_json::to_writer(&mut *counted, piece);
+    }
+    match value {
+        Js::Undefined | Js::Null => counted.0 += "null".len(),
+        Js::Record(record) => match (record.as_ref(), crate::record::data_object(record)) {
+            (crate::bindings::Binding::Event, _) | (_, None) => counted.0 += "{}".len(),
+            (_, Some(data)) => text_len_of_tree(&data, counted),
+        },
+        Js::File(file) => text_len_of_tree(&crate::file::display(file), counted),
+        Js::Bool(true) => counted.0 += "true".len(),
+        Js::Bool(false) => counted.0 += "false".len(),
+        Js::Number(n) if !n.is_finite() => counted.0 += "null".len(),
+        Js::Number(n) if *n == 0.0 => counted.0 += "0".len(),
+        Js::Number(n) if n.fract() == 0.0 && n.abs() < 9.007_199_254_740_992e15 => write(&(*n as i64), counted),
+        Js::Number(n) => write(n, counted),
+        Js::String(s) => write(s.as_str(), counted),
+        Js::Array(list) => crate::deep::walking(|| {
+            let items = list.items();
+            counted.0 += "[]".len() + items.len().saturating_sub(1);
+            for item in items.iter() {
+                text_len_of_tree(item, counted);
+            }
+        }),
+        Js::Object(object) => crate::deep::walking(|| {
+            let mut members = 0usize;
+            for (key, item) in object.entries().iter().filter(|(_, item)| !matches!(item, Js::Undefined)) {
+                members += 1;
+                write(key.as_str(), counted);
+                counted.0 += ":".len();
+                text_len_of_tree(item, counted);
+            }
+            counted.0 += "{}".len() + members.saturating_sub(1);
+        }),
+    }
+}
+
 /// Plain JSON as a value.
 pub fn js_of_json(json: &Json) -> Js {
     match json {
@@ -602,6 +729,48 @@ impl<'de> serde::de::DeserializeSeed<'de> for InOrder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_value_is_counted_as_long_as_its_json_text() {
+        let event = Js::Record(Rc::new(crate::bindings::Binding::Event));
+        let mut values: Vec<Js> = [
+            json!(null),
+            json!(true),
+            json!(false),
+            json!(0),
+            json!(-0.0),
+            json!(7),
+            json!(-12),
+            json!(1.5),
+            json!(-0.000_001_25),
+            json!(1e21),
+            json!(9_007_199_254_740_993.0),
+            json!(""),
+            json!("plain"),
+            json!("quote \" backslash \\ newline \n tab \t bell \u{7} é 😀"),
+            json!([]),
+            json!([1, [2, [3, {}]], "x"]),
+            json!({}),
+            json!({ "Name": "n", "Amount": 2.25, "Stage": ["a", "b"], "Owner": { "Value": null } }),
+        ]
+        .iter()
+        .map(js_of_json)
+        .collect();
+        values.extend([Js::Undefined, Js::Number(f64::NAN), Js::Number(f64::INFINITY), Js::Number(2f64.powi(60)), event.clone()]);
+        let mut with_undefined = JsObject::new();
+        with_undefined.set("a".into(), Js::Undefined);
+        with_undefined.set("b".into(), Js::array(vec![Js::Undefined, Js::Number(1.0), event]));
+        with_undefined.set("c".into(), Js::Undefined);
+        values.push(Js::object(with_undefined));
+        let looped = Js::array(vec![Js::Number(1.0)]);
+        if let Js::Array(list) = &looped {
+            list.push(looped.clone());
+        }
+        values.push(looped);
+        for value in &values {
+            assert_eq!(json_text_len(value), serde_json::to_string(&json_of_js(value)).unwrap().len(), "{:?}", json_of_js(value));
+        }
+    }
 
     /// Anything at all more than `MAX_WIRE_NESTING` levels under the value is
     /// too deep: a text as much as a list, a map as much as a list.

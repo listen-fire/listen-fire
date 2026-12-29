@@ -2931,10 +2931,10 @@ impl Run<'_> {
 
     /// What a condition read, where its gate records values: each name its
     /// text reads that holds data, in the order first read, with its value.
-    pub(crate) fn condition_reads(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Option<Vec<(String, crate::recording::RecordedValue)>> {
+    pub(crate) fn condition_reads(&self, slot: &ExprSlot, scope: &Rc<Scope>) -> Option<Vec<(Rc<str>, crate::recording::RecordedValue)>> {
         let recorder = self.values_here()?;
         let names = self.prepared.slot(slot).names_read()?;
-        let mut reads: Vec<(String, crate::recording::RecordedValue)> = Vec::new();
+        let mut reads: Vec<(Rc<str>, crate::recording::RecordedValue)> = Vec::new();
         for name in names.iter() {
             if reads.iter().any(|(read, _)| read == name) {
                 continue;

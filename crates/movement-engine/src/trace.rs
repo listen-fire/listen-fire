@@ -28,7 +28,7 @@ pub enum TraceEntry {
     Warning { code: String, message: Option<String> },
     /// One `if` arm's condition, evaluated; (at `values`) each name it read,
     /// with its value.
-    Gate { outcome: bool, reads: Option<Vec<(String, RecordedValue)>> },
+    Gate { outcome: bool, reads: Option<Vec<(Rc<str>, RecordedValue)>> },
     /// A null read of a field a raw-payload position does not carry, with
     /// the first 30 keys it does (absent where the recording option strips
     /// them).
@@ -147,10 +147,10 @@ fn mode_word(mode: FieldWriteMode) -> &'static str {
 }
 
 /// `{param: RecordedValue}`, in the order given.
-pub(crate) fn recorded_by_name(values: &[(String, RecordedValue)]) -> Js {
+pub(crate) fn recorded_by_name<N: AsRef<str>>(values: &[(N, RecordedValue)]) -> Js {
     let mut object = js::JsObject::new();
     for (name, value) in values {
-        object.set(name.clone(), value.to_js());
+        object.set(name.as_ref().to_string(), value.to_js());
     }
     Js::object(object)
 }

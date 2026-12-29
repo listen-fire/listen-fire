@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use movement_parser::ast::Loc;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 
 use crate::address::Address;
@@ -115,6 +116,11 @@ impl Place {
     fn to_js(&self) -> Js {
         env::object_of(vec![("file", Js::str(&*self.file)), ("line", Js::Number(self.line as f64)), ("col", Js::Number(self.col as f64))])
     }
+
+    /// `to_js` as the wire writes it.
+    fn wire(&self) -> Json {
+        env::wire_map([("file", env::wire_text(&self.file)), ("line", json!(self.line as f64)), ("col", json!(self.col as f64))])
+    }
 }
 
 /// A trace entry with the statement it came from, where the recording
@@ -144,6 +150,32 @@ impl Traced {
             object.set("place".into(), place.to_js());
         }
         Js::object(object)
+    }
+
+    /// `to_js` as a `trace.append`'s list writes it, onto `list`. A gate, one
+    /// a member wherever a list op's function holds an `if`, is written
+    /// straight onto the wire; any other entry is built as its object first.
+    pub(crate) fn write_onto(&self, list: &mut env::PlainList) {
+        let TraceEntry::Gate { outcome, reads } = &self.entry else {
+            let member = list.value(&self.to_js(), 1);
+            list.push(member);
+            return;
+        };
+        let mut members = Vec::with_capacity(5);
+        members.push(("kind", env::wire_text("gate")));
+        members.push(("outcome", json!(outcome)));
+        if let Some(reads) = reads {
+            // The entry sits a level under the list, its reads two, each read three.
+            let reads: Vec<(&str, Json)> = reads.iter().map(|(name, read)| (&**name, read.wire(list, 3))).collect();
+            members.push(("reads", env::wire_map(reads)));
+        }
+        if let Some(address) = &self.address {
+            members.push(("address", env::wire_text(address)));
+        }
+        if let Some(place) = &self.place {
+            members.push(("place", place.wire()));
+        }
+        list.push(env::wire_map(members));
     }
 }
 
@@ -284,7 +316,7 @@ impl Recorder {
     /// refusal counts one step left out.
     pub fn admit(&self, values: &[&RecordedValue]) -> bool {
         let Some(recording) = self.values() else { return false };
-        let cost: usize = values.iter().map(|recorded| serde_json::to_string(&env::json_of_js(&recorded.value)).map_or(0, |text| text.len())).sum();
+        let cost: usize = values.iter().map(|recorded| env::json_text_len(&recorded.value)).sum();
         if self.spent.get() + cost > recording.max_value_bytes {
             self.left_out.set(self.left_out.get() + 1);
             return false;
@@ -475,21 +507,45 @@ impl RecordedValue {
     /// `{value, cuts?, unrecorded?}`.
     pub fn to_js(&self) -> Js {
         let mut members = vec![("value", self.value.clone())];
-        if !self.cuts.is_empty() {
-            let cuts = self
-                .cuts
-                .iter()
-                .map(|cut| match cut {
-                    Cut::Text { at, chars } => env::object_of(vec![("at", Js::str(at.clone())), ("chars", Js::Number(*chars as f64))]),
-                    Cut::List { at, items } => env::object_of(vec![("at", Js::str(at.clone())), ("items", Js::Number(*items as f64))]),
-                })
-                .collect();
-            members.push(("cuts", Js::array(cuts)));
+        if let Some(cuts) = self.cuts_js() {
+            members.push(("cuts", cuts));
         }
         if let Some(why) = &self.unrecorded {
             members.push(("unrecorded", Js::str(why.clone())));
         }
         env::object_of(members)
+    }
+
+    fn cuts_js(&self) -> Option<Js> {
+        if self.cuts.is_empty() {
+            return None;
+        }
+        let cuts = self
+            .cuts
+            .iter()
+            .map(|cut| match cut {
+                Cut::Text { at, chars } => env::object_of(vec![("at", Js::str(at.clone())), ("chars", Js::Number(*chars as f64))]),
+                Cut::List { at, items } => env::object_of(vec![("at", Js::str(at.clone())), ("items", Js::Number(*items as f64))]),
+            })
+            .collect();
+        Some(Js::array(cuts))
+    }
+
+    /// `to_js` as the wire writes it `depth` levels under `list`: the value
+    /// itself is written as it stands, never copied into an object first.
+    fn wire(&self, list: &mut env::PlainList, depth: usize) -> Json {
+        let mut members = Vec::with_capacity(3);
+        // A member holding `undefined` is left out, as the encoder leaves it out.
+        if !matches!(self.value, Js::Undefined) {
+            members.push(("value", list.value(&self.value, depth + 1)));
+        }
+        if let Some(cuts) = self.cuts_js() {
+            members.push(("cuts", list.value(&cuts, depth + 1)));
+        }
+        if let Some(why) = &self.unrecorded {
+            members.push(("unrecorded", env::wire_text(why)));
+        }
+        env::wire_map(members)
     }
 }
 

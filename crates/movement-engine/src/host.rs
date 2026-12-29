@@ -501,7 +501,11 @@ pub mod trace {
     pub fn append(segment: &str, entries: &[crate::recording::Traced], closing: bool) -> Request {
         // On the eval wire, so each entry's members keep the TypeScript's
         // order (serde's maps sort them).
-        let entries = crate::env::encode_plain(&crate::js::Js::array(entries.iter().map(crate::recording::Traced::to_js).collect()));
+        let mut list = crate::env::PlainList::with_capacity(entries.len());
+        for traced in entries {
+            traced.write_onto(&mut list);
+        }
+        let entries = list.finish();
         let mut args = json!({ "entries": entries, "wire": true });
         if closing {
             args["closing"] = json!(true);
@@ -718,6 +722,69 @@ pub fn call_answer(answer: Option<Json>) -> Result<(CallAnswer, Option<Json>), S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::js::Js;
+    use crate::recording::{Place, RecordedValue, Recording, Traced};
+    use crate::trace::TraceEntry;
+
+    /// The entries as every entry was written before a gate went straight
+    /// onto the wire: each built as its object, the list written out whole.
+    fn as_objects(entries: &[Traced]) -> Json {
+        crate::env::encode_plain(&Js::array(entries.iter().map(Traced::to_js).collect()))
+    }
+
+    fn gate(reads: Option<Vec<(&str, RecordedValue)>>, placed: bool) -> Traced {
+        let reads = reads.map(|reads| reads.into_iter().map(|(name, read)| (std::rc::Rc::from(name), read)).collect());
+        let place = placed.then(|| Place { file: "sha256:ab".into(), line: 3, col: 7 });
+        Traced { entry: TraceEntry::Gate { outcome: placed, reads }, address: placed.then(|| "s1.b0.s2".to_string()), place }
+    }
+
+    fn nested(levels: usize) -> Js {
+        (0..levels).fold(Js::Number(1.5), |inner, _| Js::array(vec![inner]))
+    }
+
+    #[test]
+    fn a_gate_on_the_wire_is_the_entry_its_object_was() {
+        let short = Recording { max_text_chars: 3, max_list_items: 1, ..Recording::values() };
+        let value = crate::env::js_of_json(&json!({ "Name": "a long name", "Stage": [1, 2, 3], "Amount": -0.0, "Owner": null }));
+        let entries = vec![
+            gate(None, false),
+            gate(None, true),
+            gate(Some(vec![("x", RecordedValue::of(&Js::Number(71.0), &Recording::values()))]), true),
+            gate(
+                Some(vec![
+                    ("deal", RecordedValue::of(&value, &short)),
+                    ("gone", RecordedValue::of(&Js::Undefined, &short)),
+                    ("f", RecordedValue::unrecorded("a function")),
+                ]),
+                true,
+            ),
+            Traced { entry: TraceEntry::Warning { code: "W".into(), message: Some("m".into()) }, address: Some("s0".into()), place: None },
+        ];
+        assert_eq!(trace::append("g1", &entries, false).args["entries"], as_objects(&entries));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_gate_read_too_deep_for_the_wire_keeps_the_list_from_crossing_as_before() {
+        // Comparing and letting go of JSON this deep is serde_json's
+        // recursion, which needs more stack than a test thread has.
+        let checked = std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(|| {
+                // A read's value sits four levels under the list: around the
+                // level past which the list crosses as too deep.
+                for levels in [crate::env::MAX_WIRE_NESTING - 5, crate::env::MAX_WIRE_NESTING - 4, crate::env::MAX_WIRE_NESTING - 3] {
+                    let read = RecordedValue::of(&nested(levels), &Recording::values());
+                    let entries = vec![gate(None, false), gate(Some(vec![("deep", read)]), true)];
+                    let written = trace::append("g1", &entries, false).args["entries"].clone();
+                    assert_eq!(written, as_objects(&entries), "{levels} levels");
+                    assert_eq!(written == json!(["x", "too deep"]), levels > crate::env::MAX_WIRE_NESTING - 4, "{levels} levels");
+                }
+            })
+            .expect("a thread starts")
+            .join();
+        assert!(checked.is_ok());
+    }
 
     #[test]
     fn builders_write_the_shapes_the_host_contract_names() {

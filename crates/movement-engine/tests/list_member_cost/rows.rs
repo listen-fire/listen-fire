@@ -38,7 +38,7 @@ pub const ROWS: &[(Row, Ceiling)] = &[
     (
         row("map with an if", Members::Numbers, "  return count(map(xs, (x) => {\n    if (x > 70) {\n      return 1\n    }\n    return 0\n  }))"),
         // The one trace entry a member is the `if`'s gate.
-        ceiling(71.7, 31_646.0, 6.0, 0.008, 1.0),
+        ceiling(64.7, 31_555.0, 6.0, 0.008, 1.0),
     ),
     (
         row("map, four statements", Members::Numbers, "  return count(map(xs, (x) => {\n    s0 = x\n    s1 = s0 + 1\n    s2 = s1 + 1\n    s3 = s2 + 1\n    return s3\n  }))"),
