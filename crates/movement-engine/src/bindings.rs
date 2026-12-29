@@ -747,6 +747,14 @@ impl Scope {
         self.parent.as_ref().and_then(|p| p.resolve(name))
     }
 
+    /// Whether `resolve` finds a value, found without copying the binding.
+    pub fn resolves_to_value(&self, name: &str) -> bool {
+        if let Some(slot) = self.bindings.borrow().iter().find(|slot| slot.name == name) {
+            return matches!(slot.binding, Binding::Value(_));
+        }
+        self.parent.as_ref().is_some_and(|p| p.resolves_to_value(name))
+    }
+
     /// The name a call written inside an expression runs by. The lowering
     /// keeps such a call's name folded (`movement_parser::lowering::call_id`),
     /// so `scoreOf(d)` arrives as `scoreof`: the name in scope it folds from,
@@ -836,6 +844,10 @@ impl Names for Scope {
 
     fn binding(&self, name: &str) -> Option<Binding> {
         self.resolve(name)
+    }
+
+    fn binds_value(&self, name: &str) -> bool {
+        self.resolves_to_value(name)
     }
 
     fn is_event(&self, name: &str) -> bool {

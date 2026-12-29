@@ -15,11 +15,15 @@
 //! awaited where it is made and the walk resumes there, so an expression is
 //! evaluated once however many reads it makes, in the TypeScript's order.
 //! With no run nothing is awaited, and `eval_pure` runs the walk on the spot.
+//!
+//! A node that may wait runs in the engine's wrap (crate::deep), which a
+//! wait needs. A node that can never wait (`never_waits`) is run where it is
+//! awaited, with no wrap: the same walk, on the stack of what awaits it.
 
-#[cfg(test)]
 use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
+use std::task::{Context, Poll};
 
 use movement_parser::lowering::POSITION_SENTINEL;
 use movement_parser::lowering::expression::{
@@ -137,6 +141,10 @@ pub trait Names {
         }
         self.value(name).map(Binding::Value)
     }
+    /// Whether `name` is bound to a value, as `binding` says.
+    fn binds_value(&self, name: &str) -> bool {
+        matches!(self.binding(name), Some(Binding::Value(_)))
+    }
     fn is_event(&self, name: &str) -> bool;
     /// A name bound to anything but a value, which a presence test reads as
     /// present by the fact of being bound (`presenceCompare`).
@@ -216,6 +224,91 @@ fn json_text(value: &Js) -> String {
 /// An evaluation in progress, or a host answer it awaits.
 pub type Evaluating<'s> = Pin<Box<dyn Future<Output = Eval> + 's>>;
 
+/// How many nodes the evaluator looks through to find that a node can never
+/// wait. A larger node is decided at its parts, so deciding stays a small
+/// share of evaluating, and what runs without the wrap nests no deeper than
+/// this past the stack a wrap last checked (crate::deep).
+const NEVER_WAITS_WITHIN: usize = 32;
+
+/// One node's evaluation, as `eval` began it.
+pub struct Evaluation<'s>(Begun<'s>);
+
+enum Begun<'s> {
+    /// A node that can never wait: walked when first polled, which is when
+    /// the wrap's first poll would have walked it, to its end.
+    Now { evaluator: &'s Evaluator<'s>, expr: &'s Expression },
+    Wrapped(Evaluating<'s>),
+}
+
+impl Future for Evaluation<'_> {
+    type Output = Eval;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Eval> {
+        match &mut self.get_mut().0 {
+            Begun::Wrapped(walk) => walk.as_mut().poll(cx),
+            Begun::Now { evaluator, expr } => {
+                // What is inside was decided with this node.
+                let outside = evaluator.never_waits_inside.replace(true);
+                let polled = std::pin::pin!(evaluator.walk(expr)).poll(cx);
+                evaluator.never_waits_inside.set(outside);
+                match polled {
+                    Poll::Ready(evaluated) => Poll::Ready(evaluated),
+                    Poll::Pending => unreachable!("a node `never_waits` passed waited: it holds a kind whose arm asks"),
+                }
+            }
+        }
+    }
+}
+
+/// Calls `part` on each part of `expr` the evaluator awaits, for a kind
+/// whose own arm (`eval_in_place`) awaits nothing but its parts, and says
+/// whether every part passed; false for any other kind. A name is such a
+/// kind only when it holds a value (`names_hold_values`).
+fn awaits_only_parts(expr: &Expression, part: &mut dyn FnMut(&Expression) -> bool) -> bool {
+    match expr {
+        Expression::Static { .. } | Expression::AliasRef { .. } | Expression::Property { field_only: false, .. } => true,
+        // `WITHIN` reads the host's clock (`compare_values`).
+        Expression::Compare { op: FilterOperator::Within, .. } => false,
+        Expression::Compare { left, right, .. } | Expression::Arithmetic { left, right, .. } | Expression::At { expression: left, index: right } => {
+            part(left) && part(right)
+        }
+        Expression::Not { expression } | Expression::Negate { expression } => part(expression),
+        Expression::Conditional { condition, then, else_ } => part(condition) && part(then) && part(else_),
+        Expression::Logical { operands: parts, .. } | Expression::Concat { parts } => parts.iter().all(|p| part(p)),
+        Expression::List { elements } => elements.iter().all(|element| {
+            part(match element {
+                ListElement::Expression(e) => e,
+                ListElement::Spread(spread) => &spread.expression,
+            })
+        }),
+        Expression::Object { entries } => entries.iter().all(|member| {
+            part(match member {
+                ObjectMember::Entry { value, .. } => value,
+                ObjectMember::Spread(spread) => &spread.expression,
+            })
+        }),
+        _ => false,
+    }
+}
+
+/// Whether `expr` and its parts are kinds that await only their parts, in
+/// no more than `within` nodes.
+fn awaits_only_parts_within(expr: &Expression, within: &mut usize) -> bool {
+    let Some(left) = within.checked_sub(1) else { return false };
+    *within = left;
+    awaits_only_parts(expr, &mut |part| awaits_only_parts_within(part, within))
+}
+
+/// Whether every name `expr` reads holds a value, which the read answers
+/// from the scope (`read_name`, `member`, `presence`): anything else bound
+/// is the run's to read.
+fn names_hold_values(expr: &Expression, names: &dyn Names) -> bool {
+    match expr {
+        Expression::AliasRef { name } | Expression::Property { property_type_id: name, .. } => names.binds_value(name),
+        _ => awaits_only_parts(expr, &mut |part| names_hold_values(part, names)),
+    }
+}
+
 /// What an evaluation inside a run asks of its run. The evaluation awaits
 /// each answer where it asked and resumes there, so the host sees the reads
 /// in evaluation order, one evaluation however many it reads.
@@ -277,6 +370,8 @@ pub struct Evaluator<'a> {
     /// Position-scoped (`MovementExprContext.scope`): a hop's WHERE or ORDER
     /// BY key, whose bare names read the landed record.
     scoped: bool,
+    /// Set while a node `never_waits` passed is walked.
+    never_waits_inside: Cell<bool>,
 }
 
 enum Mode<'a> {
@@ -296,18 +391,18 @@ impl<'a> Evaluator<'a> {
     /// numbered its own origins below it.
     #[cfg(test)]
     pub fn new(env: &'a dyn Names, around: Surroundings<'a>, first_literal: u32) -> Self {
-        Evaluator { env, around, mode: Mode::Pure { next_literal: Cell::new(first_literal) }, scoped: false }
+        Evaluator { env, around, mode: Mode::Pure { next_literal: Cell::new(first_literal) }, scoped: false, never_waits_inside: Cell::new(false) }
     }
 
     /// Inside a run: what the evaluation cannot answer itself, it asks.
     pub fn in_run(env: &'a dyn Names, around: Surroundings<'a>, reader: &'a dyn Reader) -> Self {
-        Evaluator { env, around, mode: Mode::Run(reader), scoped: false }
+        Evaluator { env, around, mode: Mode::Run(reader), scoped: false, never_waits_inside: Cell::new(false) }
     }
 
     /// Inside a run, scoped at a landed record (its reader answers
     /// `Ask::ScopedField`).
     pub fn scoped_in_run(env: &'a dyn Names, around: Surroundings<'a>, reader: &'a dyn Reader) -> Self {
-        Evaluator { env, around, mode: Mode::Run(reader), scoped: true }
+        Evaluator { env, around, mode: Mode::Run(reader), scoped: true, never_waits_inside: Cell::new(false) }
     }
 
     fn reader(&self) -> Option<&'a dyn Reader> {
@@ -347,14 +442,32 @@ impl<'a> Evaluator<'a> {
 
     /// The walk, in the TypeScript's evaluation order: a read the run
     /// answers is awaited where it is made.
-    pub fn eval<'s>(&'s self, expr: &'s Expression) -> Evaluating<'s> {
-        crate::deep::deep(async move {
-            let Some(reader) = self.reader() else { return self.eval_in_place(expr).await };
-            reader.step()?;
-            let evaluated = self.eval_in_place(expr).await?;
-            reader.admit(&evaluated.value)?;
-            Ok(evaluated)
-        })
+    pub fn eval<'s>(&'s self, expr: &'s Expression) -> Evaluation<'s> {
+        if self.never_waits(expr) {
+            return Evaluation(Begun::Now { evaluator: self, expr });
+        }
+        Evaluation(Begun::Wrapped(crate::deep::deep(self.walk(expr))))
+    }
+
+    /// One node: a step against the run's budget, the node, and its value
+    /// against the run's size limits.
+    async fn walk(&self, expr: &Expression) -> Eval {
+        let Some(reader) = self.reader() else { return self.eval_in_place(expr).await };
+        reader.step()?;
+        let evaluated = self.eval_in_place(expr).await?;
+        reader.admit(&evaluated.value)?;
+        Ok(evaluated)
+    }
+
+    /// Whether evaluating `expr` can never wait: each of its nodes a kind
+    /// that awaits only its parts, each name in it holding a value. A hop's
+    /// WHERE is never decided so: its bare names read the landed record.
+    fn never_waits(&self, expr: &Expression) -> bool {
+        if self.never_waits_inside.get() {
+            return true;
+        }
+        let mut within = NEVER_WAITS_WITHIN;
+        !self.scoped && awaits_only_parts_within(expr, &mut within) && names_hold_values(expr, self.env)
     }
 
     async fn eval_in_place(&self, expr: &Expression) -> Eval {
@@ -1259,7 +1372,7 @@ mod tests {
     /// The walk to its end, polled once per answer, as a segment is; how many
     /// times it waited.
     fn drive(evaluator: &Evaluator, expr: &Expression) -> (Eval, usize) {
-        let mut walk = evaluator.eval(expr);
+        let mut walk = std::pin::pin!(evaluator.eval(expr));
         let mut cx = Context::from_waker(Waker::noop());
         let mut waits = 0;
         loop {
