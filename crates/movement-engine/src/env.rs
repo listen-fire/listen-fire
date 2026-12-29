@@ -401,7 +401,17 @@ impl PlainList {
 /// A map written onto the wire from its members, in their order, as the
 /// encoder writes a map none of whose members is `undefined`.
 pub(crate) fn wire_map<K: AsRef<str>>(members: impl IntoIterator<Item = (K, Json)>) -> Json {
-    tagged("o", members.into_iter().map(|(key, value)| Json::Array(vec![wire_text(key.as_ref()), value])).collect())
+    wire_map_of(members.into_iter().map(|(key, value)| wire_member(key.as_ref(), value)).collect())
+}
+
+/// One member of a map on the wire, as `wire_map` writes it.
+pub(crate) fn wire_member(key: &str, value: Json) -> Json {
+    Json::Array(vec![wire_text(key), value])
+}
+
+/// A map on the wire from members its caller wrote with `wire_member`.
+pub(crate) fn wire_map_of(members: Vec<Json>) -> Json {
+    tagged("o", members)
 }
 
 #[derive(Default)]

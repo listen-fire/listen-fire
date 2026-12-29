@@ -505,12 +505,15 @@ pub mod trace {
         for traced in entries {
             traced.write_onto(&mut list);
         }
-        let entries = list.finish();
-        let mut args = json!({ "entries": entries, "wire": true });
+        // Moved into the arguments: `json!` would write the whole list out
+        // again only to free the first.
+        let mut args = serde_json::Map::new();
+        args.insert("entries".into(), list.finish());
+        args.insert("wire".into(), Json::Bool(true));
         if closing {
-            args["closing"] = json!(true);
+            args.insert("closing".into(), Json::Bool(true));
         }
-        Request { family: Family::Trace, method: "append".into(), args: in_segment(segment, args) }
+        Request { family: Family::Trace, method: "append".into(), args: in_segment(segment, Json::Object(args)) }
     }
 }
 

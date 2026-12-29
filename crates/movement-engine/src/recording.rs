@@ -161,21 +161,23 @@ impl Traced {
             list.push(member);
             return;
         };
-        let mut members = Vec::with_capacity(5);
-        members.push(("kind", env::wire_text("gate")));
-        members.push(("outcome", json!(outcome)));
+        // Each member written where it goes: no list of pairs is built only
+        // to be written out again.
+        let mut members = Vec::with_capacity(2 + usize::from(reads.is_some()) + usize::from(self.address.is_some()) + usize::from(self.place.is_some()));
+        members.push(env::wire_member("kind", env::wire_text("gate")));
+        members.push(env::wire_member("outcome", Json::Bool(*outcome)));
         if let Some(reads) = reads {
             // The entry sits a level under the list, its reads two, each read three.
-            let reads: Vec<(&str, Json)> = reads.iter().map(|(name, read)| (&**name, read.wire(list, 3))).collect();
-            members.push(("reads", env::wire_map(reads)));
+            let reads = reads.iter().map(|(name, read)| env::wire_member(name, read.wire(list, 3))).collect();
+            members.push(env::wire_member("reads", env::wire_map_of(reads)));
         }
         if let Some(address) = &self.address {
-            members.push(("address", env::wire_text(address)));
+            members.push(env::wire_member("address", env::wire_text(address)));
         }
         if let Some(place) = &self.place {
-            members.push(("place", place.wire()));
+            members.push(env::wire_member("place", place.wire()));
         }
-        list.push(env::wire_map(members));
+        list.push(env::wire_map_of(members));
     }
 }
 
