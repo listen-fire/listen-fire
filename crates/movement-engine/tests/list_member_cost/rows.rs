@@ -58,4 +58,5 @@ pub const ROWS: &[(Row, Ceiling)] = &[
     (row("walk block", Members::Walked, "  vs = src-[d:Deals]-> { return d.Amount }\n  return count(vs)"), ceiling(158.1, 18_410.0, 2.0, 2.0, 0.0)),
     (row("walk WHERE", Members::Walked, "  return count(src-[d:Deals WHERE d.Amount > 500]->)"), ceiling(152.6, 14_085.0, 1.0, 2.0, 0.0)),
     (row("map over a walk", Members::Walked, "  return count(map(src-[d:Deals]->, (d) => d.Amount))"), ceiling(160.1, 18_201.0, 2.0, 2.0, 0.0)),
+    (row("map calls a function bound to a name", Members::Numbers, "  f = (x: <number>) => x + 1\n  return count(map(xs, (x) => f(x)))"), ceiling(41.1, 14_064.0, 6.0, 0.008, 0.0)),
 ];
