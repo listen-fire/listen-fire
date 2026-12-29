@@ -125,6 +125,8 @@ mod link_ends_tests;
 mod random_place_tests;
 #[cfg(test)]
 mod list_scaling_tests;
+#[cfg(test)]
+mod run_depth_tests;
 
 use serde_json::Value as Json;
 #[cfg(test)]
