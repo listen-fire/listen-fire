@@ -230,8 +230,31 @@ pub fn own_programs() -> Vec<Program> {
     .map(|(name, body)| own(name, &body))
     .chain(gap_programs())
     .chain(boundary_programs())
+    .chain(names_programs())
     .chain(smallest_programs())
     .collect()
+}
+
+/// One program for each shape of how a run finds and declares its names that
+/// no program above pauses inside, each paused at every statement and woken:
+/// the shapes a change to how a member, a call and a name read are set up
+/// must keep. Two `parallel` arms declaring one name are the own `parallel
+/// arms`. A name bound again, a parameter hiding a surrounding name and a
+/// name read after the one arm that declares it are refused by the check
+/// (`MOV_REBOUND_NAME`, `MOV_SHADOWED_NAME`, `MOV_NAME_UNRESOLVED`), so no
+/// program runs them.
+fn names_programs() -> Vec<Program> {
+    let named = [
+        ("a function in a body reads a surrounding name after a wake", "  n = 1\n  f = (x: <number>) => x + n\n  a = twice(1)\n  b = f(a)\n  return [a, b]\n"),
+        ("a member parks before it reads a surrounding name", "  base = 7\n  return map([1, 2, 3], (x) => {\n    y = twice(x)\n    return y + base\n  })\n"),
+        ("a fold reads its carried name after a pause", "  return reduce([1, 2, 3], (c, x) => {\n    d = twice(x)\n    return c + d\n  }, 0)\n"),
+    ];
+    let recursion = "function down(n: <number>): <number> {\n  k = n * 10\n  if (n == 0) {\n    return k\n  }\n  return down(n - 1) + k\n}\n\nfunction Go() {\n  return down(3)\n}\n";
+    named
+        .into_iter()
+        .map(|(name, body)| own(&format!("names: {name}"), body))
+        .chain([whole("names: a function calls itself", recursion)])
+        .collect()
 }
 
 /// One program for each shape the next engine change touches (how the engine
