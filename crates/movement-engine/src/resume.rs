@@ -547,7 +547,7 @@ impl Run<'_> {
     /// `completeSpine`: the leaf, then every level from the inside out,
     /// each run within its own boundary so a re-park deeper records how to
     /// get back.
-    fn complete_spine<'s>(&'s self, spine: &'s [Spine], level: usize, leaf_address: &'s str, leaf: &'s LeafRun) -> Pinned<'s, Completion> {
+    fn complete_spine<'s>(&'s self, spine: &'s [Spine], level: usize, leaf_address: &'s str, leaf: &'s LeafRun) -> crate::deep::Deep<'s, Result<Completion, Stop>> {
         crate::deep::deep(async move {
             let Some(frame) = spine.get(level) else { return self.run_leaf(leaf).await.map(Completion::Done) };
             let inner = self.complete_spine(spine, level + 1, leaf_address, leaf);
@@ -682,7 +682,7 @@ impl Run<'_> {
     /// `finishResumedCall`: the callee's body finished, so the call hands
     /// back what it returned — and the calling statement runs again, its
     /// earlier calls replayed and this one handing back that value.
-    async fn finish_resumed_call(&self, frame: &Spine, inner: Pinned<'_, Completion>) -> Result<Completion, Stop> {
+    async fn finish_resumed_call(&self, frame: &Spine, inner: crate::deep::Deep<'_, Result<Completion, Stop>>) -> Result<Completion, Stop> {
         let Spine::Call { caller, boundary, site, index, next, callee, scope } = frame else { unreachable!("a call level") };
         self.call_stack.borrow_mut().push(callee.clone());
         let completed = match self.within_boundary(boundary.clone(), inner).await {
@@ -713,7 +713,7 @@ impl Run<'_> {
     /// `finishResumedMember`: the member's answer joins its op's frame; the
     /// member that closes it finishes the op (the members never started,
     /// the answer in member order) and hands it back to its statement.
-    async fn finish_resumed_member(&self, frame: &Spine, inner: Pinned<'_, Completion>, leaf_address: &str) -> Result<Completion, Stop> {
+    async fn finish_resumed_member(&self, frame: &Spine, inner: crate::deep::Deep<'_, Result<Completion, Stop>>, leaf_address: &str) -> Result<Completion, Stop> {
         let Spine::Member { caller, boundary, site, index, next, member, run, scope } = frame else { unreachable!("a member level") };
         let spelling = crate::collection::spelling(&run.op);
         let state = self.open_flow(self.fork_writes().branch(*member));
@@ -1380,7 +1380,7 @@ impl Run<'_> {
     }
 
     /// `rehydrateValue`: a value with its records rebuilt where they stand.
-    fn rehydrate_value<'s>(&'s self, descriptor: &'s Js, park: &'s ParkReader) -> Pinned<'s, Js> {
+    fn rehydrate_value<'s>(&'s self, descriptor: &'s Js, park: &'s ParkReader) -> crate::deep::Deep<'s, Result<Js, Stop>> {
         crate::deep::deep(async move {
             Ok(match text(at(descriptor, "kind")) {
                 Some("record") => crate::record::held(self.rehydrate(at(descriptor, "binding").unwrap_or(&Js::Undefined), park).await?),

@@ -60,7 +60,7 @@ impl Run<'_> {
 
     /// `executeCall`: the statement's next call opened, then the callee run.
     /// `path` is the call's AST path (its arguments' stamps are under it).
-    pub(crate) fn call<'s>(&'s self, call: &'s CallStatement, scope: &'s Rc<Scope>, at: &'s Address, path: &'s str) -> Called<'s> {
+    pub(crate) fn call<'s>(&'s self, call: &'s CallStatement, scope: &'s Rc<Scope>, at: &'s Address, path: &'s str) -> crate::deep::Deep<'s, Result<Option<Binding>, Stop>> {
         crate::deep::deep(async move {
             let event = self.begin_call_event().await?;
             if let Some(replayed) = &event.replayed {

@@ -1886,7 +1886,7 @@ impl Run<'_> {
         address: &'s Address,
         path: &'s str,
         from: usize,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Flow, Stop>> + 's>> {
+    ) -> crate::deep::Deep<'s, Result<Flow, Stop>> {
         self.body_from(statements, scope, address, path, from, Vec::new())
     }
 
@@ -1901,7 +1901,7 @@ impl Run<'_> {
         path: &'s str,
         from: usize,
         replay: Vec<(usize, crate::flow::CallRecord)>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Flow, Stop>> + 's>> {
+    ) -> crate::deep::Deep<'s, Result<Flow, Stop>> {
         crate::deep::deep(async move {
             // A node declaration in a body names a shape for the whole body,
             // as the checker hoists it; a resume, which enters past the

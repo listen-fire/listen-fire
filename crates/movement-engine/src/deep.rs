@@ -13,10 +13,13 @@
 //! no frame of its own: a value walked there is held to V8's stack as well as
 //! its own. Running low on the stack it has ends the run instead (`stack_is_low`).
 
+#[cfg(target_arch = "wasm32")]
 use std::future::Future;
+#[cfg(target_arch = "wasm32")]
 use std::pin::Pin;
 
 /// A future the program's calls or its text decide how deeply it nests.
+#[cfg(target_arch = "wasm32")]
 pub(crate) type Deep<'s, T> = Pin<Box<dyn Future<Output = T> + 's>>;
 
 /// What a statement may count on being left of the shadow stack, whatever the
@@ -66,15 +69,13 @@ pub fn with_room<R>(work: impl FnOnce() -> R) -> R {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::with_room;
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{deep, walking};
+pub(crate) use native::{Deep, deep, walking};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use std::future::Future;
     use std::pin::Pin;
     use std::task::{Context, Poll};
-
-    use super::Deep;
 
     /// What a future may count on being left: a poll does synchronous work
     /// that only the program's text bounds, the deepest of it the parser at
@@ -99,23 +100,25 @@ mod native {
         stacker::maybe_grow(RED_ZONE, SEGMENT, work)
     }
 
-    struct OnEnoughStack<F: Future> {
+    /// Polled with room on the stack, and held by value, so the work's own
+    /// box is the one box it costs.
+    pub(crate) struct Deep<'s, T> {
         // Boxed, so this is Unpin, and taken out to be dropped, so what it
         // holds is let go of on the stack this chooses: a run ended early
         // drops every call it has open, one inside the other.
-        future: Option<Pin<Box<F>>>,
+        future: Option<Pin<Box<dyn Future<Output = T> + 's>>>,
     }
 
-    impl<F: Future> Future for OnEnoughStack<F> {
-        type Output = F::Output;
+    impl<T> Future for Deep<'_, T> {
+        type Output = T;
 
-        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
             let future = self.get_mut().future.as_mut().expect("only a drop takes the future, and nothing polls after it");
             with_room(|| future.as_mut().poll(cx))
         }
     }
 
-    impl<F: Future> Drop for OnEnoughStack<F> {
+    impl<T> Drop for Deep<'_, T> {
         fn drop(&mut self) {
             let future = self.future.take();
             walking(|| drop(future));
@@ -123,7 +126,7 @@ mod native {
     }
 
     pub(crate) fn deep<'s, T>(future: impl Future<Output = T> + 's) -> Deep<'s, T> {
-        Box::pin(OnEnoughStack { future: Some(Box::pin(future)) })
+        Deep { future: Some(Box::pin(future)) }
     }
 }
 

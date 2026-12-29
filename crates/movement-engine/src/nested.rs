@@ -311,7 +311,6 @@ pub(crate) fn package_member_callee(callee: &MExpr, scope: &Scope) -> Option<Str
     Some(movement_parser::catalog::packages::member_local(&name.text, &property.text))
 }
 
-type Staged<'s> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Piece, Stop>> + 's>>;
 type Settled<'s> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Binding, Stop>> + 's>>;
 
 impl Run<'_> {
@@ -351,7 +350,7 @@ impl Run<'_> {
     }
 
     /// `stageTree`: `tree` with its nested calls run, in order.
-    fn stage_tree<'s>(&'s self, tree: &'s MExpr, staging: &'s Staging<'s>) -> Staged<'s> {
+    fn stage_tree<'s>(&'s self, tree: &'s MExpr, staging: &'s Staging<'s>) -> crate::deep::Deep<'s, Result<Piece, Stop>> {
         crate::deep::deep(async move {
             if !holds(tree, &staging.calls) {
                 return Ok(Piece::whole(tree.at()));

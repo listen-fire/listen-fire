@@ -237,7 +237,7 @@ enum Begun<'s> {
     /// A node that can never wait: walked when first polled, which is when
     /// the wrap's first poll would have walked it, to its end.
     Now { evaluator: &'s Evaluator<'s>, expr: &'s Expression },
-    Wrapped(Evaluating<'s>),
+    Wrapped(crate::deep::Deep<'s, Eval>),
 }
 
 impl Future for Evaluation<'_> {
@@ -245,7 +245,7 @@ impl Future for Evaluation<'_> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Eval> {
         match &mut self.get_mut().0 {
-            Begun::Wrapped(walk) => walk.as_mut().poll(cx),
+            Begun::Wrapped(walk) => Pin::new(walk).poll(cx),
             Begun::Now { evaluator, expr } => {
                 // What is inside was decided with this node.
                 let outside = evaluator.never_waits_inside.replace(true);
