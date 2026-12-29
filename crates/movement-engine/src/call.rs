@@ -100,8 +100,9 @@ impl Run<'_> {
                 // A closure bound to a name is a function too.
                 Some(Binding::Closure(closure)) => return self.closure_call(call, &closure, scope, at, path, event).await,
                 // One function sort: a plugin's call, its value what the
-                // plugin declared it hands back (`executePluginCall`).
-                Some(Binding::Plugin(_)) => return Ok(Some(self.invoke_plugin(&call.callee, &call.args, scope, at, path).await?)),
+                // plugin declared it hands back (`executePluginCall`). Its
+                // work is boxed: inline, a function's every call would hold it.
+                Some(Binding::Plugin(_)) => return Ok(Some(Box::pin(self.invoke_plugin(&call.callee, &call.args, scope, at, path)).await?)),
                 Some(Binding::Opaque { .. }) => {
                     return Err(Stop::Thrown(Failure::unsupported(
                         &format!("calling the import '{}'", call.callee),

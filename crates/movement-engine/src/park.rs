@@ -1228,9 +1228,11 @@ fn is_closure(code: &CodeAt) -> bool {
 impl Run<'_> {
     /// Before a statement (run.ts `interpretBody`): a paused run's flow
     /// suspends where it can, and a `suspendAt` address suspends it, once.
+    /// A suspension's work is boxed where a flow suspends: this runs before
+    /// every statement and call, and its state is in every body's.
     pub(crate) async fn suspend_before(&self, at: &Address, scope: &Rc<Scope>) -> Result<(), Stop> {
         if self.limit_paused.get() && self.can_suspend() {
-            return Err(self.suspend_flow(at, scope).await?);
+            return Err(Box::pin(self.suspend_flow(at, scope)).await?);
         }
         // Nothing to compare, so no text to spell out at every statement: an
         // address is as long as the calls nested above it.
@@ -1243,14 +1245,14 @@ impl Run<'_> {
             pending.iter().position(|a| *a == address).map(|i| pending.remove(i))
         };
         if pending.is_some() {
-            return Err(if self.can_suspend() { self.suspend_flow(at, scope).await? } else { nowhere_to_park(&address) });
+            return Err(if self.can_suspend() { Box::pin(self.suspend_flow(at, scope)).await? } else { nowhere_to_park(&address) });
         }
         Ok(())
     }
 
     /// A `suspendAt` address before a statement's k-th call (`… .c k`):
     /// the flow suspends there, once, its statement's finished calls
-    /// journalled.
+    /// journalled. Its suspension is boxed, as `suspend_before`'s is.
     pub(crate) async fn suspend_before_call(&self, call_address: &Address, site: &Rc<crate::flow::Site>) -> Result<(), Stop> {
         if self.pending_suspensions.borrow().is_empty() {
             return Ok(());
@@ -1262,7 +1264,7 @@ impl Run<'_> {
         };
         if pending.is_some() {
             return Err(if self.serves("park.sink.commitSuspension") && self.in_expression_call.get() == 0 {
-                self.suspend_flow(&site.address, &site.scope).await?
+                Box::pin(self.suspend_flow(&site.address, &site.scope)).await?
             } else {
                 nowhere_to_park(&site.address.encode())
             });

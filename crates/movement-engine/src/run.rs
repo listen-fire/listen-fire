@@ -1981,11 +1981,15 @@ impl Run<'_> {
         self.suspend_before(at, scope).await?;
         self.meter.step(&self.input.limits).map_err(|limit| Stop::Thrown(Failure::Limit(limit)))?;
         match self.statement(statement, scope, at, prepared).await {
-            Err(Stop::Thrown(Failure::CapExceeded(cap))) => Err(self.suspend_at_limit(cap, at, scope).await),
+            Err(Stop::Thrown(Failure::CapExceeded(cap))) => Err(Box::pin(self.suspend_at_limit(cap, at, scope)).await),
             other => other,
         }
     }
 
+    /// An arm whose work is large (a write, a walk, a wait on the host) has
+    /// it boxed where it is taken: held inline, the largest arm would size
+    /// every statement's work, and every body's box with it, so each member
+    /// of a `map` would copy a write's state it never makes.
     async fn statement(&self, statement: &Statement, scope: &Rc<Scope>, at: &Address, prepared: &PreparedStatement) -> Result<Flow, Stop> {
         let path: &str = &prepared.path;
         match statement {
@@ -2000,44 +2004,44 @@ impl Run<'_> {
                 }
                 self.assigned(assign, scope);
                 if let Some(bound) = entry.as_ref().and(scope.resolve(&assign.name)) {
-                    self.enter(entry, &[bound]).await?;
+                    Box::pin(self.enter(entry, &[bound])).await?;
                 }
                 Ok(Flow::FellThrough)
             }
             Statement::Write(statement) => {
                 let write_path = format!("{path}/write");
-                match self.write_handled(&statement.write, None, scope, &write_path).await? {
+                match Box::pin(self.write_handled(&statement.write, None, scope, &write_path)).await? {
                     WriteEnd::Wrote => Ok(Flow::FellThrough),
-                    WriteEnd::Refused(refusal, handler) => self.refusal_handler(handler, &refusal, scope, at, &format!("{write_path}/refused/body")).await,
+                    WriteEnd::Refused(refusal, handler) => Box::pin(self.refusal_handler(handler, &refusal, scope, at, &format!("{write_path}/refused/body"))).await,
                 }
             }
             Statement::Match(statement) => {
-                self.match_record(&statement.r#match, None, scope, crate::verbs::OnMiss::Absent).await?;
+                Box::pin(self.match_record(&statement.r#match, None, scope, crate::verbs::OnMiss::Absent)).await?;
                 Ok(Flow::FellThrough)
             }
             Statement::Link(statement) => {
-                self.link(&statement.link, None, scope).await?;
+                Box::pin(self.link(&statement.link, None, scope)).await?;
                 Ok(Flow::FellThrough)
             }
             Statement::Unlink(statement) => {
-                self.unlink(statement, scope).await?;
+                Box::pin(self.unlink(statement, scope)).await?;
                 Ok(Flow::FellThrough)
             }
             Statement::Delete(statement) => {
-                self.delete(&statement.name, scope).await?;
+                Box::pin(self.delete(&statement.name, scope)).await?;
                 Ok(Flow::FellThrough)
             }
             Statement::Refresh(statement) => {
-                self.refresh(&statement.name, scope).await?;
+                Box::pin(self.refresh(&statement.name, scope)).await?;
                 Ok(Flow::FellThrough)
             }
             Statement::Await(statement) => {
-                self.awaiting(&statement.r#await.source, None, scope, at, &format!("{path}/await/source")).await?;
+                Box::pin(self.awaiting(&statement.r#await.source, None, scope, at, &format!("{path}/await/source"))).await?;
                 Ok(Flow::FellThrough)
             }
             // Bare, the checker refuses it; still run, as the TypeScript runs it.
             Statement::Combinator(statement) => {
-                self.combinator(&statement.combinator, None, scope, at, &format!("{path}/combinator")).await?;
+                Box::pin(self.combinator(&statement.combinator, None, scope, at, &format!("{path}/combinator"))).await?;
                 Ok(Flow::FellThrough)
             }
             // `return <value>`: the same right-hand side, bound into a slot
@@ -2060,7 +2064,7 @@ impl Run<'_> {
                 self.assign(RETURN_SLOT, &ret.value, scope, at, path).await?;
                 Ok(Flow::Returned)
             }
-            Statement::Block(statement) => self.block(&statement.block, None, scope, at, path).await,
+            Statement::Block(statement) => Box::pin(self.block(&statement.block, None, scope, at, path)).await,
             // `ERROR(message)`: the run fails with the author's words.
             Statement::Error(statement) => {
                 let message = self.evaluate_slot(&statement.message, scope).await?.value;
@@ -2068,13 +2072,14 @@ impl Run<'_> {
             }
             // A collection op run for its function's effects.
             Statement::Collection(statement) => {
-                self.collection(&statement.collection, None, scope, at, crate::collection::OpOrigin::Written(format!("{path}/collection"))).await?;
+                Box::pin(self.collection(&statement.collection, None, scope, at, crate::collection::OpOrigin::Written(format!("{path}/collection")))).await?;
                 Ok(Flow::FellThrough)
             }
             Statement::Call(call) if let Some(reading) = self.call_reading(call, scope)? => {
                 match reading {
                     crate::collection::Reading::Collection(op) => {
-                        self.collection(&op, None, scope, at, crate::collection::OpOrigin::Call { call: call.clone(), path: path.to_string() }).await?;
+                        let origin = crate::collection::OpOrigin::Call { call: call.clone(), path: path.to_string() };
+                        Box::pin(self.collection(&op, None, scope, at, origin)).await?;
                     }
                     crate::collection::Reading::Members(_) => {
                         return Err(Stop::Thrown(Failure::engine(
@@ -2087,7 +2092,7 @@ impl Run<'_> {
             }
             // A plugin called for what it does: its value goes nowhere.
             Statement::Call(call) if self.calls_plugin(&call.callee, scope) => {
-                self.plugin_call(&call.callee, &call.args, scope, at, path).await?;
+                Box::pin(self.plugin_call(&call.callee, &call.args, scope, at, path)).await?;
                 Ok(Flow::FellThrough)
             }
             Statement::Call(call) => {
@@ -2095,7 +2100,7 @@ impl Run<'_> {
                 Ok(Flow::FellThrough)
             }
             Statement::Fire(fire) => {
-                self.fire(fire, scope, at, path).await?;
+                Box::pin(self.fire(fire, scope, at, path)).await?;
                 Ok(Flow::FellThrough)
             }
             Statement::If(statement) => {
@@ -2136,7 +2141,8 @@ impl Run<'_> {
 
     /// `declareAssign`: `name = <right-hand side>`, `return` binding into
     /// the slot the grammar cannot spell. `path` is the statement's.
-    /// `Returned` only where a write's refusal handler returned.
+    /// `Returned` only where a write's refusal handler returned. A large
+    /// arm's work is boxed where it is taken, as `statement` boxes its own.
     pub(crate) async fn assign(&self, name: &str, value: &RValue, scope: &Rc<Scope>, at: &Address, path: &str) -> Result<Flow, Stop> {
         match value {
             RValue::Write { write } => {
@@ -2144,16 +2150,16 @@ impl Run<'_> {
                 // write causes is logged after the mark.
                 let write_path = format!("{path}/value/write");
                 let entry = self.entry_at(&write_path).await?;
-                match self.write_handled(write, Some(name), scope, &write_path).await? {
+                match Box::pin(self.write_handled(write, Some(name), scope, &write_path)).await? {
                     WriteEnd::Wrote => {
                         if let Some(bound) = entry.as_ref().and(scope.resolve(name)) {
-                            self.enter(entry, &[bound]).await?;
+                            Box::pin(self.enter(entry, &[bound])).await?;
                         }
                     }
                     // No record entered: the name holds absent once the
                     // handler finishes.
                     WriteEnd::Refused(refusal, handler) => {
-                        if let Flow::Returned = self.refusal_handler(handler, &refusal, scope, at, &format!("{write_path}/refused/body")).await? {
+                        if let Flow::Returned = Box::pin(self.refusal_handler(handler, &refusal, scope, at, &format!("{write_path}/refused/body"))).await? {
                             return Ok(Flow::Returned);
                         }
                         Run::bind_refused(name, scope);
@@ -2161,11 +2167,11 @@ impl Run<'_> {
                 }
             }
             RValue::Match { r#match } => {
-                self.match_record(r#match, Some(name), scope, crate::verbs::OnMiss::Absent).await?;
+                Box::pin(self.match_record(r#match, Some(name), scope, crate::verbs::OnMiss::Absent)).await?;
             }
-            RValue::Link { link } => self.link(link, Some(name), scope).await?,
+            RValue::Link { link } => Box::pin(self.link(link, Some(name), scope)).await?,
             RValue::Block { block } => {
-                self.block(block, Some(name), scope, at, &format!("{path}/value")).await?;
+                Box::pin(self.block(block, Some(name), scope, at, &format!("{path}/value"))).await?;
             }
             RValue::Node { node } => {
                 let built = self.synthesise_node(node, scope, &format!("{path}/value/node")).await?;
@@ -2180,7 +2186,7 @@ impl Run<'_> {
                 let extracted = match &event.replayed {
                     Some(replayed) => replayed.value.clone(),
                     None => {
-                        let value = self.extract_call(extract_call, scope).await?;
+                        let value = Box::pin(self.extract_call(extract_call, scope)).await?;
                         self.finish_call(&event, Some(&value));
                         Some(value)
                     }
@@ -2188,12 +2194,13 @@ impl Run<'_> {
                 scope.declare(name, self.call_value("extract", extracted)?);
             }
             RValue::Collection { collection } => {
-                self.collection(collection, Some(name), scope, at, crate::collection::OpOrigin::Written(format!("{path}/value/collection"))).await?;
+                Box::pin(self.collection(collection, Some(name), scope, at, crate::collection::OpOrigin::Written(format!("{path}/value/collection")))).await?;
             }
             RValue::Members { members } => self.members(members, Some(name), scope)?,
             RValue::Call { call } if let Some(reading) = self.call_reading(call, scope)? => match reading {
                 crate::collection::Reading::Collection(op) => {
-                    self.collection(&op, Some(name), scope, at, crate::collection::OpOrigin::Call { call: call.clone(), path: format!("{path}/value/call") }).await?;
+                    let origin = crate::collection::OpOrigin::Call { call: call.clone(), path: format!("{path}/value/call") };
+                    Box::pin(self.collection(&op, Some(name), scope, at, origin)).await?;
                 }
                 crate::collection::Reading::Members(members) => self.members(&members, Some(name), scope)?,
             },
@@ -2201,11 +2208,11 @@ impl Run<'_> {
             // (`constructionAsCall`).
             RValue::Construct { construct } if self.calls_plugin(&construct.callee, scope) => {
                 let args: Vec<ast::CallArg> = construct.args.iter().map(|a| ast::CallArg::Expr { name: Some(a.name.clone()), expr: a.value.clone() }).collect();
-                let bound = self.plugin_call(&construct.callee, &args, scope, at, &format!("{path}/value/construct")).await?;
+                let bound = Box::pin(self.plugin_call(&construct.callee, &args, scope, at, &format!("{path}/value/construct"))).await?;
                 scope.declare(name, bound);
             }
             RValue::Call { call } if self.calls_plugin(&call.callee, scope) => {
-                let bound = self.plugin_call(&call.callee, &call.args, scope, at, &format!("{path}/value/call")).await?;
+                let bound = Box::pin(self.plugin_call(&call.callee, &call.args, scope, at, &format!("{path}/value/call"))).await?;
                 scope.declare(name, bound);
             }
             // A function's name in a construction's spelling is a call too.
@@ -2229,8 +2236,8 @@ impl Run<'_> {
                 scope.declare(name, Binding::Instance(Rc::new(instance)));
             }
             RValue::Lazy { .. } => return Err(lazy_retired()),
-            RValue::Await { r#await } => self.awaiting(&r#await.source, Some(name), scope, at, &format!("{path}/value/await/source")).await?,
-            RValue::Combinator { combinator } => self.combinator(combinator, Some(name), scope, at, &format!("{path}/value/combinator")).await?,
+            RValue::Await { r#await } => Box::pin(self.awaiting(&r#await.source, Some(name), scope, at, &format!("{path}/value/await/source"))).await?,
+            RValue::Combinator { combinator } => Box::pin(self.combinator(combinator, Some(name), scope, at, &format!("{path}/value/combinator"))).await?,
             RValue::Closure { closure } => {
                 let bound = self.closure_binding(closure, Some(name), scope, &format!("{path}/value/closure"));
                 scope.declare(name, bound);
@@ -2415,7 +2422,8 @@ impl Run<'_> {
         if !graph {
             return Ok(None);
         }
-        let landings = self.selection_landings(root, steps, scope, slot, pages).await?;
+        // Boxed: every slot bound passes through here, and few walk.
+        let landings = Box::pin(self.selection_landings(root, steps, scope, slot, pages)).await?;
         if *pick == AggregationFunction::Only && landings.len() > 1 {
             return Err(Failure::engine(
                 "MOVENG_RUNTIME",

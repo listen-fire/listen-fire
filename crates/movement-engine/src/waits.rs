@@ -204,13 +204,14 @@ impl Run<'_> {
     }
 
     /// A function's or a closure's parameters, bound in `scope`, entered
-    /// where `parameter_entries` took their mark.
+    /// where `parameter_entries` took their mark. An entry's work is boxed
+    /// where a parameter opens waits: every member and call passes here.
     pub(crate) async fn enter_parameters(&self, entries: ParamEntries, params: &[MovementParam], scope: &Rc<Scope>) -> Result<(), Stop> {
         for (param, entry) in params.iter().zip(entries.0) {
             if entry.is_some()
                 && let Some(bound) = scope.resolve_own(&param.name)
             {
-                self.enter(entry, &[bound]).await?;
+                Box::pin(self.enter(entry, &[bound])).await?;
             }
         }
         Ok(())
