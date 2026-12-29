@@ -27,8 +27,17 @@ pub(crate) type Deep<'s, T> = Pin<Box<dyn Future<Output = T> + 's>>;
 /// statement's own expressions, which the parser bounds, the parser itself at
 /// its depth limit among them (`scripts/build-movement-wasm.sh`, which adds this
 /// to the stack so a run that fitted before still does).
+///
+/// The figure is measured, not derived: the engine's calls also run on V8's
+/// own stack, which the engine cannot see, so the check must fire before V8's
+/// runs out or the run ends with no chain and the instance goes with it. On
+/// Node 24's default stack a plain recursion (`return 1 + down(n - 1)`) runs
+/// V8's out at about 248 calls in the speed build; this margin ends it at 245,
+/// where 0.18.4 ended it, and 242 still finishes. The size build's calls take
+/// less of V8's stack, and the same margin ends it at 238. A change to what a
+/// call leaves on either stack moves both depths (`wasm_call_depth` pins them).
 #[cfg(target_arch = "wasm32")]
-const STACK_MARGIN: usize = 1024 * 1024;
+const STACK_MARGIN: usize = 1248 * 1024;
 
 /// Whether what is left of the stack is under the margin. The shadow stack
 /// comes first in linear memory (`--stack-first`) and grows down towards zero,

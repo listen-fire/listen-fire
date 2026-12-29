@@ -57,9 +57,10 @@ cd "$ROOT_DIR"
 # overwriting static data, and is 3.25 MiB: at the parser's depth limit
 # (MAX_DEPTH in crates/movement-parser/src/lexer.rs) the deepest texts need
 # between 512 and 768 KiB of it (measured 2026-10-06). The engine ends a run
-# with its coded error when less than 1 MiB is left (crates/movement-engine/src/deep.rs),
-# and that megabyte is on top of the 2 MiB this stack was before, so a run that
-# fitted in those still does. The extra quarter megabyte is what two frames that
+# with its coded error when less than its margin (1248 KiB) is left
+# (crates/movement-engine/src/deep.rs, which says how that figure is measured),
+# and the 2 MiB this stack was before still lie above it, so a run that fitted
+# in those still does. The extra quarter megabyte is what two frames that
 # grew in 0.17 took from the calls a run could nest (wasm_call_depth pins it).
 SYSROOT="$(rustc --print sysroot)"
 RUSTC_COMMIT="$(rustc -vV | sed -n 's/^commit-hash: //p')"
