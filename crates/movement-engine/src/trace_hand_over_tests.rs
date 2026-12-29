@@ -4,6 +4,7 @@
 //! each statement when the host asks for it.
 
 use serde_json::{Value as Json, json};
+use sha2::Digest;
 
 use crate::executor::{PendingRequest, Step};
 use crate::js::Js;
@@ -216,4 +217,66 @@ fn a_park_hands_over_what_was_held() {
     input["traceHandOver"] = json!("eachStatement");
     let (_, _, each_trace) = drive(&input);
     assert_eq!(trace, each_trace);
+}
+
+/// Each `trace.append`'s entries exactly as they cross the wire (the file's
+/// hash written `FILE`), a run of `input` that asks nothing else.
+fn wire_lists(input: &Json) -> Vec<String> {
+    let file = crate::recording::file_hash(input["source"].as_str().unwrap());
+    let mut segment = crate::begin(&input.to_string()).unwrap();
+    let mut step = segment.start().unwrap();
+    let mut outstanding = std::collections::VecDeque::new();
+    let mut lists = Vec::new();
+    loop {
+        match step {
+            Step::Done(done) => {
+                assert!(done.pointer("/result").is_some(), "{done}");
+                return lists;
+            }
+            Step::Pending(pending) => {
+                outstanding.extend(pending);
+                let request: PendingRequest = outstanding.pop_front().expect("a request to answer");
+                let answer = match (request.family, request.method.as_str()) {
+                    ("trace", "append") => {
+                        lists.push(request.args["entries"].to_string().replace(&file, "FILE"));
+                        json!({})
+                    }
+                    ("check", "program") => json!({ "value": { "diagnostics": [], "stamps": [] } }),
+                    other => panic!("unexpected {other:?}"),
+                };
+                step = segment.answer(request.id, crate::read_answer(&answer.to_string()).unwrap()).unwrap();
+            }
+        }
+    }
+}
+
+/// An `if`'s entries, and the statements' around them, cross the wire as
+/// these very bytes at each recording level, under either hand-over.
+#[test]
+fn an_if_crosses_the_wire_as_the_same_bytes_at_each_level() {
+    let body = "  x = 3\n  y = \"a\"\n  if x > 2 && y == \"a\" {\n    a = 1\n  } else if x > 5 {\n    a = 2\n  }\n  if x > 5 {\n    a = 3\n  }\n";
+    let handed = |level: Option<&str>, hand_over: &str| {
+        let mut input = pure_input(body);
+        input["traceHandOver"] = json!(hand_over);
+        if let Some(level) = level {
+            input["recording"] = json!({ "level": level });
+        }
+        wire_lists(&input)
+    };
+    let gate = |outcome: bool| format!(r#"["o",[["kind","gate"],["outcome",{outcome}]]]"#);
+    assert_eq!(handed(None, "held"), [format!(r#"["l",[{},{}]]"#, gate(true), gate(false))]);
+    assert_eq!(handed(None, "eachStatement"), [format!(r#"["l",[{}]]"#, gate(true)), format!(r#"["l",[{}]]"#, gate(false))]);
+    // The recorded lists are long: each is pinned by how many lists it
+    // crossed in and the SHA-256 of their bytes, one list a line.
+    let pinned = [
+        (Some("places"), "held", 1, "7d84f902ba44e56052cb82fc813343a3ec9631448fafe8b19a9da57e269eef56"),
+        (Some("places"), "eachStatement", 2, "8bc273c37cf05d7a5898e042e5dbd10d9d54673b555e8214de8660dbf6703cd5"),
+        (Some("values"), "held", 1, "7f129bf177114831267dbc5d07418555f6f7d411e0a2552c422debfd28e1f602"),
+        (Some("values"), "eachStatement", 2, "bc740ae335f5ae895bfdcdefd5359e19f6d28e46fe4c44fc356389c47e38d36d"),
+    ];
+    for (level, hand_over, lists, digest) in pinned {
+        let handed = handed(level, hand_over);
+        let hex: String = sha2::Sha256::digest(handed.join("\n").as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!((handed.len(), hex.as_str()), (lists, digest), "{level:?} {hand_over}: {handed:?}");
+    }
 }
