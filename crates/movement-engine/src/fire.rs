@@ -59,8 +59,8 @@ impl Run<'_> {
             )));
         }
         let (declaration, _) = self.declaration(&target)?;
-        let evaluated = self.argument_bindings(call, &declaration, &target.file, scope, at, &format!("{path}/call")).await?;
-        let mut arguments = crate::call::in_declared_order(&declaration, &evaluated)?;
+        let evaluated = self.argument_bindings(call, declaration, &target.file, scope, at, &format!("{path}/call")).await?;
+        let mut arguments = crate::call::in_declared_order(declaration, &evaluated)?;
         // An optional last parameter nothing was given for stays unsent: the
         // started run binds it absent as this call does.
         if declaration.params.last().is_some_and(|last| last.optional && !evaluated.iter().any(|(name, _)| *name == last.name)) {

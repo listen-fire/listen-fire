@@ -44,18 +44,18 @@ pub const ROWS: &[(Row, Ceiling)] = &[
         row("map, four statements", Members::Numbers, "  return count(map(xs, (x) => {\n    s0 = x\n    s1 = s0 + 1\n    s2 = s1 + 1\n    s3 = s2 + 1\n    return s3\n  }))"),
         ceiling(94.2, 30_340.0, 16.0, 0.02, 0.0),
     ),
-    (Row { functions: INC, ..row("map calls a function", Members::Numbers, "  return count(map(xs, (x) => inc(x)))") }, ceiling(82.1, 49_974.0, 6.0, 0.008, 0.0)),
+    (Row { functions: INC, ..row("map calls a function", Members::Numbers, "  return count(map(xs, (x) => inc(x)))") }, ceiling(75.1, 48_521.0, 6.0, 0.008, 0.0)),
     (
         Row { functions: INC2, ..row("map calls a function calling a function", Members::Numbers, "  return count(map(xs, (x) => inc2(x)))") },
         // The call inside `inc(x) + 1` is still staged as text a member: its
         // value bound to a name, the rest of the slot read as that name.
-        ceiling(185.1, 114_795.0, 12.0, 0.012, 0.0),
+        ceiling(171.1, 111_883.0, 12.0, 0.012, 0.0),
     ),
     (row("map builds a text", Members::Numbers, "  return count(map(xs, (x) => \"Deal number ${x} of the long pipeline xx\"))"), ceiling(50.2, 20_007.0, 5.0, 0.004, 0.0)),
     // Half the members pass the filter, so a member here is one filtered and half a mapped.
     (row("filter then map", Members::Numbers, "  return count(map(filter(xs, (x) => x % 2 == 0), (x) => x * 2))"), ceiling(57.1, 29_852.0, 8.0, 0.006, 0.0)),
     // A walk asks the module for each record's field, and the cancel gate before each ask.
-    (row("walk block", Members::Walked, "  vs = src-[d:Deals]-> { return d.Amount }\n  return count(vs)"), ceiling(164.1, 29_337.0, 2.0, 2.0, 0.0)),
-    (row("walk WHERE", Members::Walked, "  return count(src-[d:Deals WHERE d.Amount > 500]->)"), ceiling(153.6, 14_901.0, 1.0, 2.0, 0.0)),
-    (row("map over a walk", Members::Walked, "  return count(map(src-[d:Deals]->, (d) => d.Amount))"), ceiling(173.1, 30_474.0, 2.0, 2.0, 0.0)),
+    (row("walk block", Members::Walked, "  vs = src-[d:Deals]-> { return d.Amount }\n  return count(vs)"), ceiling(164.1, 29_033.0, 2.0, 2.0, 0.0)),
+    (row("walk WHERE", Members::Walked, "  return count(src-[d:Deals WHERE d.Amount > 500]->)"), ceiling(153.6, 14_597.0, 1.0, 2.0, 0.0)),
+    (row("map over a walk", Members::Walked, "  return count(map(src-[d:Deals]->, (d) => d.Amount))"), ceiling(173.1, 30_170.0, 2.0, 2.0, 0.0)),
 ];

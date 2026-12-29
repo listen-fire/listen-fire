@@ -182,7 +182,7 @@ impl Run<'_> {
         let file = self
             .scope_of_file(&declared.file)
             .ok_or_else(|| Failure::engine("MOVENG_RUNTIME", "no file scope for a movement read as a value".into()))?;
-        let ast = movement_parser::ast::ClosureExpression { params: declaration.params, return_type: None, body: declaration.body, span: declaration.span };
+        let ast = movement_parser::ast::ClosureExpression { params: declaration.params.clone(), return_type: None, body: declaration.body.clone(), span: declaration.span };
         let path = body_path.strip_suffix("/body").unwrap_or(&body_path).to_string();
         Ok(Binding::Closure(Rc::new(crate::bindings::Closure {
             code: crate::flow::Code { ast: Rc::new(ast), path },

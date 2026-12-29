@@ -255,7 +255,7 @@ impl Run<'_> {
                         Some(Binding::Movement(declared)) => {
                             let (declaration, body_path) = self.declaration(&declared)?;
                             let file = self.scope_of_file(&declared.file).ok_or_else(|| runtime("no file scope for a movement call".into()))?;
-                            (file, Rc::new(declaration.body), body_path)
+                            (file, Rc::new(declaration.body.clone()), body_path)
                         }
                         Some(Binding::Closure(closure)) => (closure.call_root(), Rc::new(closure.code.ast.body.clone()), format!("{}/body", closure.code.path)),
                         _ => return Err(malformed(&format!("'{callee}' is no longer a function in the calling scope"))),
@@ -457,7 +457,7 @@ impl Run<'_> {
                 CombinatorArms::Literal { arms, .. } | CombinatorArms::Arguments { arms, .. } => match arms.get(index) {
                     Some(movement_parser::ast::ArmExpression::Closure { closure, .. }) => Some((closure.body.clone(), format!("{combinator_path}/arms/arms/{index}/closure/body"))),
                     Some(movement_parser::ast::ArmExpression::Ref { name, span }) => match scope.resolve(name) {
-                        Some(Binding::Movement(declared)) => self.declaration(&declared).ok().map(|(d, path)| (d.body, path)),
+                        Some(Binding::Movement(declared)) => self.declaration(&declared).ok().map(|(d, path)| (d.body.clone(), path)),
                         Some(Binding::Closure(closure)) => Some((closure.code.ast.body.clone(), format!("{}/body", closure.code.path))),
                         Some(Binding::Plugin(registered)) => Some((self.plugin_as_closure(name, &registered, *span).closure.body, format!("{combinator_path}/arms/arms/{index}/closure/body"))),
                         _ => None,

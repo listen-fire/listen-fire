@@ -375,7 +375,7 @@ impl Run<'_> {
                     // A movement runs against the file scope it was declared
                     // in, not the one that named it here.
                     let file = self.scope_of_file(&declared.file).map(|file| file.capture());
-                    Ok(Arm { body: Rc::new(declaration.body), path, captured: file, name: Some(name.clone()), runtime: None, left_out: left_out_of(&declaration.params) })
+                    Ok(Arm { body: Rc::new(declaration.body.clone()), path, captured: file, name: Some(name.clone()), runtime: None, left_out: left_out_of(&declaration.params) })
                 }
                 // A plugin is the closure that calls it, written in place.
                 Some(Binding::Plugin(registered)) => {

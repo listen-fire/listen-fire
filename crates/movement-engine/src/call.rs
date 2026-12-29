@@ -119,8 +119,8 @@ impl Run<'_> {
             let entries = self.parameter_entries(declared_at, declaration.params.len()).await?;
             let file = self.scope_of_file(&declared_file).ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", "no file scope for a movement call".into())))?;
             let callee = file.child();
-            let evaluated = self.argument_bindings(call, &declaration, &declared_file, scope, at, path).await?;
-            for ((name, binding), param) in in_declared_order(&declaration, &evaluated)?.into_iter().zip(&declaration.params) {
+            let evaluated = self.argument_bindings(call, declaration, &declared_file, scope, at, path).await?;
+            for ((name, binding), param) in in_declared_order(declaration, &evaluated)?.into_iter().zip(&declaration.params) {
                 callee.declare_at(name, binding, Some(crate::bindings::Declared::at(callee.written_in(), param.span.start)));
             }
             self.enter_parameters(entries, &declaration.params, &callee).await?;
@@ -390,12 +390,17 @@ impl Run<'_> {
     }
 
     /// The declaration a movement binding names, and its body's AST path.
-    pub(crate) fn declaration(&self, movement: &MovementRef) -> Result<(MovementDeclaration, String), Stop> {
+    /// The run's own program holds the one copy every call reads: a call
+    /// keeps what it changes (its scope, its address, its journal) on
+    /// itself, never on the declaration, so calls that overlap (a function
+    /// calling itself, two arms calling it at once, a call parked half way)
+    /// can share it.
+    pub(crate) fn declaration(&self, movement: &MovementRef) -> Result<(&MovementDeclaration, String), Stop> {
         self.checked
             .file(&movement.file)
             .and_then(|file| {
                 file.program.statements.iter().enumerate().find_map(|(i, s)| match s {
-                    Statement::Movement(m) if m.name == movement.name => Some((m.clone(), program::in_file(&movement.file, &format!("/statements/{i}/body")))),
+                    Statement::Movement(m) if m.name == movement.name => Some((m, program::in_file(&movement.file, &format!("/statements/{i}/body")))),
                     _ => None,
                 })
             })

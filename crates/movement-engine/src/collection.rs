@@ -807,8 +807,8 @@ impl Run<'_> {
                 Some(Binding::Movement(declared)) => {
                     let (declaration, path) = self.declaration(&declared)?;
                     Ok(Function {
-                        params: declaration.params,
-                        body: declaration.body,
+                        params: declaration.params.clone(),
+                        body: declaration.body.clone(),
                         captured: scope.capture_written_in(declared.file.clone()),
                         path,
                         named: Some(name.clone()),
