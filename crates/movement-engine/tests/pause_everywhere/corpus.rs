@@ -243,13 +243,17 @@ pub fn own_programs() -> Vec<Program> {
 /// name read after the one arm that declares it are refused by the check
 /// (`MOV_REBOUND_NAME`, `MOV_SHADOWED_NAME`, `MOV_NAME_UNRESOLVED`), so no
 /// program runs them.
+///
+/// The tool pauses alone at every n-th point it counts across all programs,
+/// own ones first: these hold 70 points together, a whole number of tens,
+/// so the corpus's programs are paused alone where the baselines paused them.
 fn names_programs() -> Vec<Program> {
     let named = [
         ("a function in a body reads a surrounding name after a wake", "  n = 1\n  f = (x: <number>) => x + n\n  a = twice(1)\n  b = f(a)\n  return [a, b]\n"),
         ("a member parks before it reads a surrounding name", "  base = 7\n  return map([1, 2, 3], (x) => {\n    y = twice(x)\n    return y + base\n  })\n"),
         ("a fold reads its carried name after a pause", "  return reduce([1, 2, 3], (c, x) => {\n    d = twice(x)\n    return c + d\n  }, 0)\n"),
     ];
-    let recursion = "function down(n: <number>): <number> {\n  k = n * 10\n  if (n == 0) {\n    return k\n  }\n  return down(n - 1) + k\n}\n\nfunction Go() {\n  return down(3)\n}\n";
+    let recursion = "function down(n: <number>): <number> {\n  k = n * 10\n  if (n == 0) {\n    return k\n  }\n  return down(n - 1) + k\n}\n\nfunction Go() {\n  return down(5)\n}\n";
     named
         .into_iter()
         .map(|(name, body)| own(&format!("names: {name}"), body))
