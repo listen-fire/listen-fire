@@ -49,6 +49,8 @@ pub(crate) struct Function {
     captured: Rc<Scope>,
     /// The body's AST path, where its statements' stamps are keyed.
     path: String,
+    /// The file the body is written in, read once from `path`.
+    file: crate::program::DeclaringFile,
     /// A function handed by name: a call by that name.
     named: Option<String>,
     /// A closure handed by name: the closure, its body calling it by the
@@ -105,6 +107,7 @@ impl Function {
             body: self.body.clone(),
             captured: self.captured.clone(),
             path: self.path.clone(),
+            file: self.file.clone(),
             named: self.named.clone(),
             closure: self.closure.clone(),
             self_name: self.self_name.clone(),
@@ -119,7 +122,12 @@ impl Function {
 /// body returns chains up to the live scope, not to a flat copy that no park
 /// can tell from a file's.
 fn written_in_place(params: Vec<MovementParam>, body: Vec<Statement>, scope: &Rc<Scope>, fn_path: &str) -> Function {
-    Function { params, body, captured: scope.written_scope(), path: format!("{fn_path}/closure/body"), named: None, closure: None, self_name: None, by_reference: true, held: Vec::new() }
+    let path = format!("{fn_path}/closure/body");
+    Function { params, body, captured: scope.written_scope(), file: written_in(&path), path, named: None, closure: None, self_name: None, by_reference: true, held: Vec::new() }
+}
+
+fn written_in(path: &str) -> crate::program::DeclaringFile {
+    crate::program::file_of_path(path).0
 }
 
 impl CollectionRun {
@@ -570,6 +578,10 @@ impl Run<'_> {
         let failure: RefCell<Option<(usize, Stop)>> = RefCell::default();
         let next = std::cell::Cell::new(0usize);
         let traces: RefCell<Vec<Option<Vec<crate::recording::Traced>>>> = RefCell::new(vec![None; indices.len()]);
+        // The flows members ended in, each taken by the next member a slot
+        // starts (`member_flow`), so the op copies the running flow once a
+        // slot, not once a member.
+        let ended: RefCell<Vec<crate::flow::FlowState>> = RefCell::default();
         let spliced = std::cell::Cell::new(0usize);
         let splice = || {
             let mut traces = traces.borrow_mut();
@@ -588,9 +600,10 @@ impl Run<'_> {
             let failure = &failure;
             let traces = &traces;
             let splice = &splice;
+            let ended = &ended;
             async move {
                 let index = indices[position];
-                let state = self.open_flow(fork.branch(index));
+                let state = self.member_flow(ended.borrow_mut().pop(), fork, index);
                 // Read as the member starts: a fold's members run one after
                 // another, so the answer before it is already in.
                 let before = op.carries().then(|| carried_before(op, &answers.borrow()[..index], &run.init));
@@ -631,7 +644,8 @@ impl Run<'_> {
                         }
                     }
                 }
-                traces.borrow_mut()[position] = Some(state.trace);
+                traces.borrow_mut()[position] = Some(std::mem::take(&mut state.trace));
+                ended.borrow_mut().push(state);
                 splice();
                 held
             }
@@ -691,37 +705,31 @@ impl Run<'_> {
     async fn member(&self, run: &CollectionRun, index: usize, carried: Option<Js>) -> Result<Js, Stop> {
         let member = &run.members[index];
         let op = run.op.op;
-        let values: Vec<Js> = op
-            .handed()
-            .iter()
-            .map(|handed| match handed {
-                Handed::Carried => carried.clone().unwrap_or_else(|| unreachable!("a fold's member is handed what the members before it carried")),
-                // `List.map2`'s members are the pairs it prepared.
-                Handed::Member if op == CollectionOp::Map2 => place(member, 0),
-                Handed::Member => member.clone(),
-                Handed::Second => place(member, 1),
-                Handed::Position => Js::Number(index as f64),
-            })
-            .collect();
-        let at = run.function.call_root().child_written_in(crate::program::file_of_path(&run.function.path).0);
+        let handed = |handed: &Handed| match handed {
+            Handed::Carried => carried.clone().unwrap_or_else(|| unreachable!("a fold's member is handed what the members before it carried")),
+            // `List.map2`'s members are the pairs it prepared.
+            Handed::Member if op == CollectionOp::Map2 => place(member, 0),
+            Handed::Member => member.clone(),
+            Handed::Second => place(member, 1),
+            Handed::Position => Js::Number(index as f64),
+        };
+        let file = &run.function.file;
+        let at = run.function.call_root().child_written_in(file.clone());
         // Its own name is declared where the closure is written.
         if let Some(name) = &run.function.self_name {
             let closure = run.function.closure.clone().expect("a function with a name of its own is a closure");
-            let declared = crate::bindings::Declared::at(at.written_in(), closure.code.ast.span.start);
+            let declared = crate::bindings::Declared::at(file.clone(), closure.code.ast.span.start);
             at.declare_at(name.clone(), Binding::Closure(closure), Some(declared));
         }
         let address = run.address.iter(index);
         for (position, param) in run.function.params.iter().enumerate() {
             // `values[name] ?? null`.
-            let value = match values.get(position) {
-                Some(value) if !value.is_nullish() => value.clone(),
-                _ => Js::Null,
-            };
+            let value = op.handed().get(position).map(handed).filter(|value| !value.is_nullish()).unwrap_or(Js::Null);
             let bound = crate::record::bind_value(value, Some(Trail::default()), false);
             // Recorded, each parameter is set in the member's own scope, as
             // a walk's name is in its iteration's.
             self.record_within(&address, |recorder| TraceEntry::Assign { name: param.name.clone(), value: recorder.admitted(recorder.value(&bound)) });
-            let mut declared = crate::bindings::Declared::at(at.written_in(), param.span.start);
+            let mut declared = crate::bindings::Declared::at(file.clone(), param.span.start);
             if let Some(held) = run.function.held.get(position) {
                 declared.written = held.clone();
             }
@@ -797,6 +805,7 @@ impl Run<'_> {
                     params: closure.code.ast.params.clone(),
                     body: closure.code.ast.body.clone(),
                     captured: closure.captured.clone(),
+                    file: written_in(&closure.code.path),
                     path: format!("{}/body", closure.code.path),
                     named: Some(name.clone()),
                     self_name: closure.self_name.clone(),
@@ -810,6 +819,7 @@ impl Run<'_> {
                         params: declaration.params.clone(),
                         body: declaration.body.clone(),
                         captured: scope.capture_written_in(declared.file.clone()),
+                        file: written_in(&path),
                         path,
                         named: Some(name.clone()),
                         closure: None,

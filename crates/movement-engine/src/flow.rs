@@ -63,9 +63,19 @@ pub(crate) struct Fork {
 
 impl Fork {
     pub fn branch(&self, index: usize) -> WriteOrder {
-        let mut prefix = self.prefix.clone();
-        prefix.extend([self.at, index]);
-        WriteOrder { prefix, next: 0 }
+        let mut order = WriteOrder::default();
+        self.branch_into(&mut order, index);
+        order
+    }
+
+    /// `branch`, written over an order a finished branch of the same fork
+    /// leaves, its place's memory kept.
+    pub fn branch_into(&self, order: &mut WriteOrder, index: usize) {
+        order.prefix.clear();
+        order.prefix.reserve(self.prefix.len() + 2);
+        order.prefix.extend_from_slice(&self.prefix);
+        order.prefix.extend([self.at, index]);
+        order.next = 0;
     }
 }
 
@@ -420,6 +430,30 @@ impl Run<'_> {
             held: self.held_locks.borrow().clone(),
             forked: true,
         }
+    }
+
+    /// `open_flow` for the next member of a collection op, given the flow a
+    /// member of the same op ended in, if any. A flow pops all it pushes, so
+    /// one that ended holds again the copy it was opened with, and the
+    /// running flow has not moved while its op runs: only the member's own
+    /// trace and write order start again. One whose stacks are not the
+    /// running flow's lengths is opened afresh.
+    pub(crate) fn member_flow(&self, ended: Option<FlowState>, fork: &Fork, index: usize) -> FlowState {
+        let Some(mut state) = ended.filter(|state| self.holds_as_opened(state)) else { return self.open_flow(fork.branch(index)) };
+        fork.branch_into(&mut state.write_order, index);
+        state.trace.clear();
+        state.urgent = false;
+        state.forked = true;
+        state
+    }
+
+    /// Whether `state` holds as many calls, statements, boundaries and locks
+    /// as the running flow: a flow's stacks only grow by its own pushes.
+    fn holds_as_opened(&self, state: &FlowState) -> bool {
+        state.call_stack.len() == self.call_stack.borrow().len()
+            && state.sites.len() == self.call_sites.borrow().len()
+            && state.boundaries.len() == self.boundaries.borrow().len()
+            && state.held.len() == self.held_locks.borrow().len()
     }
 
     /// `forkWriteOrder(this.writeOrder)`.
