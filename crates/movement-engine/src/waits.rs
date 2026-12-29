@@ -173,6 +173,17 @@ impl Run<'_> {
         Ok(ParamEntries::of(stamped, since))
     }
 
+    /// `parameter_entries` of a function the program declares, its
+    /// parameters' stamps looked up once per run.
+    pub(crate) async fn function_parameter_entries(&self, function: &crate::prepared::PreparedFunction, count: usize) -> Result<ParamEntries, Stop> {
+        let stamped = function.stamped(|declaration| self.stamped_parameters(declaration, count));
+        if stamped.iter().all(Option::is_none) || !self.opens_waits() {
+            return Ok(ParamEntries::default());
+        }
+        let since = self.mark().await.map_err(Stop::Thrown)?;
+        Ok(ParamEntries::of(stamped.to_vec(), since))
+    }
+
     /// `parameter_entries` under a mark taken before: a parked collection
     /// op's, for the members its resume starts.
     pub(crate) fn parameter_entries_since(&self, declaration: &str, count: usize, since: i64) -> ParamEntries {

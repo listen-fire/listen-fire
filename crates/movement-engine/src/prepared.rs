@@ -79,6 +79,25 @@ pub(crate) struct PreparedStatement {
     within: RefCell<Vec<(Within, Rc<str>)>>,
 }
 
+/// One function the program declares, prepared: where it is written.
+pub(crate) struct PreparedFunction {
+    file: DeclaringFile,
+    name: String,
+    /// Its place among its file's statements.
+    pub(crate) index: usize,
+    /// Its body's AST path.
+    pub(crate) body_path: Rc<str>,
+    /// The edges stamped on each parameter as opening waits.
+    stamped: OnceCell<Rc<[Option<Vec<String>>]>>,
+}
+
+impl PreparedFunction {
+    /// The stamps on its parameters, looked up once.
+    pub(crate) fn stamped(&self, look_up: impl FnOnce(&str) -> Vec<Option<Vec<String>>>) -> Rc<[Option<Vec<String>>]> {
+        Rc::clone(self.stamped.get_or_init(|| look_up(self.body_path.strip_suffix("/body").unwrap_or(&self.body_path)).into()))
+    }
+}
+
 /// A part of a statement with an AST path of its own.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Within {
@@ -154,6 +173,7 @@ pub(crate) struct Prepared {
     slots: BySpan<PreparedSlot>,
     heads: BySpan<PreparedHead>,
     statements: BySpan<PreparedStatement>,
+    functions: RefCell<Vec<Rc<PreparedFunction>>>,
 }
 
 fn key_of(span: &Span) -> SpanKey {
@@ -204,6 +224,22 @@ impl Prepared {
                 PreparedStatement { body: body.to_string(), index, path: Rc::from(format!("{body}/{index}")), stamp: OnceCell::new(), within: RefCell::default() },
             )
         })
+    }
+}
+
+impl Prepared {
+    /// The function named `name` in `file`, found by `find` (its index among
+    /// the file's statements) the first time it is asked for. What is not
+    /// found is not kept.
+    pub(crate) fn function(&self, file: &DeclaringFile, name: &str, find: impl FnOnce() -> Option<usize>) -> Option<Rc<PreparedFunction>> {
+        if let Some(found) = self.functions.borrow().iter().find(|f| f.name == name && f.file == *file) {
+            return Some(Rc::clone(found));
+        }
+        let index = find()?;
+        let body_path = Rc::from(crate::program::in_file(file, &format!("/statements/{index}/body")));
+        let function = Rc::new(PreparedFunction { file: file.clone(), name: name.to_string(), index, body_path, stamped: OnceCell::new() });
+        self.functions.borrow_mut().push(Rc::clone(&function));
+        Some(function)
     }
 }
 

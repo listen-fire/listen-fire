@@ -25,8 +25,9 @@ use std::rc::Rc;
 use movement_parser::ast::{CallArg, CallStatement, MovementDeclaration, MovementParam, ParamTypeRef, Statement};
 
 use crate::bindings::{Binding, MovementRef, Scope};
-use crate::program;
 use crate::flow::Boundary;
+use crate::prepared::PreparedFunction;
+use crate::program;
 use crate::js::Js;
 use crate::run::{Address, Failure, Flow, Run, Stop};
 use crate::trace::TraceEntry;
@@ -81,7 +82,7 @@ impl Run<'_> {
             let declaration = match callee {
                 Some(Binding::Movement(declared)) => {
                     declared_file = declared.file.clone();
-                    self.declaration(&declared)?
+                    self.declared_function(&declared)?
                 }
                 // A closure bound to a name is a function too.
                 Some(Binding::Closure(closure)) => return self.closure_call(call, &closure, scope, at, path, event).await,
@@ -102,7 +103,8 @@ impl Run<'_> {
                     )));
                 }
             };
-            let (declaration, body_path) = declaration;
+            let (declaration, function) = declaration;
+            let body_path: &str = &function.body_path;
             self.enter_call(&declaration.name)?;
             if !arity_fits(&declaration.params, call.args.len()) {
                 return Err(Stop::Thrown(Failure::engine(
@@ -115,8 +117,7 @@ impl Run<'_> {
                     ),
                 )));
             }
-            let declared_at = body_path.strip_suffix("/body").unwrap_or(&body_path);
-            let entries = self.parameter_entries(declared_at, declaration.params.len()).await?;
+            let entries = self.function_parameter_entries(&function, declaration.params.len()).await?;
             let file = self.scope_of_file(&declared_file).ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", "no file scope for a movement call".into())))?;
             let callee = file.child();
             let evaluated = self.argument_bindings(call, declaration, &declared_file, scope, at, path).await?;
@@ -126,7 +127,7 @@ impl Run<'_> {
             self.enter_parameters(entries, &declaration.params, &callee).await?;
             self.call_stack.borrow_mut().push(declaration.name.clone());
             let address = self.call_address(event, at);
-            let ran = self.within_call(event, &name, &evaluated, self.body(&declaration.body, &callee, &address, &body_path, 0)).await;
+            let ran = self.within_call(event, &name, &evaluated, self.body(&declaration.body, &callee, &address, body_path, 0)).await;
             self.call_stack.borrow_mut().pop();
             let returned = match ran {
                 Ok(Flow::Returned) => callee.resolve_own(crate::run::RETURN_SLOT),
@@ -396,14 +397,20 @@ impl Run<'_> {
     /// calling itself, two arms calling it at once, a call parked half way)
     /// can share it.
     pub(crate) fn declaration(&self, movement: &MovementRef) -> Result<(&MovementDeclaration, String), Stop> {
-        self.checked
-            .file(&movement.file)
-            .and_then(|file| {
-                file.program.statements.iter().enumerate().find_map(|(i, s)| match s {
-                    Statement::Movement(m) if m.name == movement.name => Some((m, program::in_file(&movement.file, &format!("/statements/{i}/body")))),
-                    _ => None,
-                })
-            })
+        self.declared_function(movement).map(|(declaration, function)| (declaration, function.body_path.to_string()))
+    }
+
+    /// `declaration`, with what its place fixes (its body's path, its
+    /// parameters' stamps) found once per run.
+    pub(crate) fn declared_function(&self, movement: &MovementRef) -> Result<(&MovementDeclaration, Rc<PreparedFunction>), Stop> {
+        let statements = self.checked.file(&movement.file).map(|file| &file.program.statements);
+        let declared = |index: usize| match statements.and_then(|statements| statements.get(index)) {
+            Some(Statement::Movement(m)) if m.name == movement.name => Some(m),
+            _ => None,
+        };
+        self.prepared
+            .function(&movement.file, &movement.name, || statements?.iter().position(|s| matches!(s, Statement::Movement(m) if m.name == movement.name)))
+            .and_then(|function| Some((declared(function.index)?, function)))
             // A parked state can name a movement a later edit removed.
             .ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{}' is not a movement this program declares", movement.name))))
     }
@@ -554,15 +561,15 @@ impl Run<'_> {
             return Err(Stop::Thrown(Failure::engine("MOVENG_RUNTIME", format!("'{written}' is not a function this program declares — the checker should have caught this"))));
         };
         let event = self.begin_keyed_call_event().await?;
-        let (declaration, body_path) = self.declaration(&declared)?;
+        let (declaration, function) = self.declared_function(&declared)?;
+        let body_path: &str = &function.body_path;
         if !arity_fits(&declaration.params, args.len()) {
             return Err(Stop::Thrown(Failure::engine(
                 "MOVENG_RUNTIME",
                 format!("'{}' takes {} argument(s), got {} — the checker should have caught this", declaration.name, takes(&declaration.params), args.len()),
             )));
         }
-        let declared_at = body_path.strip_suffix("/body").unwrap_or(&body_path);
-        let entries = self.parameter_entries(declared_at, declaration.params.len()).await?;
+        let entries = self.function_parameter_entries(&function, declaration.params.len()).await?;
         let file = self.scope_of_file(&declared.file).ok_or_else(|| Stop::Thrown(Failure::engine("MOVENG_RUNTIME", "no file scope for a movement call".into())))?;
         let callee = file.child();
         let mut evaluated: Vec<(String, Binding)> = Vec::new();
@@ -582,7 +589,7 @@ impl Run<'_> {
         self.enter_parameters(entries, &declaration.params, &callee).await?;
         self.call_stack.borrow_mut().push(declaration.name.clone());
         let address = self.call_address(&event, &Address::default());
-        let ran = self.within_call(&event, written, &evaluated, self.body(&declaration.body, &callee, &address, &body_path, 0)).await;
+        let ran = self.within_call(&event, written, &evaluated, self.body(&declaration.body, &callee, &address, body_path, 0)).await;
         self.call_stack.borrow_mut().pop();
         let returned = match ran {
             Ok(Flow::Returned) => callee.resolve_own(crate::run::RETURN_SLOT),
