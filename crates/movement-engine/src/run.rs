@@ -562,7 +562,7 @@ pub(crate) struct Run<'a> {
     pub(crate) source_instance: RefCell<Option<Rc<InstanceBinding>>>,
     /// Every provenance origin the run has met, by id (the trails hold ids),
     /// as the TypeScript's `ProvenanceOrigin` objects.
-    pub(crate) origins: RefCell<Vec<Js>>,
+    pub(crate) origins: RefCell<Vec<Origin>>,
     /// The fields a `field_miss` was traced for, by instance: once each.
     pub(crate) misses: RefCell<Vec<(String, String)>>,
     /// The run's own flow's trace, not yet handed to the host.
@@ -2691,6 +2691,10 @@ impl Run<'_> {
 
     /// One more origin in the run's table; its id.
     pub(crate) fn mint_origin(&self, origin: Js) -> u32 {
+        self.push_origin(Origin::Made(origin))
+    }
+
+    fn push_origin(&self, origin: Origin) -> u32 {
         let mut origins = self.origins.borrow_mut();
         origins.push(origin);
         origins.len() as u32 - 1
@@ -2700,8 +2704,9 @@ impl Run<'_> {
     /// first time: one origin reached twice is one origin, as the
     /// TypeScript's are.
     pub(crate) fn intern_origin(&self, origin: Js) -> u32 {
-        let known = self.origins.borrow().iter().position(|o| match (o, &origin) {
-            (Js::Object(a), Js::Object(b)) => Rc::ptr_eq(a, b),
+        // A literal's origin nothing has read yet has no object anyone holds.
+        let known = self.origins.borrow().iter().position(|o| match (o.built(), &origin) {
+            (Some(Js::Object(a)), Js::Object(b)) => Rc::ptr_eq(a, b),
             _ => false,
         });
         match known {
@@ -2712,7 +2717,7 @@ impl Run<'_> {
 
     /// The origin `id` names, as the TypeScript's object.
     pub(crate) fn origin(&self, id: u32) -> Js {
-        self.origins.borrow().get(id as usize).cloned().unwrap_or(Js::Null)
+        self.origins.borrow_mut().get_mut(id as usize).map_or(Js::Null, |origin| origin.object(&self.recorder))
     }
 
     /// An origin as the firing record carries it (`ProvenanceSummariser`):
@@ -3272,19 +3277,69 @@ impl Reader for Reading<'_, '_> {
     }
 
     fn literal(&self) -> u32 {
-        let mut origin = vec![("kind", Js::str("literal"))];
-        if let Some(span) = &self.span {
-            origin.push(("span", span.clone()));
-            if let Some(file) = self.run.recorder.file_name(&self.scope.written_in()) {
-                origin.push(("file", Js::str(&*file)));
-            }
-        }
-        self.run.mint_origin(env::object_of(origin))
+        let origin = match &self.span {
+            None => Origin::Literal { span: None, file: None },
+            Some(Js::Object(span)) => Origin::Literal { span: Some(span.clone()), file: self.run.recorder.file_number(&self.scope.written_in()) },
+            Some(span) => Origin::Made(literal_origin(Some(span.clone()), self.run.recorder.file_name(&self.scope.written_in()))),
+        };
+        self.run.push_origin(origin)
     }
 
     fn meta(&self, key: &str) -> u32 {
         self.run.mint_origin(env::object_of(vec![("kind", Js::str("meta")), ("key", Js::str(key))]))
     }
+}
+
+/// One origin in the run's table. A literal's object is built the first time
+/// something reads it (a write's record, a park, a trace entry): most
+/// literals feed values nothing ever cites, and building the object was most
+/// of what a literal cost. Its id is still given when the literal is
+/// evaluated, so every id, and the order origins are listed in, is as before.
+/// A literal not yet read holds no more than a built origin does, so the
+/// table is no larger for it.
+pub(crate) enum Origin {
+    Made(Js),
+    /// What a literal's object will cite: its slot's span, and its file (by
+    /// its number among the run's files) where the recording names files.
+    Literal { span: Option<Rc<JsObject>>, file: Option<u32> },
+}
+
+const _: () = assert!(std::mem::size_of::<Origin>() == std::mem::size_of::<Js>());
+
+impl Origin {
+    /// The origin as the TypeScript's object, built in place the first time,
+    /// so every later reader holds the same object.
+    fn object(&mut self, recorder: &Recorder) -> Js {
+        match self {
+            Origin::Made(object) => object.clone(),
+            Origin::Literal { span, file } => {
+                let object = literal_origin(span.take().map(Js::Object), file.and_then(|number| recorder.numbered_file_name(number)));
+                *self = Origin::Made(object.clone());
+                object
+            }
+        }
+    }
+
+    /// The object, where it is built: a literal's nothing has read is none
+    /// anyone could hold.
+    fn built(&self) -> Option<&Js> {
+        match self {
+            Origin::Made(object) => Some(object),
+            Origin::Literal { .. } => None,
+        }
+    }
+}
+
+/// `{kind: 'literal', span?, file?}`: the file only beside a span.
+fn literal_origin(span: Option<Js>, file: Option<Rc<str>>) -> Js {
+    let mut origin = vec![("kind", Js::str("literal"))];
+    if let Some(span) = span {
+        origin.push(("span", span));
+        if let Some(file) = file {
+            origin.push(("file", Js::str(&*file)));
+        }
+    }
+    env::object_of(origin)
 }
 
 impl Scope {

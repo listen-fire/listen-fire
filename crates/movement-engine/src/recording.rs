@@ -243,6 +243,20 @@ impl Recorder {
         self.files.iter().find(|(declared, _)| declared == file).map(|(_, hash)| hash.clone())
     }
 
+    /// `file_name` as the file's number among the run's files, which never
+    /// change in a run: what a literal's origin keeps until something reads it.
+    pub(crate) fn file_number(&self, file: &DeclaringFile) -> Option<u32> {
+        if !self.adds_kinds() {
+            return None;
+        }
+        self.files.iter().position(|(declared, _)| declared == file).map(|number| number as u32)
+    }
+
+    /// The name of the file `file_number` gave.
+    pub(crate) fn numbered_file_name(&self, number: u32) -> Option<Rc<str>> {
+        self.files.get(number as usize).map(|(_, hash)| hash.clone())
+    }
+
     /// The segment's opening entry, at `places` and `values`.
     pub fn header(&self) -> Option<TraceEntry> {
         let level = self.level().filter(|level| *level >= Level::Places)?;

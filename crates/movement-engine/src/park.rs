@@ -1049,8 +1049,7 @@ pub(crate) fn identity(instance: &InstanceBinding) -> Js {
 
 /// A trail as the TypeScript's `Provenance`: the origins themselves.
 pub(crate) fn provenance_of(run: &Run<'_>, trail: &Trail) -> Js {
-    let origins = run.origins.borrow();
-    let origin = |id: &u32| origins.get(*id as usize).cloned().unwrap_or(Js::Null);
+    let origin = |id: &u32| run.origin(*id);
     let mut provenance = vec![("origins", Js::array(trail.origins.iter().map(origin).collect()))];
     if let Some(direct) = &trail.direct {
         provenance.push(("direct", origin(direct)));
