@@ -12,7 +12,7 @@ use std::pin::Pin;
 
 use movement_checker::answer::HeldRecords;
 use movement_parser::ast::{self, ExprSlot};
-use movement_parser::catalog::types::{Composite, FieldType, Scalar};
+use movement_parser::catalog::types::FieldType;
 use movement_parser::lowering::expression::{Expression, StaticValue};
 
 use crate::executor::join_all;
@@ -275,6 +275,7 @@ fn settled<T, E>(outcomes: Vec<Result<T, E>>) -> Result<Vec<T>, E> {
 
 #[cfg(test)]
 mod tests {
+    use movement_parser::catalog::types::{Composite, Scalar};
     use serde_json::json;
 
     use super::*;
