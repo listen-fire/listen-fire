@@ -1,5 +1,11 @@
 # @listen-fire/movement-lang
 
+## 0.18.5
+
+### Patch Changes
+
+- The engine prepares each expression once a run and sends a run's trace to its host in one `trace.append` just before its next request, where it sent one after each statement. The release's CHANGELOG entry says what a host that shows the trace as the run goes passes to get the old timing.
+
 ## 0.18.4
 
 ### Patch Changes

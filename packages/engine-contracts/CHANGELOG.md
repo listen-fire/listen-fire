@@ -1,5 +1,11 @@
 # @listen-fire/engine-contracts
 
+## 0.18.5
+
+### Patch Changes
+
+- The run input gains two optional fields, `traceHandOver` (`held` or `eachStatement`) and `maxHeldTraceEntries` (default 256), which say when the engine hands a run's trace to its host.
+
 ## 0.18.4
 
 ### Patch Changes

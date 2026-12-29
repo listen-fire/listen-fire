@@ -20,6 +20,10 @@ named in [`RELEASING.md`](RELEASING.md).
 
 <!-- add merged PRs here -->
 
+## [0.18.5] - 2026-12-29
+
+A patch of the 0.18 key. It makes list work, statements and calls run faster, and it changes WHEN a host receives a run's trace: the engine now sends it in one `trace.append` just before its next request, not one after each statement. A host that shows the trace while the run goes passes `traceHandOver: 'eachStatement'` on the run's input to get a request per statement again. **Which pins it reads:** `0.18.x`, as 0.18.4 did. It drops no pins and holds no break: no program that checked clean on 0.18.4 is refused now, and no diagnostic code is added or renamed.
+
 ### Changed
 
 - **The engine holds a run's trace until it next asks its host for something.** A host used to get one `trace.append` after each statement that traced, an `if`'s outcome say. Now the engine keeps those entries and sends them all in one `trace.append` just before its next read, write, wait or model call, before a list's members or a `parallel`'s arms start, once it holds 256, and as the segment ends. Take a run of three `if`s, a read, two `if`s and its end: the host got three `trace.append`s, the read, then two more; now it gets one, the read, then one. The entries, their order, the run's result and every saved state are the same, and the engine waits for each `trace.append`'s answer before it sends the read it precedes. Who it affects: a host that shows the trace to a person while the run goes, who sees a stretch of statements appear at once. What to do: such a host passes `traceHandOver: 'eachStatement'` on the run's input to get one request per statement again; `maxHeldTraceEntries` changes the 256. A host that only stores the trace needs no change. If the engine dies without ending its segment, the entries it still held are lost, up to 256, where before at most one statement's were.
@@ -3967,7 +3971,8 @@ Releases before v0.11 are kept one file per minor line, newest first:
 - [v0.2.x](docs/changelog/v0.2.md) (v0.2.0)
 - [v0.1.x](docs/changelog/v0.1.md) (v0.1.0 to v0.1.2)
 
-[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.18.4...HEAD
+[Unreleased]: https://github.com/listen-fire/listen-fire/compare/v0.18.5...HEAD
+[0.18.5]: https://github.com/listen-fire/listen-fire/compare/v0.18.4...v0.18.5
 [0.18.4]: https://github.com/listen-fire/listen-fire/compare/v0.18.3...v0.18.4
 [0.18.3]: https://github.com/listen-fire/listen-fire/compare/v0.18.2...v0.18.3
 [0.18.2]: https://github.com/listen-fire/listen-fire/compare/v0.18.1...v0.18.2
