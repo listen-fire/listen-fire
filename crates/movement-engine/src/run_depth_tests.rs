@@ -1,7 +1,8 @@
 //! A run that nests too deep, through the segment wire: a function that
 //! calls itself without end stops at the call depth limit, by name, however
 //! high the limit; an expression as deep as the parser takes runs to its
-//! value; one deeper is refused before it runs. None ends the process.
+//! value; one deeper is refused before it runs. None ends the process. And a
+//! run that runs too long stops at the step its limit names.
 
 use serde_json::{Value as Json, json};
 
@@ -88,4 +89,33 @@ fn an_expression_deeper_than_the_parser_takes_is_refused_before_it_runs() {
         assert!(error["message"].as_str().unwrap().contains(why), "{done}");
         assert_eq!(done["failed"]["result"]["writes"], json!(["l", []]), "{done}");
     }
+}
+
+/// The least step limit `body` runs under, every lower one stopping it with
+/// the step limit's code.
+fn least_steps(body: &str) -> u64 {
+    let run = |steps: u64| {
+        let mut limited = input("", body);
+        limited["limits"] = json!({ "maxSteps": steps });
+        drive(&limited)
+    };
+    let least = (1..500).find(|&steps| run(steps).get("result").is_some()).expect("a limit it runs under");
+    for steps in 1..least {
+        let done = run(steps);
+        let code = done.pointer("/failed/error/code").or_else(|| done.pointer("/thrown/code"));
+        assert_eq!(code, Some(&json!("MOVENG_LIMIT_STEPS")), "{steps}: {done}");
+    }
+    least
+}
+
+/// A step is a statement or an expression's node, so the limit stops a run
+/// partway through an expression of several nodes, at the same node.
+#[test]
+fn a_run_stopped_by_its_step_limit_inside_an_expression_stops_at_the_same_step() {
+    let bodies = [
+        "  a = 2\n  b = (a + 1) * (a - 1) + [a, a * 2][1] - (a > 1 ? 3 : 4)\n  return b\n",
+        "  c = map([1, 2, 3], (x) => x * 2 + 1 > 4 && x != 2)\n  return c\n",
+        "  a = \"x\"\n  t = \"${a}-${a + \"y\"}-${-1}\"\n  return t\n",
+    ];
+    assert_eq!(bodies.map(least_steps), [26, 40, 13]);
 }
